@@ -99,6 +99,12 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
     val manager = audioManager ?: return
     synchronized(lock) {
       if (!isActive) return
+      runCatching {
+          if (manager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+            manager.mode = AudioManager.MODE_IN_COMMUNICATION
+          }
+        }
+        .onFailure { Log.w(TAG, "Failed to maintain MODE_IN_COMMUNICATION", it) }
       routeCommunicationDevice(manager)
     }
   }

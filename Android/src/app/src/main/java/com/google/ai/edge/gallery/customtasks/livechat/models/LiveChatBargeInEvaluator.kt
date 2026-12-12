@@ -47,7 +47,8 @@ sealed interface LiveChatAsrEvaluation {
  */
 object LiveChatBargeInEvaluator {
 
-  private const val ECHO_OVERLAP_THRESHOLD = 0.6f
+  private const val ECHO_OVERLAP_THRESHOLD = 0.5f
+  private const val CJK_BIGRAM_OVERLAP_THRESHOLD = 0.45f
   private val WORD_SPLIT_REGEX = Regex("""[^\p{L}\p{N}']+""")
 
   private val EXPLICIT_INTERRUPT_PHRASES =
@@ -61,6 +62,41 @@ object LiveChatBargeInEvaluator {
       "actually",
       "excuse",
       "hold",
+      "no",
+      "sorry",
+    )
+
+  /**
+   * Short function/filler tokens that commonly appear as 1-word residual acoustic echo or decoder
+   * noise while TTS is active and should not interrupt AI speech on their own.
+   */
+  private val TRANSIENT_NOISE_FILLERS =
+    setOf(
+      "a",
+      "an",
+      "the",
+      "and",
+      "or",
+      "but",
+      "so",
+      "to",
+      "of",
+      "in",
+      "on",
+      "at",
+      "it",
+      "is",
+      "am",
+      "are",
+      "was",
+      "uh",
+      "um",
+      "ah",
+      "er",
+      "hmm",
+      "oh",
+      "you",
+      "i",
     )
 
   /**
@@ -95,7 +131,25 @@ object LiveChatBargeInEvaluator {
       return LiveChatAsrEvaluation.EchoSuppressed(ignoredEchoPrefix = trimmedRaw)
     }
 
-    return LiveChatAsrEvaluation.BargeIn(userText = candidate)
+    // If ASR revised punctuation or an early word so `ignoredEchoPrefix` didn't match verbatim,
+    // still strip any leading TTS echo words before passing the remaining user words as barge-in.
+    val ttsWordSet = tokenizeWords(recentSpokenTtsText).toHashSet()
+    val cleanedBargeIn = stripLeadingTtsEchoWords(candidate, ttsWordSet)
+    val effectiveBargeIn = cleanedBargeIn.ifBlank { candidate }
+    val bargeInWords = tokenizeWords(effectiveBargeIn)
+    if (bargeInWords.isEmpty()) {
+      return LiveChatAsrEvaluation.EchoSuppressed(ignoredEchoPrefix = trimmedRaw)
+    }
+    if (
+      bargeInWords.size == 1 &&
+        bargeInWords[0] !in EXPLICIT_INTERRUPT_PHRASES &&
+        (bargeInWords[0] in TRANSIENT_NOISE_FILLERS ||
+          (bargeInWords[0].length <= 1 && !containsCjk(bargeInWords[0])))
+    ) {
+      return LiveChatAsrEvaluation.EchoSuppressed(ignoredEchoPrefix = trimmedRaw)
+    }
+
+    return LiveChatAsrEvaluation.BargeIn(userText = effectiveBargeIn)
   }
 
   /**
@@ -139,10 +193,130 @@ object LiveChatBargeInEvaluator {
       return false
     }
 
-    val matchedCount = candidateWords.count { it in ttsWordSet }
-    val overlapRatio = matchedCount.toFloat() / candidateWords.size.toFloat()
+    val candidateJoined = candidateWords.joinToString("")
+    val ttsJoined = ttsWords.joinToString("")
+    if (containsCjk(candidateJoined) && containsCjk(ttsJoined)) {
+      val cjkOverlap = computeCjkOverlap(candidateJoined, ttsJoined)
+      if (cjkOverlap >= CJK_BIGRAM_OVERLAP_THRESHOLD) {
+        return true
+      }
+    }
+
+    var matchedUnits = 0f
+    var idx = 0
+    while (idx < candidateWords.size) {
+      val word = candidateWords[idx]
+      if (wordMatchesTtsWordSet(word, ttsWordSet)) {
+        matchedUnits += 1f
+        idx++
+        continue
+      }
+      // Handle compound words split across two tokens by ASR (e.g., "photo synthesis" vs
+      // "photosynthesis") or joined by ASR against consecutive TTS words.
+      val nextWord = candidateWords.getOrNull(idx + 1)
+      if (nextWord != null && (word + nextWord) in ttsWordSet) {
+        matchedUnits += 2f
+        idx += 2
+        continue
+      }
+      if (word.length >= 5 && ttsJoined.contains(word)) {
+        matchedUnits += 0.85f
+      }
+      idx++
+    }
+    val overlapRatio = matchedUnits / candidateWords.size.toFloat()
     return overlapRatio >= ECHO_OVERLAP_THRESHOLD
   }
+
+  private fun stripLeadingTtsEchoWords(candidate: String, ttsWordSet: Set<String>): String {
+    if (ttsWordSet.isEmpty()) return candidate
+    val words = tokenizeWords(candidate)
+    if (words.size < 3) return candidate
+    var dropCount = 0
+    for (word in words) {
+      if (word in EXPLICIT_INTERRUPT_PHRASES && word !in ttsWordSet) break
+      if (wordMatchesTtsWordSet(word, ttsWordSet)) {
+        dropCount++
+      } else {
+        break
+      }
+    }
+    // Only strip when at least 2 leading words are unambiguous TTS echo and user words remain.
+    if (dropCount >= 2 && dropCount < words.size) {
+      return words.drop(dropCount).joinToString(" ")
+    }
+    return candidate
+  }
+
+  private fun wordMatchesTtsWordSet(word: String, ttsWordSet: Set<String>): Boolean {
+    if (word in ttsWordSet) return true
+    if (word.length < 4) return false
+    return ttsWordSet.any { ttsWord ->
+      ttsWord.length >= 4 &&
+        (kotlin.math.abs(ttsWord.length - word.length) <= 1 && isWithinEditDistanceOne(word, ttsWord))
+    }
+  }
+
+  private fun isWithinEditDistanceOne(a: String, b: String): Boolean {
+    if (a == b) return true
+    val lenDiff = a.length - b.length
+    if (kotlin.math.abs(lenDiff) > 1) return false
+    var i = 0
+    var j = 0
+    var edits = 0
+    while (i < a.length && j < b.length) {
+      if (a[i] == b[j]) {
+        i++
+        j++
+      } else {
+        edits++
+        if (edits > 1) return false
+        when {
+          a.length > b.length -> i++
+          b.length > a.length -> j++
+          else -> {
+            i++
+            j++
+          }
+        }
+      }
+    }
+    if (i < a.length || j < b.length) edits++
+    return edits <= 1
+  }
+
+  private fun containsCjk(text: String): Boolean =
+    text.any { ch ->
+      ch in '\u4E00'..'\u9FFF' ||
+        ch in '\u3040'..'\u30FF' ||
+        ch in '\uAC00'..'\uD7AF'
+    }
+
+  private fun computeCjkOverlap(candidate: String, ttsText: String): Float {
+    val candCjk = candidate.filter { containsCjkChar(it) }
+    val ttsCjk = ttsText.filter { containsCjkChar(it) }
+    if (candCjk.isEmpty() || ttsCjk.isEmpty()) return 0f
+    if (candCjk.length >= 2 && ttsCjk.contains(candCjk)) return 1f
+    if (candCjk.length == 1) {
+      return if (ttsCjk.contains(candCjk[0])) 1f else 0f
+    }
+    val ttsBigrams = (0 until ttsCjk.length - 1).map { ttsCjk.substring(it, it + 2) }.toHashSet()
+    val candBigramCount = candCjk.length - 1
+    var matchedBigrams = 0
+    for (i in 0 until candBigramCount) {
+      if (candCjk.substring(i, i + 2) in ttsBigrams) {
+        matchedBigrams++
+      }
+    }
+    val bigramRatio = matchedBigrams.toFloat() / candBigramCount.toFloat()
+    if (bigramRatio >= CJK_BIGRAM_OVERLAP_THRESHOLD) return bigramRatio
+    val ttsCharSet = ttsCjk.toHashSet()
+    val charMatched = candCjk.count { it in ttsCharSet }
+    return (charMatched.toFloat() / candCjk.length.toFloat()) * 0.85f
+  }
+
+  private fun containsCjkChar(ch: Char): Boolean =
+    ch in '\u4E00'..'\u9FFF' || ch in '\u3040'..'\u30FF' || ch in '\uAC00'..'\uD7AF'
 
   internal fun tokenizeWords(text: String): List<String> =
     text

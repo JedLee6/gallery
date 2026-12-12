@@ -163,4 +163,71 @@ class LiveChatBargeInEvaluatorTest {
     assertFalse(healthyState.hasSpeechEngineError)
     assertNull(healthyState.speechEngineError)
   }
+
+  @Test
+  fun cjkResidualTtsEcho_isSuppressedWhileGenuineCjkSpeechBargesIn() {
+    val suppressed =
+      LiveChatBargeInEvaluator.evaluateAsrEmission(
+        rawTranscript = "今天天气不错我可以帮",
+        ignoredEchoPrefix = "",
+        isTtsSpeakingOrTail = true,
+        recentSpokenTtsText = "你好，今天天气真不错，我可以帮你做点什么？",
+      )
+    assertTrue(suppressed is LiveChatAsrEvaluation.EchoSuppressed)
+
+    val bargeIn =
+      LiveChatBargeInEvaluator.evaluateAsrEmission(
+        rawTranscript = "等一下换个话题",
+        ignoredEchoPrefix = "",
+        isTtsSpeakingOrTail = true,
+        recentSpokenTtsText = "你好，今天天气真不错，我可以帮你做点什么？",
+      )
+    assertTrue(bargeIn is LiveChatAsrEvaluation.BargeIn)
+  }
+
+  @Test
+  fun fuzzyMisheardOrSplitEchoWords_areSuppressedDuringTts() {
+    val splitCompoundEcho =
+      LiveChatBargeInEvaluator.evaluateAsrEmission(
+        rawTranscript = "explain photo synthesis",
+        ignoredEchoPrefix = "",
+        isTtsSpeakingOrTail = true,
+        recentSpokenTtsText = "Sure, I can explain photosynthesis in detail.",
+      )
+    assertTrue(splitCompoundEcho is LiveChatAsrEvaluation.EchoSuppressed)
+
+    val slightlyMisheardEcho =
+      LiveChatBargeInEvaluator.evaluateAsrEmission(
+        rawTranscript = "question today",
+        ignoredEchoPrefix = "",
+        isTtsSpeakingOrTail = true,
+        recentSpokenTtsText = "That is a great questions to ask today.",
+      )
+    assertTrue(slightlyMisheardEcho is LiveChatAsrEvaluation.EchoSuppressed)
+  }
+
+  @Test
+  fun singleTransientFillerNoise_isSuppressedDuringTts() {
+    val noiseFiller =
+      LiveChatBargeInEvaluator.evaluateAsrEmission(
+        rawTranscript = "the",
+        ignoredEchoPrefix = "",
+        isTtsSpeakingOrTail = true,
+        recentSpokenTtsText = "Hello! How can I assist you?",
+      )
+    assertTrue(noiseFiller is LiveChatAsrEvaluation.EchoSuppressed)
+  }
+
+  @Test
+  fun leadingTtsEchoWordsBeforeUserSpeech_areStrippedOnBargeIn() {
+    val result =
+      LiveChatBargeInEvaluator.evaluateAsrEmission(
+        rawTranscript = "Sure can explain Wait tell me a joke instead",
+        ignoredEchoPrefix = "",
+        isTtsSpeakingOrTail = true,
+        recentSpokenTtsText = "Sure, I can explain quantum physics.",
+      )
+    assertTrue(result is LiveChatAsrEvaluation.BargeIn)
+    assertEquals("wait tell me a joke instead", (result as LiveChatAsrEvaluation.BargeIn).userText)
+  }
 }

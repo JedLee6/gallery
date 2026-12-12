@@ -169,6 +169,7 @@ constructor(
   internal var asrRecordingJob: Job? = null
   internal var asrAmplitudeJob: Job? = null
   internal var silenceSubmitJob: Job? = null
+  internal var postTtsEchoResetJob: Job? = null
   internal val silenceEndpointDetector = LiveChatSilenceEndpointDetector()
   internal val asrSessionEpoch = AtomicLong(0L)
   @Volatile internal var isStoppingAsr: Boolean = false
@@ -465,7 +466,6 @@ constructor(
     }
     onRunningStateChangedCallback(true)
 
-    synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
     startStreamingTts()
 
     // Restart echo-cancelled ASR listening immediately so the user can interrupt even while the AI
@@ -671,11 +671,13 @@ constructor(
             }
         )
       }
-      if (state.isLiveSessionActive && ignoredEchoPrefix.isNotBlank()) {
-        viewModelScope.launch {
-          delay(POST_TTS_ECHO_TAIL_MS + 50L)
-          resetAsrSegmentAfterEchoIfIdle()
-        }
+      if (state.isLiveSessionActive) {
+        postTtsEchoResetJob?.cancel()
+        postTtsEchoResetJob =
+          viewModelScope.launch {
+            delay(POST_TTS_ECHO_TAIL_MS + 100L)
+            resetAsrSegmentAfterEchoIfIdle()
+          }
       }
     }
   }

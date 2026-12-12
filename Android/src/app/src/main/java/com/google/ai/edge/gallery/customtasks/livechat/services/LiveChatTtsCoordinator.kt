@@ -61,9 +61,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Keeps an echo tail window after TTS finishes to guard against acoustic reverb/pipeline lag. */
-internal const val POST_TTS_ECHO_TAIL_MS = 450L
+internal const val POST_TTS_ECHO_TAIL_MS = 1_600L
 
-private const val MAX_RECENT_TTS_CHARS = 600
+private const val MAX_RECENT_TTS_CHARS = 4_000
 
 internal fun LiveChatViewModel.prepareTtsEngine(keepReadyState: Boolean = false) {
   if (!keepReadyState || uiState.value.ttsReadiness != SpeechEngineReadiness.READY) {
@@ -253,6 +253,8 @@ internal suspend fun LiveChatViewModel.prepareTtsServiceForConfig(
 
 /** Starts a streaming TTS session for the current Live Chat AI turn. */
 internal fun LiveChatViewModel.startStreamingTts() {
+  postTtsEchoResetJob?.cancel()
+  postTtsEchoResetJob = null
   val channel = Channel<String>(capacity = 64)
   val previousPlaybackJob = ttsPlaybackJob
   val previousStopJob = ttsStopJob
@@ -637,10 +639,13 @@ private suspend fun LiveChatViewModel.retryLiveChatTtsSynthesis(
 
 /** Immediately halts TTS playback and flushes buffered audio (e.g. on user barge-in). */
 fun LiveChatViewModel.stopTtsPlayback() {
+  postTtsEchoResetJob?.cancel()
+  postTtsEchoResetJob = null
   val previousPlaybackJob = ttsPlaybackJob
   val previousStopJob = ttsStopJob
+  val wasPlaying = uiState.value.isSpeakingTts || previousPlaybackJob?.isActive == true
   resetTtsPlaybackState()
-  if (uiState.value.isSpeakingTts || previousPlaybackJob != null) {
+  if (wasPlaying) {
     lastTtsEndedAtMs = SystemClock.elapsedRealtime()
   }
   try {

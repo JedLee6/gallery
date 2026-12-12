@@ -269,13 +269,19 @@ internal class PcmAudioRecorder(
       } else {
         MediaRecorder.AudioSource.VOICE_RECOGNITION
       }
-    var isFloatEncoding = true
+    // Hardware AcousticEchoCanceler on Android DSPs operates on 16-bit PCM; prefer PCM16 when
+    // echo cancellation is requested so HAL AEC engages reliably across OEM devices.
+    var isFloatEncoding = !enableEchoCancellation
     var minBufferBytes =
-      AudioRecord.getMinBufferSize(
-        sampleRateHz,
-        AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_FLOAT,
-      )
+      if (isFloatEncoding) {
+        AudioRecord.getMinBufferSize(
+          sampleRateHz,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_FLOAT,
+        )
+      } else {
+        0
+      }
     if (minBufferBytes <= 0) {
       isFloatEncoding = false
       minBufferBytes =
@@ -342,13 +348,18 @@ internal class PcmAudioRecorder(
   }
 
   private fun instantiateAudioRecord(audioSource: Int, encoding: Int, bufferBytes: Int): AudioRecord =
-    AudioRecord(
-      audioSource,
-      sampleRateHz,
-      AudioFormat.CHANNEL_IN_MONO,
-      encoding,
-      bufferBytes,
-    )
+    AudioRecord.Builder()
+      .setContext(context)
+      .setAudioSource(audioSource)
+      .setAudioFormat(
+        AudioFormat.Builder()
+          .setEncoding(encoding)
+          .setSampleRate(sampleRateHz)
+          .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+          .build()
+      )
+      .setBufferSizeInBytes(bufferBytes)
+      .build()
 
   private fun stopAndRelease(record: AudioRecord) {
     try {

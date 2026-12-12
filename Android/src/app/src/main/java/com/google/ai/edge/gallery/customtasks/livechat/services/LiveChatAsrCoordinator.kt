@@ -308,12 +308,22 @@ private suspend fun LiveChatViewModel.startRecognitionSegment(epoch: Long, segme
 
 private fun LiveChatViewModel.handleAsrTranscriptUpdate(rawCumulativeText: String) {
   val isSpeakingOrTail = isTtsSpeakingOrInEchoTail()
+  val recentTts =
+    buildString {
+      val active = uiState.value.activeSpokenText.trim()
+      val recent = getRecentSpokenTtsText().trim()
+      if (recent.isNotEmpty()) append(recent)
+      if (active.isNotEmpty() && !recent.contains(active)) {
+        if (isNotEmpty()) append(' ')
+        append(active)
+      }
+    }
   val evaluation =
     LiveChatBargeInEvaluator.evaluateAsrEmission(
       rawTranscript = rawCumulativeText,
       ignoredEchoPrefix = ignoredEchoPrefix,
       isTtsSpeakingOrTail = isSpeakingOrTail,
-      recentSpokenTtsText = getRecentSpokenTtsText(),
+      recentSpokenTtsText = recentTts,
     )
   when (evaluation) {
     is LiveChatAsrEvaluation.Ignore -> {
@@ -471,7 +481,14 @@ internal fun LiveChatViewModel.cancelAsrListening() {
  */
 internal fun LiveChatViewModel.resetAsrSegmentAfterEchoIfIdle() {
   if (!uiState.value.isLiveSessionActive || uiState.value.phase != LiveChatPhase.LISTENING) return
-  if (ignoredEchoPrefix.isBlank() || uiState.value.liveTranscript.isNotBlank()) return
+  if (uiState.value.liveTranscript.isNotBlank()) return
+  if (
+    ignoredEchoPrefix.isBlank() &&
+      confirmedAsrTranscript.isBlank() &&
+      latestRawAsrTranscript.isBlank()
+  ) {
+    return
+  }
   val epoch = asrSessionEpoch.incrementAndGet()
   isStoppingAsr = true
   asrRecordingJob?.cancel()

@@ -18,6 +18,7 @@ package com.google.ai.edge.gallery.services.tts
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -443,6 +444,10 @@ internal constructor(
 
       val params = Bundle()
       params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+      if (config?.useVoiceCommunication == true) {
+        @Suppress("DEPRECATION")
+        params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_VOICE_CALL)
+      }
 
       val result = speakMutex.withLock {
         config?.let { applyConfig(it) }
