@@ -25,6 +25,7 @@ import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.DEFAULT_LIVE_CHAT_SYSTEM_PROMPT
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPreferencesStore
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSessionController
@@ -168,12 +169,12 @@ constructor(
   internal var asrRecordingJob: Job? = null
   internal var asrAmplitudeJob: Job? = null
   internal var silenceSubmitJob: Job? = null
+  internal val silenceEndpointDetector = LiveChatSilenceEndpointDetector()
   internal val asrSessionEpoch = AtomicLong(0L)
   @Volatile internal var isStoppingAsr: Boolean = false
   @Volatile internal var confirmedAsrTranscript: String = ""
   @Volatile internal var latestRawAsrTranscript: String = ""
   @Volatile internal var ignoredEchoPrefix: String = ""
-  @Volatile internal var lastSpeechActivityMs: Long = 0L
 
   internal var ttsPlaybackJob: Job? = null
   internal var ttsStopJob: Job? = null
@@ -353,14 +354,17 @@ constructor(
   /** Interrupts AI generation + TTS playback and keeps ASR listening seamlessly. */
   internal fun onUserBargeInDetected(newlySpokenText: String) {
     cancelActiveInferenceAndTts(markInterrupted = true)
-    lastSpeechActivityMs = android.os.SystemClock.elapsedRealtime()
+    val nowMs = android.os.SystemClock.elapsedRealtime()
+    val transcriptChanged = silenceEndpointDetector.onUserTranscriptUpdated(newlySpokenText, nowMs)
     _uiState.update {
       it.copy(
         phase = LiveChatPhase.LISTENING,
         liveTranscript = newlySpokenText,
       )
     }
-    scheduleSilenceAutoSubmit()
+    if (transcriptChanged || silenceSubmitJob?.isActive != true) {
+      scheduleSilenceAutoSubmit()
+    }
   }
 
   private fun interruptAssistantOnly() {
@@ -414,6 +418,7 @@ constructor(
 
   internal fun submitCurrentSpokenUtterance() {
     val model = latestKnownModel ?: return
+    if (isStoppingAsr) return
     stopAsrForTurnSubmission { spokenText ->
       val trimmed = spokenText.trim()
       if (trimmed.isNotEmpty()) {

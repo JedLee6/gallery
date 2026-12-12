@@ -1,0 +1,106 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.customtasks.livechat.models
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LiveChatSilenceEndpointDetectorTest {
+
+  @Test
+  fun duplicateTranscriptEmission_doesNotResetSilenceDeadline() {
+    val detector = LiveChatSilenceEndpointDetector(silenceThresholdMs = 1_250L)
+
+    assertTrue(detector.onUserTranscriptUpdated("hello world", nowMs = 1_000L))
+    assertEquals(1_250L, detector.remainingDelayMs(nowMs = 1_000L))
+
+    // Identical or whitespace-equivalent final emission at t=1_700 must not extend deadline.
+    assertFalse(detector.onUserTranscriptUpdated("  hello   world ", nowMs = 1_700L))
+    assertEquals(550L, detector.remainingDelayMs(nowMs = 1_700L))
+    assertEquals(0L, detector.remainingDelayMs(nowMs = 2_250L))
+  }
+
+  @Test
+  fun newWords_resetSilenceDeadline() {
+    val detector = LiveChatSilenceEndpointDetector(silenceThresholdMs = 1_250L)
+
+    assertTrue(detector.onUserTranscriptUpdated("hello", nowMs = 1_000L))
+    assertEquals(750L, detector.remainingDelayMs(nowMs = 1_500L))
+
+    assertTrue(detector.onUserTranscriptUpdated("hello there", nowMs = 1_500L))
+    assertEquals(1_250L, detector.remainingDelayMs(nowMs = 1_500L))
+    assertEquals(0L, detector.remainingDelayMs(nowMs = 2_750L))
+  }
+
+  @Test
+  fun ambientNoiseBelowAdaptiveFloor_doesNotResetSilenceDeadline() {
+    val detector = LiveChatSilenceEndpointDetector(silenceThresholdMs = 1_250L)
+
+    // Train ambient noise floor while idle at ~0.20f (e.g. AGC mic noise).
+    repeat(20) { idx ->
+      assertFalse(
+        detector.onAudioAmplitude(
+          level = 0.20f,
+          hasPendingTranscript = false,
+          nowMs = idx * 100L,
+        )
+      )
+    }
+
+    assertTrue(detector.onUserTranscriptUpdated("what time is it", nowMs = 3_000L))
+    // Room noise around 0.25f stays below threshold (~0.31f) -> does not delay submit.
+    repeat(5) { idx ->
+      assertFalse(
+        detector.onAudioAmplitude(
+          level = 0.25f,
+          hasPendingTranscript = true,
+          nowMs = 3_200L + idx * 100L,
+        )
+      )
+    }
+    assertEquals(0L, detector.remainingDelayMs(nowMs = 4_250L))
+  }
+
+  @Test
+  fun sustainedVocalEnergyExtendsTurnWithinBound_whileSingleSpikeDoesNot() {
+    val detector =
+      LiveChatSilenceEndpointDetector(
+        silenceThresholdMs = 1_250L,
+        sustainedVoiceFramesRequired = 2,
+        maxAmplitudeExtensionAfterTranscriptMs = 1_500L,
+      )
+
+    assertTrue(detector.onUserTranscriptUpdated("let me think", nowMs = 1_000L))
+
+    // Single isolated frame spike must not reset timer.
+    assertFalse(detector.onAudioAmplitude(level = 0.65f, hasPendingTranscript = true, nowMs = 1_400L))
+    assertEquals(850L, detector.remainingDelayMs(nowMs = 1_400L))
+
+    // Drop back to quiet resets consecutive counter.
+    assertFalse(detector.onAudioAmplitude(level = 0.05f, hasPendingTranscript = true, nowMs = 1_500L))
+
+    // Two consecutive loud frames within maxAmplitudeExtensionAfterTranscriptMs extend deadline.
+    assertFalse(detector.onAudioAmplitude(level = 0.70f, hasPendingTranscript = true, nowMs = 1_800L))
+    assertTrue(detector.onAudioAmplitude(level = 0.72f, hasPendingTranscript = true, nowMs = 1_900L))
+    assertEquals(1_250L, detector.remainingDelayMs(nowMs = 1_900L))
+
+    // Past maxAmplitudeExtensionAfterTranscriptMs (1000 + 1500 = 2500), amplitude can no longer hold turn.
+    assertFalse(detector.onAudioAmplitude(level = 0.75f, hasPendingTranscript = true, nowMs = 2_600L))
+  }
+}

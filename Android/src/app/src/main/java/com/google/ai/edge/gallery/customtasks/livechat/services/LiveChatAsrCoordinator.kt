@@ -46,8 +46,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
 private const val ASR_FINALIZE_TIMEOUT_MS = 1_500L
-private const val SILENCE_SUBMIT_DELAY_MS = 1_300L
-private const val SPEECH_ACTIVITY_AMPLITUDE_THRESHOLD = 0.16f
 
 internal fun LiveChatViewModel.prepareAsrEngine() {
   updateUiState {
@@ -180,6 +178,8 @@ internal fun LiveChatViewModel.startContinuousAsrListening(clearTranscript: Bool
   if (clearTranscript) {
     ignoredEchoPrefix = ""
     confirmedAsrTranscript = ""
+    latestRawAsrTranscript = ""
+    silenceEndpointDetector.reset()
     silenceSubmitJob?.cancel()
     silenceSubmitJob = null
     updateUiState { it.copy(liveTranscript = "", audioLevel = 0f) }
@@ -220,12 +220,16 @@ internal fun LiveChatViewModel.startContinuousAsrListening(clearTranscript: Bool
         service.currentAmplitude.collect { level ->
           if (asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
             updateUiState { it.copy(audioLevel = level) }
-            if (
-              level >= SPEECH_ACTIVITY_AMPLITUDE_THRESHOLD &&
-                uiState.value.phase == LiveChatPhase.LISTENING &&
-                uiState.value.liveTranscript.isNotBlank()
-            ) {
-              lastSpeechActivityMs = SystemClock.elapsedRealtime()
+            val state = uiState.value
+            val hasPendingTranscript =
+              state.phase == LiveChatPhase.LISTENING && state.liveTranscript.isNotBlank()
+            val extended =
+              silenceEndpointDetector.onAudioAmplitude(
+                level = level,
+                hasPendingTranscript = hasPendingTranscript,
+                nowMs = SystemClock.elapsedRealtime(),
+              )
+            if (extended) {
               scheduleSilenceAutoSubmit()
             }
           }
@@ -328,14 +332,20 @@ private fun LiveChatViewModel.handleAsrTranscriptUpdate(rawCumulativeText: Strin
       if (currentPhase == LiveChatPhase.THINKING) {
         onUserBargeInDetected(evaluation.userText)
       } else if (currentPhase == LiveChatPhase.LISTENING || currentPhase == LiveChatPhase.SPEAKING) {
-        lastSpeechActivityMs = SystemClock.elapsedRealtime()
+        val transcriptChanged =
+          silenceEndpointDetector.onUserTranscriptUpdated(
+            transcript = evaluation.userText,
+            nowMs = SystemClock.elapsedRealtime(),
+          )
         updateUiState {
           it.copy(
             phase = LiveChatPhase.LISTENING,
             liveTranscript = evaluation.userText,
           )
         }
-        scheduleSilenceAutoSubmit()
+        if (transcriptChanged || silenceSubmitJob?.isActive != true) {
+          scheduleSilenceAutoSubmit()
+        }
       }
     }
   }
@@ -345,8 +355,7 @@ internal fun LiveChatViewModel.scheduleSilenceAutoSubmit() {
   silenceSubmitJob?.cancel()
   silenceSubmitJob = viewModelScope.launch {
     while (true) {
-      val elapsed = SystemClock.elapsedRealtime() - lastSpeechActivityMs
-      val remaining = SILENCE_SUBMIT_DELAY_MS - elapsed
+      val remaining = silenceEndpointDetector.remainingDelayMs(SystemClock.elapsedRealtime())
       if (remaining <= 0L) break
       delay(remaining)
     }
@@ -424,6 +433,7 @@ internal fun LiveChatViewModel.stopAsrForTurnSubmission(onFinalTranscript: (Stri
     confirmedAsrTranscript = ""
     latestRawAsrTranscript = ""
     ignoredEchoPrefix = ""
+    silenceEndpointDetector.reset()
     updateUiState { it.copy(isRecordingAsr = false, liveTranscript = "", audioLevel = 0f) }
     onFinalTranscript(cleanFinal)
   }
@@ -441,6 +451,7 @@ internal fun LiveChatViewModel.cancelAsrListening() {
   confirmedAsrTranscript = ""
   latestRawAsrTranscript = ""
   ignoredEchoPrefix = ""
+  silenceEndpointDetector.reset()
   updateUiState {
     it.copy(isRecordingAsr = false, liveTranscript = "", audioLevel = 0f)
   }
