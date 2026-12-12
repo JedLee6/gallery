@@ -119,6 +119,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -2489,12 +2492,28 @@ constructor(
               }
 
               if (modelAllowlist == null) {
-                // Load from github.
-                var version = BuildConfig.VERSION_NAME.replace(".", "_")
-                val url = getAllowlistUrl(version)
-                Log.d(TAG, "Loading model allowlist from internet. Url: $url")
-                val data = allowlistFetcher(url)
-                modelAllowlist = data?.jsonObj
+                // Load from github, falling back to earlier patch versions if the current
+                // version's allowlist has not been published yet.
+                val version = BuildConfig.VERSION_NAME.replace(".", "_")
+                val candidates = getCandidateAllowlistVersions(version)
+                var fetchedData: JsonObjAndTextContent<ModelAllowlist>? = null
+                if (candidates.isNotEmpty()) {
+                  // Probe all candidate versions concurrently so an unreachable host hits
+                  // the socket timeout once instead of waiting N * timeout sequentially.
+                  val results = coroutineScope {
+                    candidates
+                      .map { candidateVersion ->
+                        async(ioDispatcher) {
+                          val url = getAllowlistUrl(candidateVersion)
+                          Log.d(TAG, "Loading model allowlist from internet. Url: $url")
+                          allowlistFetcher(url)
+                        }
+                      }
+                      .awaitAll()
+                  }
+                  fetchedData = results.firstOrNull { it?.jsonObj != null }
+                }
+                modelAllowlist = fetchedData?.jsonObj
 
                 if (modelAllowlist == null) {
                   Log.w(
@@ -2502,9 +2521,16 @@ constructor(
                     "Failed to load model allowlist from internet. Trying to load it from disk",
                   )
                   modelAllowlist = readModelAllowlistFromDisk()
+                  if (modelAllowlist == null) {
+                    Log.w(
+                      TAG,
+                      "Failed to load model allowlist from disk. Trying bundled fallback asset",
+                    )
+                    modelAllowlist = readBundledModelAllowlistFromAssets()
+                  }
                 } else {
                   Log.d(TAG, "Done: loading model allowlist from internet")
-                  saveModelAllowlistToDisk(modelAllowlistContent = data?.textContent ?: "{}")
+                  saveModelAllowlistToDisk(modelAllowlistContent = fetchedData?.textContent ?: "{}")
                 }
               }
 
@@ -2754,6 +2780,17 @@ constructor(
     }
 
     return null
+  }
+
+  private fun readBundledModelAllowlistFromAssets(): ModelAllowlist? {
+    return try {
+      context.assets.open(MODEL_ALLOWLIST_FILENAME).bufferedReader().use { reader ->
+        Gson().fromJson(reader.readText(), ModelAllowlist::class.java)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to read bundled model allowlist from assets", e)
+      null
+    }
   }
 
   private fun createEmptyUiState(): ModelManagerUiState {
@@ -3011,6 +3048,23 @@ constructor(
 
 private fun getAllowlistUrl(version: String): String {
   return "$ALLOWLIST_BASE_URL/${version}.json"
+}
+
+private fun getCandidateAllowlistVersions(version: String): List<String> {
+  val candidates = mutableListOf(version)
+  val parts = version.split("_")
+  if (parts.size == 3) {
+    val patch = parts[2].toIntOrNull()
+    if (patch != null) {
+      for (offset in 1..3) {
+        val fallbackPatch = patch - offset
+        if (fallbackPatch >= 0) {
+          candidates.add("${parts[0]}_${parts[1]}_$fallbackPatch")
+        }
+      }
+    }
+  }
+  return candidates.distinct()
 }
 
 /**

@@ -158,10 +158,17 @@ fun processLlmResponse(response: String): String {
   return response.replace("\\n", "\n")
 }
 
-inline fun <reified T> getJsonResponse(url: String): JsonObjAndTextContent<T>? {
+inline fun <reified T> getJsonResponse(
+  url: String,
+  connectTimeoutMs: Int = 4000,
+  readTimeoutMs: Int = 4000,
+): JsonObjAndTextContent<T>? {
+  var connection: HttpURLConnection? = null
   try {
-    val connection = URL(url).openConnection() as HttpURLConnection
+    connection = URL(url).openConnection() as HttpURLConnection
     connection.requestMethod = "GET"
+    connection.connectTimeout = connectTimeoutMs
+    connection.readTimeout = readTimeoutMs
     connection.connect()
 
     val responseCode = connection.responseCode
@@ -180,6 +187,8 @@ inline fun <reified T> getJsonResponse(url: String): JsonObjAndTextContent<T>? {
     }
   } catch (e: Exception) {
     Log.e("AGUtils", "Error when getting or parsing json response", e)
+  } finally {
+    connection?.disconnect()
   }
 
   return null
