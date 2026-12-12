@@ -58,6 +58,12 @@ internal val speechAudioAttributes: AudioAttributes =
     .setUsage(AudioAttributes.USAGE_MEDIA)
     .build()
 
+internal val voiceCommunicationSpeechAudioAttributes: AudioAttributes =
+  AudioAttributes.Builder()
+    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+    .build()
+
 /** The outcome of one warm-up utterance; see [warmUpVoice]. */
 private enum class WarmUpResult {
   DONE,
@@ -312,13 +318,20 @@ internal fun MlKitTtsEngine.synthesisAttempt(
       }
     }
 
+    val activeAudioAttributes =
+      if (config?.useVoiceCommunication == true) {
+        voiceCommunicationSpeechAudioAttributes
+      } else {
+        speechAudioAttributes
+      }
+
     fun buildRequest(
       clauseText: String,
       queueMode: Int = mlKitQueueMode,
     ): SpeechSynthesizerRequest =
       SpeechSynthesizerRequest(
         input = SpeechSynthesizerRequest.Input.Text(clauseText, voice),
-        audioAttributes = speechAudioAttributes,
+        audioAttributes = activeAudioAttributes,
         queueMode = queueMode,
       )
 
@@ -458,7 +471,16 @@ internal fun MlKitTtsEngine.synthesisAttempt(
           try {
             segmentStartTimeMs = clockMsProvider()
             val unusedStart = trySend(TtsPlaybackEvent.PLAYBACK_STARTED)
-            val player = pcmPlayer ?: ::playRemainingPcmWithAudioTrack
+            val player =
+              pcmPlayer
+                ?: { bytes, offset, shouldStop ->
+                  playRemainingPcmWithAudioTrack(
+                    pcmBytes = bytes,
+                    startOffset = offset,
+                    audioAttributes = activeAudioAttributes,
+                    shouldStop = shouldStop,
+                  )
+                }
             player(bufferedPcm, alignedOffset) { isPaused }
             if (!isPaused) {
               playedBytesOffset = (bufferedPcm.size and 1.inv())
@@ -577,6 +599,7 @@ internal fun synthesisFailureFor(e: Exception): TtsServiceError =
 internal suspend fun playRemainingPcmWithAudioTrack(
   pcmBytes: ByteArray,
   startOffset: Int,
+  audioAttributes: AudioAttributes = speechAudioAttributes,
   shouldStop: () -> Boolean,
 ) =
   withContext(Dispatchers.IO) {
@@ -591,7 +614,7 @@ internal suspend fun playRemainingPcmWithAudioTrack(
         .coerceAtLeast(PCM_WRITE_CHUNK_BYTES)
     val track =
       AudioTrack.Builder()
-        .setAudioAttributes(speechAudioAttributes)
+        .setAudioAttributes(audioAttributes)
         .setAudioFormat(
           AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)

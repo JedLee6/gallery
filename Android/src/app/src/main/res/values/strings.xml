@@ -2312,4 +2312,51 @@
   <string name="decision_lab_not_run_yet" translatable="true" description="Answer area of a decision details sheet before the decision has been run. [CHAR_LIMIT=24]">Not run yet</string>
   <string name="decision_lab_add_photo_hint" translatable="true" description="Hint under Not run yet in a Photo Check decision details sheet when no photo is loaded. [CHAR_LIMIT=40]">Add a photo to check it</string>
   <string name="model_import_default_display_name" translatable="true" description="Default display name pre-filled in the editable model name field of the import dialog when a model filename cannot be determined from the selected file or URL. [CHAR_LIMIT=40]">Imported model</string>
+
+  <!-- Live Chat -->
+  <string name="livechat_task_title" translatable="true" description="Title of the Live Chat custom task shown in the task list. [CHAR_LIMIT=30]">Live Chat</string>
+  <string name="livechat_task_short_description" translatable="true" description="Short subtitle shown under Live Chat on the home screen task card. [CHAR_LIMIT=60]">Real-time voice conversation with interruption</string>
+  <string name="livechat_task_description" translatable="true" description="Description of the Live Chat task shown at the top of the model selection screen. [CHAR_LIMIT=220]">Have a real-time, hands-free voice conversation with an on-device AI model. Speak anytime to interrupt while echo cancellation keeps the assistant\'s voice out of your mic.</string>
+  <string name="livechat_model_selection_main_info" translatable="true" description="Tooltip for the Main models section on the Live Chat model selection screen. [CHAR_LIMIT=220]">Generates conversational replies in real time and optionally sees through your camera.</string>
+  <string name="livechat_model_selection_asr_info" translatable="true" description="Tooltip for the ASR models section on the Live Chat model selection screen. [CHAR_LIMIT=220]">Listens continuously with echo cancellation to transcribe your voice and detect interruptions.</string>
+  <string name="livechat_model_selection_tts_info" translatable="true" description="Tooltip for the TTS models section on the Live Chat model selection screen. [CHAR_LIMIT=220]">Speaks the assistant\'s responses aloud during your live conversation.</string>
+  <string name="livechat_initializing_title" translatable="true" description="Heading shown while Live Chat subsystems initialize. [CHAR_LIMIT=40]">Preparing Live Chat…</string>
+  <string name="livechat_init_step_main_model" translatable="true" description="Checklist row for main AI model initialization in Live Chat. [CHAR_LIMIT=30]">AI model</string>
+  <string name="livechat_init_step_asr" translatable="true" description="Checklist row for ASR engine initialization in Live Chat. [CHAR_LIMIT=30]">Speech recognition</string>
+  <string name="livechat_init_step_tts" translatable="true" description="Checklist row for TTS engine initialization in Live Chat. [CHAR_LIMIT=30]">Voice</string>
+  <string name="livechat_status_listening" translatable="true" description="Status label when Live Chat is listening for user speech. [CHAR_LIMIT=30]">Listening…</string>
+  <string name="livechat_status_thinking" translatable="true" description="Status label when Live Chat AI model is generating a response. [CHAR_LIMIT=30]">Thinking…</string>
+  <string name="livechat_status_speaking" translatable="true" description="Status label when Live Chat AI is speaking aloud. [CHAR_LIMIT=30]">Speaking…</string>
+  <string name="livechat_status_paused" translatable="true" description="Status label when Live Chat microphone is muted or paused. [CHAR_LIMIT=30]">Paused</string>
+  <string name="livechat_status_ready" translatable="true" description="Status label when Live Chat is ready to start. [CHAR_LIMIT=30]">Ready</string>
+  <string name="livechat_status_error" translatable="true" description="Status label when Live Chat encountered a speech engine error. [CHAR_LIMIT=30]">Speech engine unavailable</string>
+  <string name="livechat_listening_hint" translatable="true" description="Hint shown while Live Chat is listening and no words have been heard yet. [CHAR_LIMIT=60]">Start speaking naturally…</string>
+  <string name="livechat_speaking_interrupt_hint" translatable="true" description="Hint shown while the AI is speaking, explaining that the user can interrupt by speaking. [CHAR_LIMIT=65]">Speak anytime to interrupt</string>
+  <string name="livechat_paused_hint" translatable="true" description="Hint shown while Live Chat is paused. [CHAR_LIMIT=55]">Tap mic to resume live chat</string>
+  <string name="livechat_aec_badge" translatable="true" description="Badge indicating echo cancellation is active while AI speaks. [CHAR_LIMIT=40]">Echo cancellation on</string>
+  <string name="livechat_hardware_aec_active" translatable="true" description="Accessibility/status label when hardware AEC is active. [CHAR_LIMIT=45]">Hardware echo cancellation active</string>
+  <string name="livechat_mic_permission_title" translatable="true" description="Title shown when Live Chat needs microphone permission. [CHAR_LIMIT=45]">Microphone access needed</string>
+  <string name="livechat_mic_permission_body" translatable="true" description="Body text explaining why Live Chat needs microphone access. [CHAR_LIMIT=120]">Live Chat uses your selected speech recognition model to listen and let you interrupt naturally.</string>
+  <string name="livechat_grant_mic_button" translatable="true" description="Button label to grant microphone permission for Live Chat. [CHAR_LIMIT=30]">Enable microphone</string>
+  <string name="livechat_open_settings_button" translatable="true" description="Button label to open app settings for denied mic permission. [CHAR_LIMIT=30]">Open settings</string>
+  <string name="livechat_cd_mute_mic" translatable="true" description="Content description for pausing/muting the microphone in Live Chat. [CHAR_LIMIT=30]">Pause microphone</string>
+  <string name="livechat_cd_resume_mic" translatable="true" description="Content description for resuming the microphone in Live Chat. [CHAR_LIMIT=30]">Resume microphone</string>
+  <string name="livechat_cd_send_now" translatable="true" description="Content description for sending the spoken transcript immediately. [CHAR_LIMIT=30]">Send now</string>
+  <string name="livechat_cd_interrupt" translatable="true" description="Content description for interrupting the speaking AI manually. [CHAR_LIMIT=30]">Interrupt assistant</string>
+  <string name="livechat_cd_toggle_camera" translatable="true" description="Content description for toggling the live camera in Live Chat. [CHAR_LIMIT=30]">Toggle camera</string>
+  <string name="livechat_cd_flip_camera" translatable="true" description="Content description for switching front/back camera in Live Chat. [CHAR_LIMIT=30]">Switch camera</string>
+  <string name="livechat_cd_toggle_keyboard" translatable="true" description="Content description for toggling text input in Live Chat. [CHAR_LIMIT=30]">Type message</string>
+  <string name="livechat_cd_new_session" translatable="true" description="Content description for starting a new Live Chat session. [CHAR_LIMIT=30]">New conversation</string>
+  <string name="livechat_text_input_hint" translatable="true" description="Placeholder in Live Chat text input field. [CHAR_LIMIT=35]">Type a message…</string>
+  <string name="livechat_send_text_desc" translatable="true" description="Content description for send button in Live Chat text box. [CHAR_LIMIT=20]">Send</string>
+  <string name="livechat_user_label" translatable="true" description="Speaker label for the user in Live Chat transcript. [CHAR_LIMIT=20]">You</string>
+  <string name="livechat_assistant_label" translatable="true" description="Speaker label for the assistant in Live Chat transcript. [CHAR_LIMIT=20]">Assistant</string>
+  <string name="livechat_interrupted_tag" translatable="true" description="Badge on an assistant turn that was interrupted by user speech. [CHAR_LIMIT=20]">Interrupted</string>
+  <string name="livechat_inference_error_fallback" translatable="true" description="Fallback error message if Live Chat inference fails. [CHAR_LIMIT=60]">Something went wrong generating a reply.</string>
+  <string name="livechat_history_title" translatable="true" description="Title of the Live Chat session history sheet. [CHAR_LIMIT=30]">Live Chat History</string>
+  <string name="livechat_history_empty" translatable="true" description="Empty state message in Live Chat session history sheet. [CHAR_LIMIT=60]">No live conversations yet.</string>
+  <string name="livechat_history_untitled" translatable="true" description="Fallback title for an untitled Live Chat session. [CHAR_LIMIT=30]">Live conversation</string>
+  <string name="livechat_history_delete_all" translatable="true" description="Button to delete all Live Chat history sessions. [CHAR_LIMIT=30]">Clear all</string>
+  <string name="livechat_history_active_badge" translatable="true" description="Badge on the current active session in Live Chat history. [CHAR_LIMIT=20]">Current</string>
+  <string name="livechat_history_turns_count" translatable="true" description="Format showing number of turns in a saved Live Chat session. [CHAR_LIMIT=25]">%1$d messages</string>
 </resources>

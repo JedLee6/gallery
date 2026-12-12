@@ -41,6 +41,9 @@ enum class TtsQueueMode {
  * @property pitch Pitch multiplier, where `1.0` is the engine's normal pitch.
  * @property queueMode Queue mode governing whether this utterance flushes or appends to queued
  *   speech on direct-playback engines.
+ * @property useVoiceCommunication Whether playback should use
+ *   [android.media.AudioAttributes.USAGE_VOICE_COMMUNICATION] so the audio HAL routes TTS output as
+ *   the acoustic echo canceller reference signal during full-duplex voice chat.
  */
 data class TtsConfig(
   val modelId: String? = null,
@@ -49,4 +52,5 @@ data class TtsConfig(
   val speed: Float? = null,
   val pitch: Float? = null,
   val queueMode: TtsQueueMode = TtsQueueMode.FLUSH,
+  val useVoiceCommunication: Boolean = false,
 )

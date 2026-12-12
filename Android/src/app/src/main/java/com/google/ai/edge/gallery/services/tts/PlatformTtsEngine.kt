@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.services.tts
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -357,6 +358,18 @@ internal constructor(
 
   private fun applyConfig(config: TtsConfig) {
     val ttsInstance = tts ?: return
+    val audioAttributes =
+      AudioAttributes.Builder()
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .setUsage(
+          if (config.useVoiceCommunication) {
+            AudioAttributes.USAGE_VOICE_COMMUNICATION
+          } else {
+            AudioAttributes.USAGE_MEDIA
+          }
+        )
+        .build()
+    runCatching { ttsInstance.setAudioAttributes(audioAttributes) }
     config.languageCode?.let { langTag ->
       val locale = Locale.forLanguageTag(langTag)
       val result = ttsInstance.setLanguage(locale)

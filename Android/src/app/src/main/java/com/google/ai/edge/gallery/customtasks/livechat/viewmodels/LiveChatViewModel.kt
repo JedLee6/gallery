@@ -1,0 +1,830 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.customtasks.livechat.viewmodels
+
+import android.graphics.Bitmap
+import android.util.Log
+import androidx.core.graphics.scale
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.livechat.models.DEFAULT_LIVE_CHAT_SYSTEM_PROMPT
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPreferencesStore
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
+import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSessionController
+import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
+import com.google.ai.edge.gallery.customtasks.livechat.services.POST_TTS_ECHO_TAIL_MS
+import com.google.ai.edge.gallery.customtasks.livechat.services.cancelAsrListening
+import com.google.ai.edge.gallery.customtasks.livechat.services.enqueueTtsSentence
+import com.google.ai.edge.gallery.customtasks.livechat.services.finishStreamingTts
+import com.google.ai.edge.gallery.customtasks.livechat.services.isAsrRecordingOrPending
+import com.google.ai.edge.gallery.customtasks.livechat.services.prepareAsrEngine
+import com.google.ai.edge.gallery.customtasks.livechat.services.prepareTtsEngine
+import com.google.ai.edge.gallery.customtasks.livechat.services.prepareTtsEngineIfEvicted
+import com.google.ai.edge.gallery.customtasks.livechat.services.releaseTtsAudioAfterStop
+import com.google.ai.edge.gallery.customtasks.livechat.services.resetAsrSegmentAfterEchoIfIdle
+import com.google.ai.edge.gallery.customtasks.livechat.services.scheduleSilenceAutoSubmit
+import com.google.ai.edge.gallery.customtasks.livechat.services.startContinuousAsrListening
+import com.google.ai.edge.gallery.customtasks.livechat.services.startStreamingTts
+import com.google.ai.edge.gallery.customtasks.livechat.services.stopAsrForTurnSubmission
+import com.google.ai.edge.gallery.customtasks.livechat.services.stopTtsPlayback
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.PreparedTtsKeys
+import com.google.ai.edge.gallery.data.BuiltInTaskId
+import com.google.ai.edge.gallery.data.ChatSessionRepository
+import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.data.SpeechEngineKind
+import com.google.ai.edge.gallery.data.supplementary.SpeechSelectionUseCase
+import com.google.ai.edge.gallery.di.ApplicationScope
+import com.google.ai.edge.gallery.di.DefaultDispatcher
+import com.google.ai.edge.gallery.di.IoDispatcher
+import com.google.ai.edge.gallery.proto.ChatSessionProto
+import com.google.ai.edge.gallery.runtime.EXTRA_CONTEXT_MULTI_TURN_VISION_SESSION
+import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
+import com.google.ai.edge.gallery.services.asr.AsrService
+import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
+import com.google.ai.edge.gallery.services.asr.AsrSettingsRepository
+import com.google.ai.edge.gallery.services.tts.TtsServiceProvider
+import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
+import com.google.ai.edge.gallery.services.tts.TtsTextNormalizer
+import com.google.ai.edge.litertlm.Contents
+import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+
+internal const val TAG = "AGLiveChatViewModel"
+
+@HiltViewModel
+class LiveChatViewModel
+@Inject
+constructor(
+  internal val preferencesStore: LiveChatPreferencesStore,
+  internal val asrServiceProvider: AsrServiceProvider,
+  internal val ttsServiceProvider: TtsServiceProvider,
+  internal val asrSettingsRepository: AsrSettingsRepository,
+  internal val ttsSettingsRepository: TtsSettingsRepository,
+  internal val speechSelectionUseCase: SpeechSelectionUseCase,
+  internal val chatSessionRepository: ChatSessionRepository,
+  internal val pcmAudioPlayer: LiveChatPcmAudioPlayer,
+  internal val audioSessionController: LiveChatAudioSessionController,
+  @param:DefaultDispatcher internal val inferenceDispatcher: CoroutineDispatcher,
+  @param:IoDispatcher internal val ioDispatcher: CoroutineDispatcher,
+  @param:ApplicationScope
+  internal val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher),
+) : ViewModel() {
+
+  internal val _uiState =
+    MutableStateFlow(
+      LiveChatUiState(isHardwareAecSupported = audioSessionController.isHardwareAecSupported)
+    )
+  val uiState: StateFlow<LiveChatUiState> = _uiState.asStateFlow()
+
+  internal fun updateUiState(transform: (LiveChatUiState) -> LiveChatUiState) {
+    _uiState.update(transform)
+  }
+
+  private val _systemPromptOverride =
+    MutableStateFlow(preferencesStore.getSystemPromptOverride())
+  val systemPromptOverride: StateFlow<String?> = _systemPromptOverride.asStateFlow()
+
+  val selectedAsrModelID: StateFlow<String>
+    get() = asrSettingsRepository.selectedModelId
+
+  internal val selectedAsrEngineType: AsrEngineType?
+    get() = AsrModelRegistry.resolveEngineType(selectedAsrModelID.value)
+
+  val selectedTtsModelID: StateFlow<String>
+    get() = ttsSettingsRepository.selectedTtsModelID
+
+  val historySessions: StateFlow<List<ChatSessionProto>> =
+    chatSessionRepository.chatSessions
+      .map { sessions ->
+        sessions
+          .filter { it.taskId == BuiltInTaskId.LLM_LIVE_CHAT }
+          .sortedByDescending { it.timestampMs }
+      }
+      .stateIn(scope = viewModelScope, started = SharingStarted.Eagerly, initialValue = emptyList())
+
+  internal val sessionEpoch = AtomicLong(0L)
+  internal var activeInferenceJob: Job? = null
+  @Volatile internal var activeInferenceModel: Model? = null
+  @Volatile internal var latestKnownModel: Model? = null
+  @Volatile internal var isConversationInitialized: Boolean = false
+  @Volatile internal var activeSessionModelName: String? = null
+  @Volatile internal var activeSessionModelInstance: Any? = null
+  @Volatile internal var activeSystemPromptText: String? = null
+  @Volatile internal var activeConversationTurnCount: Int = 0
+  @Volatile internal var activePrewarmJob: Job? = null
+
+  internal val sessionSaveMutex = Mutex()
+  internal val deletedSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+  @Volatile internal var currentSessionIdInternal: String = UUID.randomUUID().toString()
+  @Volatile internal var currentSessionStartTimestampMs: Long = 0L
+
+  internal var prepareAsrJob: Job? = null
+  internal var prepareTtsJob: Job? = null
+  internal var activeAsrService: AsrService? = null
+  internal var asrRecordingJob: Job? = null
+  internal var asrAmplitudeJob: Job? = null
+  internal var silenceSubmitJob: Job? = null
+  internal val asrSessionEpoch = AtomicLong(0L)
+  @Volatile internal var isStoppingAsr: Boolean = false
+  @Volatile internal var confirmedAsrTranscript: String = ""
+  @Volatile internal var latestRawAsrTranscript: String = ""
+  @Volatile internal var ignoredEchoPrefix: String = ""
+  @Volatile internal var lastSpeechActivityMs: Long = 0L
+
+  internal var ttsPlaybackJob: Job? = null
+  internal var ttsStopJob: Job? = null
+  internal var ttsChannel: Channel<String>? = null
+  internal val ttsPlaybackEpoch = AtomicLong(0L)
+  internal val preparedTtsKeys = PreparedTtsKeys()
+  internal val ttsServiceConnectionLostModelId = AtomicReference<String?>(null)
+  @Volatile internal var lastTtsEndedAtMs: Long = 0L
+  internal val recentSpokenTtsLock = Any()
+  internal val recentSpokenTtsBuilder = StringBuilder()
+
+  @Volatile internal var latestCameraBitmap: Bitmap? = null
+  private var onRunningStateChangedCallback: (Boolean) -> Unit = {}
+
+  init {
+    viewModelScope.launch {
+      combine(
+          asrSettingsRepository.selectedModelId,
+          asrSettingsRepository.selectedLanguageCode,
+        ) { modelId, lang ->
+          modelId to lang
+        }
+        .distinctUntilChanged()
+        .collect { prepareAsrEngine() }
+    }
+    viewModelScope.launch {
+      combine(
+          ttsSettingsRepository.selectedTtsModelID,
+          ttsSettingsRepository.selectedTtsVoice,
+          ttsSettingsRepository.selectedLanguageCode,
+        ) { modelId, voice, lang ->
+          Triple(modelId, voice, lang)
+        }
+        .distinctUntilChanged()
+        .collect { prepareTtsEngine() }
+    }
+  }
+
+  fun setRunningStateCallback(callback: (Boolean) -> Unit) {
+    onRunningStateChangedCallback = callback
+  }
+
+  fun updateLatestCameraBitmap(bitmap: Bitmap?) {
+    latestCameraBitmap = bitmap
+  }
+
+  fun setCameraEnabled(enabled: Boolean) {
+    _uiState.update {
+      it.copy(isCameraEnabled = enabled)
+    }
+    if (!enabled) {
+      latestCameraBitmap = null
+    }
+  }
+
+  fun toggleCameraFacing() {
+    _uiState.update { it.copy(useFrontCamera = !it.useFrontCamera) }
+  }
+
+  fun saveSystemPromptOverride(prompt: String) {
+    val trimmed = prompt.trim()
+    val effective = trimmed.takeIf { it.isNotEmpty() && it != DEFAULT_LIVE_CHAT_SYSTEM_PROMPT }
+    preferencesStore.saveSystemPromptOverride(effective)
+    _systemPromptOverride.value = effective
+    isConversationInitialized = false
+    latestKnownModel?.let { prewarmConversationSession(it) }
+  }
+
+  fun registerModel(model: Model) {
+    latestKnownModel = model
+    if (model.instance == null) return
+    if (activeSessionModelName != null && activeSessionModelName != model.name) {
+      resetLiveSession(model = model, startListeningIfActive = _uiState.value.isLiveSessionActive)
+    }
+    if (activeSessionModelInstance !== model.instance) {
+      val prompt = effectiveSystemPrompt()
+      isConversationInitialized = true
+      activeConversationTurnCount = 0
+      activeSessionModelName = model.name
+      activeSessionModelInstance = model.instance
+      activeSystemPromptText = prompt
+    }
+    onSubsystemReadinessChanged()
+  }
+
+  internal fun effectiveSystemPrompt(): String =
+    _systemPromptOverride.value?.takeIf { it.isNotBlank() } ?: DEFAULT_LIVE_CHAT_SYSTEM_PROMPT
+
+  internal fun onSubsystemReadinessChanged() {
+    val state = _uiState.value
+    val modelReady = latestKnownModel?.instance != null
+    val asrReady = state.asrReadiness == SpeechEngineReadiness.READY
+    val ttsReady = state.ttsReadiness == SpeechEngineReadiness.READY
+    if (state.hasSpeechEngineError) {
+      _uiState.update { it.copy(phase = LiveChatPhase.ERROR) }
+      return
+    }
+    if (modelReady && asrReady && ttsReady) {
+      if (state.phase == LiveChatPhase.WARMING || state.phase == LiveChatPhase.ERROR) {
+        _uiState.update {
+          it.copy(
+            phase = if (it.isLiveSessionActive) LiveChatPhase.LISTENING else LiveChatPhase.READY
+          )
+        }
+      }
+    } else if (state.phase != LiveChatPhase.WARMING && !state.isLiveSessionActive) {
+      _uiState.update { it.copy(phase = LiveChatPhase.WARMING) }
+    }
+  }
+
+  /** Starts or resumes the full-duplex Live Chat session with echo cancellation active. */
+  fun startOrResumeLiveSession() {
+    val state = _uiState.value
+    if (state.hasSpeechEngineError) {
+      reshowSpeechEngineError()
+      return
+    }
+    audioSessionController.activate()
+    _uiState.update {
+      it.copy(
+        isLiveSessionActive = true,
+        isEchoCancellationActive = true,
+        isHardwareAecSupported = audioSessionController.isHardwareAecSupported,
+        phase =
+          when {
+            it.isSpeakingTts -> LiveChatPhase.SPEAKING
+            it.isRunningInference -> LiveChatPhase.THINKING
+            else -> LiveChatPhase.LISTENING
+          },
+      )
+    }
+    if (!isAsrRecordingOrPending) {
+      startContinuousAsrListening(clearTranscript = true)
+    }
+  }
+
+  /** Pauses/mutes the Live Chat session, releasing communication audio mode. */
+  fun pauseLiveSession() {
+    cancelAsrListening()
+    cancelActiveInferenceAndTts(markInterrupted = true)
+    audioSessionController.deactivate()
+    _uiState.update {
+      it.copy(
+        isLiveSessionActive = false,
+        isEchoCancellationActive = false,
+        phase = LiveChatPhase.PAUSED,
+        liveTranscript = "",
+        audioLevel = 0f,
+      )
+    }
+  }
+
+  fun toggleMicActive() {
+    if (_uiState.value.isLiveSessionActive) {
+      pauseLiveSession()
+    } else {
+      startOrResumeLiveSession()
+    }
+  }
+
+  /**
+   * Manually interrupts the speaking/thinking AI assistant (or immediately submits spoken words if
+   * the user is in the middle of speaking).
+   */
+  fun interruptOrSendNow() {
+    val state = _uiState.value
+    when {
+      state.isSpeakingTts || state.isRunningInference -> {
+        interruptAssistantOnly()
+      }
+      state.isRecordingAsr && state.liveTranscript.isNotBlank() -> {
+        submitCurrentSpokenUtterance()
+      }
+    }
+  }
+
+  /** Interrupts AI generation + TTS playback and keeps ASR listening seamlessly. */
+  internal fun onUserBargeInDetected(newlySpokenText: String) {
+    cancelActiveInferenceAndTts(markInterrupted = true)
+    lastSpeechActivityMs = android.os.SystemClock.elapsedRealtime()
+    _uiState.update {
+      it.copy(
+        phase = LiveChatPhase.LISTENING,
+        liveTranscript = newlySpokenText,
+      )
+    }
+    scheduleSilenceAutoSubmit()
+  }
+
+  private fun interruptAssistantOnly() {
+    cancelActiveInferenceAndTts(markInterrupted = true)
+    _uiState.update {
+      it.copy(
+        phase = if (it.isLiveSessionActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED
+      )
+    }
+    if (_uiState.value.isLiveSessionActive && !isAsrRecordingOrPending) {
+      startContinuousAsrListening(clearTranscript = true)
+    }
+  }
+
+  private fun cancelActiveInferenceAndTts(markInterrupted: Boolean) {
+    sessionEpoch.incrementAndGet()
+    activeInferenceJob?.cancel()
+    activeInferenceJob = null
+    activeInferenceModel?.let { model ->
+      runCatching { model.runtimeHelper.stopResponse(model) }
+    }
+    stopTtsPlayback()
+    onRunningStateChangedCallback(false)
+
+    val partialDialogue = _uiState.value.assistantDialogue.trim()
+    val shouldRecordPartialTurn =
+      markInterrupted && _uiState.value.isRunningInference && partialDialogue.isNotEmpty()
+    _uiState.update { current ->
+      val updatedTurns =
+        if (shouldRecordPartialTurn) {
+          current.turns +
+            LiveChatTurn(
+              id = UUID.randomUUID().toString(),
+              isUser = false,
+              text = partialDialogue,
+              wasInterrupted = true,
+            )
+        } else {
+          current.turns
+        }
+      current.copy(
+        isRunningInference = false,
+        isWaitingForFirstToken = false,
+        turns = updatedTurns,
+      )
+    }
+    if (shouldRecordPartialTurn) {
+      saveCurrentLiveSession()
+    }
+  }
+
+  internal fun submitCurrentSpokenUtterance() {
+    val model = latestKnownModel ?: return
+    stopAsrForTurnSubmission { spokenText ->
+      val trimmed = spokenText.trim()
+      if (trimmed.isNotEmpty()) {
+        runLiveTurn(model = model, userText = trimmed)
+      } else if (_uiState.value.isLiveSessionActive) {
+        _uiState.update { it.copy(phase = LiveChatPhase.LISTENING) }
+        startContinuousAsrListening(clearTranscript = true)
+      }
+    }
+  }
+
+  /** Submits a typed text message into the Live Chat conversation. */
+  fun sendTextMessage(rawText: String) {
+    val text = rawText.trim()
+    val model = latestKnownModel ?: return
+    if (text.isEmpty()) return
+    if (isAsrRecordingOrPending) {
+      cancelAsrListening()
+    }
+    if (_uiState.value.isRunningInference || _uiState.value.isSpeakingTts) {
+      cancelActiveInferenceAndTts(markInterrupted = true)
+    }
+    runLiveTurn(model = model, userText = text)
+  }
+
+  internal fun runLiveTurn(model: Model, userText: String) {
+    latestKnownModel = model
+    val turnEpoch = sessionEpoch.incrementAndGet()
+    if (currentSessionStartTimestampMs == 0L) {
+      currentSessionStartTimestampMs = System.currentTimeMillis()
+    }
+    val userTurn = LiveChatTurn(id = UUID.randomUUID().toString(), isUser = true, text = userText)
+    val previousTurns = _uiState.value.turns
+
+    _uiState.update {
+      it.copy(
+        phase = LiveChatPhase.THINKING,
+        isRunningInference = true,
+        isWaitingForFirstToken = true,
+        assistantDialogue = "",
+        turns = it.turns + userTurn,
+        errorMessage = null,
+      )
+    }
+    onRunningStateChangedCallback(true)
+
+    synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
+    startStreamingTts()
+
+    // Restart echo-cancelled ASR listening immediately so the user can interrupt even while the AI
+    // is thinking or speaking.
+    if (_uiState.value.isLiveSessionActive) {
+      startContinuousAsrListening(clearTranscript = true)
+    }
+
+    val snapshotBitmap =
+      if (_uiState.value.isCameraEnabled && model.supportImage) {
+        latestCameraBitmap?.takeUnless { it.isRecycled }?.let { prepareFrameBitmap(it) }
+      } else {
+        null
+      }
+
+    activeInferenceModel = model
+    val prewarmToAwait = activePrewarmJob
+    val systemPrompt = effectiveSystemPrompt()
+    val supportImage = model.supportImage
+
+    activeInferenceJob =
+      viewModelScope.launch(inferenceDispatcher) {
+        prewarmToAwait?.join()
+        ensureActive()
+
+        val canReuseConversation =
+          isConversationInitialized &&
+            activeSessionModelName == model.name &&
+            activeSessionModelInstance === model.instance &&
+            activeSystemPromptText == systemPrompt
+        val needsReset = !canReuseConversation
+        if (needsReset) {
+          model.runtimeHelper.resetConversation(
+            model = model,
+            supportImage = supportImage,
+            supportAudio = false,
+            systemInstruction = Contents.of(systemPrompt),
+          )
+          ensureActive()
+          isConversationInitialized = true
+          activeConversationTurnCount = 0
+          activeSessionModelName = model.name
+          activeSessionModelInstance = model.instance
+          activeSystemPromptText = systemPrompt
+        }
+        activeConversationTurnCount++
+
+        val promptInput =
+          if (needsReset && previousTurns.isNotEmpty()) {
+            buildReplayPrompt(previousTurns.takeLast(6), userText)
+          } else {
+            userText
+          }
+
+        val fullReplyBuilder = StringBuilder()
+        var consumedTtsChars = 0
+
+        try {
+          model.runtimeHelper.runInference(
+            model = model,
+            input = promptInput,
+            images = listOfNotNull(snapshotBitmap),
+            extraContext =
+              buildMap {
+                if (model.isAiCore && supportImage) {
+                  put(EXTRA_CONTEXT_MULTI_TURN_VISION_SESSION, "true")
+                }
+              },
+            resultListener = { partialResult, done, _ ->
+              if (sessionEpoch.get() != turnEpoch) return@runInference
+              if (partialResult.isNotEmpty()) {
+                fullReplyBuilder.append(partialResult)
+                val accumulated = fullReplyBuilder.toString()
+                _uiState.update {
+                  it.copy(
+                    isWaitingForFirstToken = false,
+                    assistantDialogue = accumulated,
+                  )
+                }
+                if (accumulated.length > consumedTtsChars) {
+                  val unconsumed = accumulated.substring(consumedTtsChars)
+                  val chunks =
+                    TtsTextNormalizer.segmentTextIntoChunks(
+                      text = unconsumed,
+                      includeIncompleteTail = false,
+                    )
+                  if (chunks.isNotEmpty()) {
+                    for (chunk in chunks) {
+                      enqueueTtsSentence(chunk.text)
+                    }
+                    consumedTtsChars += chunks.last().endIndex
+                  }
+                }
+              }
+              if (done) {
+                val rawResponse = fullReplyBuilder.toString().trim()
+                if (rawResponse.length > consumedTtsChars) {
+                  val tail = rawResponse.substring(consumedTtsChars).trim()
+                  if (tail.isNotEmpty()) {
+                    val tailChunks =
+                      TtsTextNormalizer.segmentTextIntoChunks(
+                        text = tail,
+                        includeIncompleteTail = true,
+                      )
+                    for (chunk in tailChunks) {
+                      enqueueTtsSentence(chunk.text)
+                    }
+                  }
+                }
+                finishStreamingTts()
+                val assistantTurn =
+                  if (rawResponse.isNotEmpty()) {
+                    LiveChatTurn(
+                      id = UUID.randomUUID().toString(),
+                      isUser = false,
+                      text = rawResponse,
+                    )
+                  } else {
+                    null
+                  }
+                _uiState.update { current ->
+                  val updatedTurns =
+                    if (assistantTurn != null) current.turns + assistantTurn else current.turns
+                  current.copy(
+                    isRunningInference = false,
+                    isWaitingForFirstToken = false,
+                    assistantDialogue = rawResponse.ifEmpty { current.assistantDialogue },
+                    turns = updatedTurns,
+                    phase =
+                      when {
+                        current.isSpeakingTts -> LiveChatPhase.SPEAKING
+                        current.isLiveSessionActive -> LiveChatPhase.LISTENING
+                        else -> LiveChatPhase.PAUSED
+                      },
+                  )
+                }
+                saveCurrentLiveSession()
+                onRunningStateChangedCallback(false)
+              }
+            },
+            cleanUpListener = {
+              if (sessionEpoch.get() != turnEpoch) return@runInference
+              _uiState.update { current ->
+                current.copy(
+                  isRunningInference = false,
+                  isWaitingForFirstToken = false,
+                )
+              }
+              onRunningStateChangedCallback(false)
+            },
+            onError = { errorMsg ->
+              if (sessionEpoch.get() != turnEpoch) return@runInference
+              Log.w(TAG, "Live Chat inference error: $errorMsg")
+              stopTtsPlayback()
+              val displayError =
+                errorMsg.trim().ifEmpty {
+                  preferencesStore.getString(R.string.livechat_inference_error_fallback)
+                }
+              _uiState.update { current ->
+                current.copy(
+                  isRunningInference = false,
+                  isWaitingForFirstToken = false,
+                  errorMessage = displayError,
+                  phase =
+                    if (current.isLiveSessionActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED,
+                )
+              }
+              onRunningStateChangedCallback(false)
+            },
+            coroutineScope = this,
+          )
+        } catch (e: Exception) {
+          if (e is CancellationException && !isActive) throw e
+          Log.w(TAG, "Failed to run Live Chat inference", e)
+          stopTtsPlayback()
+          _uiState.update { current ->
+            current.copy(
+              isRunningInference = false,
+              isWaitingForFirstToken = false,
+              errorMessage =
+                e.message?.takeIf { it.isNotBlank() }
+                  ?: preferencesStore.getString(R.string.livechat_inference_error_fallback),
+              phase =
+                if (current.isLiveSessionActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED,
+            )
+          }
+          onRunningStateChangedCallback(false)
+        }
+      }
+  }
+
+  internal fun onTtsPlaybackFinished(playbackEpoch: Long) {
+    if (ttsPlaybackEpoch.get() != playbackEpoch) return
+    val state = _uiState.value
+    if (!state.isRunningInference) {
+      _uiState.update {
+        it.copy(
+          phase =
+            when {
+              it.hasSpeechEngineError -> LiveChatPhase.ERROR
+              it.isLiveSessionActive -> LiveChatPhase.LISTENING
+              else -> LiveChatPhase.PAUSED
+            }
+        )
+      }
+      if (state.isLiveSessionActive && ignoredEchoPrefix.isNotBlank()) {
+        viewModelScope.launch {
+          delay(POST_TTS_ECHO_TAIL_MS + 50L)
+          resetAsrSegmentAfterEchoIfIdle()
+        }
+      }
+    }
+  }
+
+  fun resetLiveSession(model: Model? = latestKnownModel, startListeningIfActive: Boolean = true) {
+    sessionEpoch.incrementAndGet()
+    activeInferenceJob?.cancel()
+    activeInferenceJob = null
+    activePrewarmJob?.cancel()
+    activePrewarmJob = null
+    (model ?: activeInferenceModel)?.let { target ->
+      runCatching { target.runtimeHelper.stopResponse(target) }
+    }
+    activeInferenceModel = null
+    isConversationInitialized = false
+    activeConversationTurnCount = 0
+    activeSessionModelName = null
+    activeSessionModelInstance = null
+    activeSystemPromptText = null
+    currentSessionIdInternal = UUID.randomUUID().toString()
+    currentSessionStartTimestampMs = 0L
+    synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
+    stopTtsPlayback()
+    cancelAsrListening()
+    onRunningStateChangedCallback(false)
+
+    val keepActive = startListeningIfActive && _uiState.value.isLiveSessionActive
+    _uiState.update {
+      it.copy(
+        isRunningInference = false,
+        isWaitingForFirstToken = false,
+        assistantDialogue = "",
+        liveTranscript = "",
+        turns = emptyList(),
+        errorMessage = null,
+        phase = if (keepActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED,
+      )
+    }
+    if (model != null) {
+      prewarmConversationSession(model)
+    }
+    if (keepActive) {
+      startContinuousAsrListening(clearTranscript = true)
+    }
+  }
+
+  private fun prewarmConversationSession(model: Model) {
+    if (model.instance == null) return
+    val prompt = effectiveSystemPrompt()
+    activePrewarmJob?.cancel()
+    activePrewarmJob = viewModelScope.launch(inferenceDispatcher) {
+      if (_uiState.value.isRunningInference) return@launch
+      runCatching {
+        model.runtimeHelper.resetConversation(
+          model = model,
+          supportImage = model.supportImage,
+          supportAudio = false,
+          systemInstruction = Contents.of(prompt),
+        )
+        isConversationInitialized = true
+        activeConversationTurnCount = 0
+        activeSessionModelName = model.name
+        activeSessionModelInstance = model.instance
+        activeSystemPromptText = prompt
+      }
+    }
+  }
+
+  internal fun pauseForSpeechEngineFailure() {
+    cancelAsrListening()
+    cancelActiveInferenceAndTts(markInterrupted = false)
+    audioSessionController.deactivate()
+    _uiState.update {
+      it.copy(
+        isLiveSessionActive = false,
+        isEchoCancellationActive = false,
+        phase = LiveChatPhase.ERROR,
+      )
+    }
+  }
+
+  fun dismissSpeechEngineError() {
+    _uiState.update { it.copy(isSpeechEngineErrorDismissed = true) }
+  }
+
+  fun reshowSpeechEngineError() {
+    _uiState.update { it.copy(isSpeechEngineErrorDismissed = false) }
+  }
+
+  fun retrySpeechEngine(kind: SpeechEngineKind) {
+    dismissSpeechEngineError()
+    when (kind) {
+      SpeechEngineKind.SPEECH_RECOGNITION -> prepareAsrEngine()
+      SpeechEngineKind.VOICE -> prepareTtsEngine()
+    }
+  }
+
+  fun clearErrorMessage() {
+    _uiState.update { it.copy(errorMessage = null) }
+  }
+
+  fun onAppBackgrounded() {
+    if (_uiState.value.isLiveSessionActive) {
+      pauseLiveSession()
+    } else {
+      stopTtsPlayback()
+      cancelAsrListening()
+      audioSessionController.deactivate()
+    }
+  }
+
+  fun onScreenResume() {
+    prepareTtsEngineIfEvicted()
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    cancelAsrListening()
+    cancelActiveInferenceAndTts(markInterrupted = false)
+    releaseTtsAudioAfterStop()
+    audioSessionController.deactivate()
+  }
+
+  private fun buildReplayPrompt(history: List<LiveChatTurn>, currentInput: String): String =
+    buildString {
+      appendLine("Conversation so far:")
+      for (turn in history) {
+        val speaker = if (turn.isUser) "User" else "Assistant"
+        appendLine("$speaker: ${turn.text}")
+      }
+      appendLine()
+      append("User: ")
+      append(currentInput)
+    }
+
+  private fun prepareFrameBitmap(bitmap: Bitmap, targetSize: Int = 512): Bitmap? {
+    if (bitmap.isRecycled) return null
+    return try {
+      val minDim = minOf(bitmap.width, bitmap.height)
+      val sx = (bitmap.width - minDim) / 2
+      val sy = (bitmap.height - minDim) / 2
+      val square = Bitmap.createBitmap(bitmap, sx, sy, minDim, minDim)
+      if (minDim > targetSize) {
+        val scaled = square.scale(targetSize, targetSize)
+        if (square !== bitmap && square !== scaled) {
+          square.recycle()
+        }
+        scaled
+      } else {
+        square
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to prepare camera frame", e)
+      null
+    }
+  }
+}

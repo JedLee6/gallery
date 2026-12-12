@@ -116,6 +116,8 @@ class SystemSpeechAsrService(
     val readEnd: ParcelFileDescriptor,
     val writeEnd: ParcelFileDescriptor? = null,
     val audioRecord: AudioRecord? = null,
+    val effects: VoiceCommunicationAudioEffects? = null,
+    val reportsAmplitude: Boolean = false,
   ) {
     @Volatile var aborted: Boolean = false
     var pumpJob: Job? = null
@@ -221,7 +223,7 @@ class SystemSpeechAsrService(
       activeAudioStream.set(stream)
       return stream
     }
-    if (sessionMode != SystemSpeechSessionMode.CONTINUOUS_AUDIO_SOURCE_PIPE) {
+    if (sessionMode != SystemSpeechSessionMode.CONTINUOUS_AUDIO_SOURCE_PIPE && !options.enableEchoCancellation) {
       return null
     }
     val minBufferSize =
@@ -235,12 +237,19 @@ class SystemSpeechAsrService(
       return null
     }
     var record: AudioRecord? = null
+    var effects: VoiceCommunicationAudioEffects? = null
     var pipe: Array<ParcelFileDescriptor>? = null
     try {
+      val audioSource =
+        if (options.enableEchoCancellation) {
+          MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        } else {
+          MediaRecorder.AudioSource.VOICE_RECOGNITION
+        }
       val audioRecord =
         AudioRecord.Builder()
           .setContext(context)
-          .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+          .setAudioSource(audioSource)
           .setAudioFormat(
             AudioFormat.Builder()
               .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -254,6 +263,9 @@ class SystemSpeechAsrService(
       check(audioRecord.state == AudioRecord.STATE_INITIALIZED) {
         "AudioRecord failed to initialize for pipe mode"
       }
+      if (options.enableEchoCancellation) {
+        effects = attachVoiceCommunicationEffects(audioRecord.audioSessionId)
+      }
       pipe = ParcelFileDescriptor.createPipe()
       audioRecord.startRecording()
       check(audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -261,6 +273,7 @@ class SystemSpeechAsrService(
       }
     } catch (e: Exception) {
       Log.w(TAG, "Failed to start internal PCM pipe capture; falling back to recognizer mic", e)
+      effects?.release()
       runCatching { record?.release() }
       pipe?.forEach { fd -> runCatching { fd.close() } }
       return null
@@ -268,7 +281,13 @@ class SystemSpeechAsrService(
     val startedRecord = record ?: return null
     val (readEnd, writeEnd) = pipe ?: return null
     val stream =
-      ActiveAudioStream(readEnd = readEnd, writeEnd = writeEnd, audioRecord = startedRecord)
+      ActiveAudioStream(
+        readEnd = readEnd,
+        writeEnd = writeEnd,
+        audioRecord = startedRecord,
+        effects = effects,
+        reportsAmplitude = options.enableEchoCancellation,
+      )
     activeAudioStream.set(stream)
     stream.pumpJob = ioScope.launch { pumpAudioRecordToPipe(stream) }
     return stream
@@ -288,6 +307,9 @@ class SystemSpeechAsrService(
             }
             break
           }
+          if (stream.reportsAmplitude && !isStopping && !isCancelled) {
+            _currentAmplitude.value = normalizePcm16Bytes(buffer, read)
+          }
           output.write(buffer, 0, read)
         }
       }
@@ -298,6 +320,7 @@ class SystemSpeechAsrService(
     } catch (e: Exception) {
       Log.w(TAG, "AudioRecord pipe pump error", e)
     } finally {
+      stream.effects?.release()
       runCatching { record.stop() }
       runCatching { record.release() }
       runCatching { writeEnd.close() }
@@ -322,6 +345,7 @@ class SystemSpeechAsrService(
     stream.pumpJob?.cancel()
     runCatching { stream.audioRecord?.stop() }
     if (!hadPumpJob) {
+      stream.effects?.release()
       runCatching { stream.audioRecord?.release() }
     }
     runCatching { stream.writeEnd?.close() }
@@ -383,6 +407,7 @@ class SystemSpeechAsrService(
     val needsAudioStream =
       usesSegmentedSession &&
         (options.externalAudioSource != null ||
+          options.enableEchoCancellation ||
           sessionMode == SystemSpeechSessionMode.CONTINUOUS_AUDIO_SOURCE_PIPE)
     val sessionAudioStream =
       if (needsAudioStream) {
@@ -446,7 +471,9 @@ class SystemSpeechAsrService(
             override fun onBeginningOfSpeech() {}
 
             override fun onRmsChanged(rmsdB: Float) {
-              _currentAmplitude.value = AsrAmplitudeNormalizer.normalizeSystemSpeechRmsDb(rmsdB)
+              if (activeAudioStream.get()?.reportsAmplitude != true) {
+                _currentAmplitude.value = AsrAmplitudeNormalizer.normalizeSystemSpeechRmsDb(rmsdB)
+              }
             }
 
             override fun onBufferReceived(buffer: ByteArray?) {}

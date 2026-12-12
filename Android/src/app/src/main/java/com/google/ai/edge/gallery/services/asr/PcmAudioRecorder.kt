@@ -54,6 +54,7 @@ internal class PcmAudioRecorder(
   private val audioChunkSource: (() -> Flow<FloatArray>)? = null,
 ) {
   private val audioRecordRef = AtomicReference<AudioRecord?>(null)
+  private val audioEffectsRef = AtomicReference<VoiceCommunicationAudioEffects?>(null)
   private val externalPfdRef = AtomicReference<ParcelFileDescriptor?>(null)
 
   fun hasRecordPermission(): Boolean =
@@ -69,6 +70,7 @@ internal class PcmAudioRecorder(
     isStopped: () -> Boolean,
     onAmplitude: (Float) -> Unit,
     externalAudioSource: (() -> ParcelFileDescriptor?)? = null,
+    enableEchoCancellation: Boolean = false,
   ) {
     val externalPfd =
       if (externalAudioSource != null) {
@@ -123,11 +125,17 @@ internal class PcmAudioRecorder(
     }
 
     var record: AudioRecord? = null
+    var effects: VoiceCommunicationAudioEffects? = null
     try {
       if (isStopped()) return
-      val (createdRecord, isFloatEncoding) = createInitializedAudioRecord()
+      val (createdRecord, isFloatEncoding) = createInitializedAudioRecord(enableEchoCancellation)
       record = createdRecord
       audioRecordRef.getAndSet(createdRecord)?.let { stale -> stopAndRelease(stale) }
+      audioEffectsRef.getAndSet(null)?.release()
+      if (enableEchoCancellation) {
+        effects = attachVoiceCommunicationEffects(createdRecord.audioSessionId)
+        audioEffectsRef.set(effects)
+      }
       if (isStopped()) return
       createdRecord.startRecording()
       val floatBuffer = FloatArray(chunkSamples)
@@ -170,6 +178,9 @@ internal class PcmAudioRecorder(
       Log.e(TAG, "AudioRecord capture failed", e)
       throw AsrServiceError.AudioRecordingFailed(e)
     } finally {
+      if (effects != null && audioEffectsRef.compareAndSet(effects, null)) {
+        effects.release()
+      }
       if (record != null && audioRecordRef.compareAndSet(record, null)) {
         stopAndRelease(record)
       }
@@ -244,11 +255,20 @@ internal class PcmAudioRecorder(
 
   fun release() {
     externalPfdRef.getAndSet(null)?.let { pfd -> runCatching { pfd.close() } }
+    audioEffectsRef.getAndSet(null)?.release()
     val record = audioRecordRef.getAndSet(null) ?: return
     stopAndRelease(record)
   }
 
-  private fun createInitializedAudioRecord(): Pair<AudioRecord, Boolean> {
+  private fun createInitializedAudioRecord(
+    enableEchoCancellation: Boolean = false
+  ): Pair<AudioRecord, Boolean> {
+    val audioSource =
+      if (enableEchoCancellation) {
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION
+      } else {
+        MediaRecorder.AudioSource.VOICE_RECOGNITION
+      }
     var isFloatEncoding = true
     var minBufferBytes =
       AudioRecord.getMinBufferSize(
@@ -276,22 +296,23 @@ internal class PcmAudioRecorder(
         when {
           audioRecordFactory != null -> audioRecordFactory.invoke(sampleRateHz, bufferBytes)
           isFloatEncoding -> {
-            val floatRecord = instantiateAudioRecord(AudioFormat.ENCODING_PCM_FLOAT, bufferBytes)
+            val floatRecord =
+              instantiateAudioRecord(audioSource, AudioFormat.ENCODING_PCM_FLOAT, bufferBytes)
             if (floatRecord.state != AudioRecord.STATE_INITIALIZED) {
               floatRecord.release()
               isFloatEncoding = false
-              instantiateFallback16BitRecord()
+              instantiateFallback16BitRecord(audioSource)
             } else {
               floatRecord
             }
           }
-          else -> instantiateAudioRecord(AudioFormat.ENCODING_PCM_16BIT, bufferBytes)
+          else -> instantiateAudioRecord(audioSource, AudioFormat.ENCODING_PCM_16BIT, bufferBytes)
         }
       } catch (e: Exception) {
         if (isFloatEncoding && audioRecordFactory == null) {
           try {
             isFloatEncoding = false
-            instantiateFallback16BitRecord()
+            instantiateFallback16BitRecord(audioSource)
           } catch (e2: Exception) {
             Log.e(TAG, "Failed to instantiate AudioRecord (fallback 16bit)", e2)
             null
@@ -309,7 +330,7 @@ internal class PcmAudioRecorder(
     return record to isFloatEncoding
   }
 
-  private fun instantiateFallback16BitRecord(): AudioRecord {
+  private fun instantiateFallback16BitRecord(audioSource: Int): AudioRecord {
     val min16Bytes =
       AudioRecord.getMinBufferSize(
         sampleRateHz,
@@ -317,12 +338,12 @@ internal class PcmAudioRecorder(
         AudioFormat.ENCODING_PCM_16BIT,
       )
     val buffer16Bytes = max(min16Bytes, sampleRateHz * Short.SIZE_BYTES * 8)
-    return instantiateAudioRecord(AudioFormat.ENCODING_PCM_16BIT, buffer16Bytes)
+    return instantiateAudioRecord(audioSource, AudioFormat.ENCODING_PCM_16BIT, buffer16Bytes)
   }
 
-  private fun instantiateAudioRecord(encoding: Int, bufferBytes: Int): AudioRecord =
+  private fun instantiateAudioRecord(audioSource: Int, encoding: Int, bufferBytes: Int): AudioRecord =
     AudioRecord(
-      MediaRecorder.AudioSource.VOICE_RECOGNITION,
+      audioSource,
       sampleRateHz,
       AudioFormat.CHANNEL_IN_MONO,
       encoding,

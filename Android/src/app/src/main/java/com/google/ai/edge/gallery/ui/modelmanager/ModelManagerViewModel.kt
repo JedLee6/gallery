@@ -292,6 +292,7 @@ private val RESET_CONVERSATION_TURN_COUNT_CONFIG =
 private val PREDEFINED_LLM_TASK_ORDER =
   listOf(
     BuiltInTaskId.LLM_CHAT,
+    BuiltInTaskId.LLM_LIVE_CHAT,
     BuiltInTaskId.LLM_AGENT_CHAT,
     BuiltInTaskId.SMART_ALBUM,
     BuiltInTaskId.VIDEO_MOMENT_FINDER,
@@ -2650,6 +2651,12 @@ constructor(
                   val task = curTasks.find { it.id == taskType }
                   if (task != null && task.models.none { it.name == model.name }) {
                     task.models.add(model)
+                  }
+                  if (taskType == BuiltInTaskId.LLM_CHAT) {
+                    val liveChatTask = curTasks.find { it.id == BuiltInTaskId.LLM_LIVE_CHAT }
+                    if (liveChatTask != null && liveChatTask.models.none { it.name == model.name }) {
+                      liveChatTask.models.add(model)
+                    }
                   }
 
                   if (task?.id == BuiltInTaskId.LLM_TINY_GARDEN) {

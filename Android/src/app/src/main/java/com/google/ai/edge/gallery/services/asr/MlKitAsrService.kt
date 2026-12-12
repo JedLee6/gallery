@@ -38,8 +38,11 @@ import com.google.mlkit.genai.speechrecognition.speechRecognizerOptions
 import com.google.mlkit.genai.speechrecognition.speechRecognizerRequest
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
@@ -201,6 +204,8 @@ class MlKitAsrService(
   @Volatile private var recognitionJob: Job? = null
   @Volatile private var totalBytesToDownload: Long = 0L
   @Volatile private var isCancelled: Boolean = false
+  @Volatile private var echoCancelledPipe: EchoCancelledAudioPipe? = null
+  private val pipeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   private fun isSpeechServicesUpToDate(): Boolean =
     SpeechServicesVersion.isUpToDate(speechServicesVersionCodeProvider())
@@ -563,9 +568,30 @@ class MlKitAsrService(
     _currentAmplitude.value = 0f
     _status.value = AsrServiceStatus.Recognizing
 
+    echoCancelledPipe?.stop()
+    val activePipe =
+      if (externalAudioSource == null && options.enableEchoCancellation) {
+        EchoCancelledAudioPipe(
+          context = context,
+          scope = pipeScope,
+          ioDispatcher = Dispatchers.IO,
+          onAmplitude = { level ->
+            if (!isCancelled) {
+              _currentAmplitude.value = level
+            }
+          },
+        )
+      } else {
+        null
+      }
+    val pipeReadPfd = activePipe?.open()
+    echoCancelledPipe = if (pipeReadPfd != null) activePipe else null
+
     val request = speechRecognizerRequest {
       audioSource =
-        externalAudioSource?.invoke()?.let { AudioSource.fromPfd(it) } ?: AudioSource.fromMic()
+        externalAudioSource?.invoke()?.let { AudioSource.fromPfd(it) }
+          ?: pipeReadPfd?.let { AudioSource.fromPfd(it) }
+          ?: AudioSource.fromMic()
     }
 
     val job = launch {
@@ -619,7 +645,9 @@ class MlKitAsrService(
               channel.close()
             }
             is SpeechRecognizerResponse.AudioLevelResponse -> {
-              _currentAmplitude.value = normalizeMlKitAudioLevel(response.audioLevel)
+              if (echoCancelledPipe == null) {
+                _currentAmplitude.value = normalizeMlKitAudioLevel(response.audioLevel)
+              }
             }
             is SpeechRecognizerResponse.ErrorResponse -> {
               sessionTerminated = true
@@ -671,6 +699,8 @@ class MlKitAsrService(
     awaitClose {
       job.cancel()
       recognitionJob = null
+      echoCancelledPipe?.stop()
+      echoCancelledPipe = null
       _currentAmplitude.value = 0f
       if (
         _status.value is AsrServiceStatus.Recognizing ||
@@ -686,6 +716,12 @@ class MlKitAsrService(
       _status.value = AsrServiceStatus.Processing
     }
     try {
+      if (isCancelled) {
+        echoCancelledPipe?.stop()
+      } else {
+        echoCancelledPipe?.finishAndFlush()
+      }
+      echoCancelledPipe = null
       // Read the backing field: going through the accessor would instantiate a client just to
       // close it when recognition never started.
       val active = speechRecognizerOverride ?: cachedRecognizer
@@ -719,6 +755,8 @@ class MlKitAsrService(
 
   override fun release() {
     isCancelled = true
+    echoCancelledPipe?.stop()
+    echoCancelledPipe = null
     recognitionJob?.cancel()
     recognitionJob = null
     _currentAmplitude.value = 0f

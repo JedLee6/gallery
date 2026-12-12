@@ -1,0 +1,495 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.customtasks.livechat.services
+
+import android.os.SystemClock
+import android.util.Log
+import androidx.lifecycle.viewModelScope
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAsrEvaluation
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatBargeInEvaluator
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
+import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
+import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.TAG
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.asrRecordingErrorCause
+import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
+import com.google.ai.edge.gallery.data.supplementary.SpeechModality
+import com.google.ai.edge.gallery.data.supplementary.toSpeechEngineErrorCause
+import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
+import com.google.ai.edge.gallery.services.asr.AsrRecordingOptions
+import com.google.ai.edge.gallery.services.asr.AsrService
+import com.google.ai.edge.gallery.services.asr.AsrServiceError
+import com.google.ai.edge.gallery.services.asr.AsrServiceStatus
+import com.google.ai.edge.gallery.services.asr.AsrSessionSettings
+import com.google.ai.edge.gallery.services.asr.AsrUnavailabilityReason
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
+
+private const val ASR_FINALIZE_TIMEOUT_MS = 1_500L
+private const val SILENCE_SUBMIT_DELAY_MS = 1_300L
+private const val SPEECH_ACTIVITY_AMPLITUDE_THRESHOLD = 0.16f
+
+internal fun LiveChatViewModel.prepareAsrEngine() {
+  updateUiState {
+    it.copy(
+      asrReadiness = SpeechEngineReadiness.WARMING,
+      asrErrorCause = null,
+      isSpeechEngineErrorDismissed = false,
+    )
+  }
+  val previousJob = prepareAsrJob
+  prepareAsrJob = viewModelScope.launch {
+    previousJob?.cancelAndJoin()
+    val result = prepareSelectedAsrEngine()
+    val service = result.first
+    val errorCause = result.second
+    if (service != null) {
+      activeAsrService = service
+      updateUiState { it.copy(asrReadiness = SpeechEngineReadiness.READY, asrErrorCause = null) }
+      onSubsystemReadinessChanged()
+    } else {
+      reportAsrEngineFailure(errorCause ?: SpeechEngineErrorCause.OTHER)
+    }
+  }
+}
+
+private suspend fun LiveChatViewModel.prepareSelectedAsrEngine():
+  Pair<AsrService?, SpeechEngineErrorCause?> {
+  val modelId = selectedAsrModelID.value
+  val engineType = selectedAsrEngineType
+  val service = engineType?.let { asrServiceProvider.serviceOrNull(it) }
+  if (engineType == null || service == null) {
+    Log.w(TAG, "No ASR engine for selected model '$modelId'")
+    return null to SpeechEngineErrorCause.NOT_SUPPORTED
+  }
+  return try {
+    val languageTag = asrSettingsRepository.selectedLanguageCode.value.ifBlank { "en-US" }
+    val cause = selectedAsrEngineErrorCause(engineType, service, languageTag)
+    if (cause != null) {
+      return null to cause
+    }
+    val settings =
+      AsrSessionSettings(
+        modelId = modelId,
+        languageCode = languageTag,
+        showInterimResults = true,
+      )
+    val prepared =
+      asrServiceProvider.prepareServiceOrNull(engineType, settings.preparationConfig())
+        ?: return null to SpeechEngineErrorCause.NOT_SUPPORTED
+    prepared to null
+  } catch (e: CancellationException) {
+    throw e
+  } catch (e: Exception) {
+    Log.w(TAG, "ASR preparation failed", e)
+    null to SpeechEngineErrorCause.OTHER
+  }
+}
+
+private suspend fun LiveChatViewModel.selectedAsrEngineErrorCause(
+  engineType: AsrEngineType,
+  service: AsrService,
+  languageTag: String,
+): SpeechEngineErrorCause? {
+  val installsLanguagePacks = AsrModelRegistry.metadataFor(engineType).installsLanguagePacks
+  val model = speechSelectionUseCase.asrModelFor(engineType, selectedAsrModelID.value)
+  val engineCause =
+    when {
+      model != null -> speechSelectionUseCase.resolveState(model).toSpeechEngineErrorCause()
+      !AsrModelRegistry.isSystemEngine(engineType) &&
+        speechSelectionUseCase.hasRegisteredModels(SpeechModality.ASR) ->
+        SpeechEngineErrorCause.NOT_SUPPORTED
+      else -> null
+    }
+  val languageCause =
+    if (engineCause == null && installsLanguagePacks) {
+      if (model != null) {
+        speechSelectionUseCase.resolveLanguageState(model, languageTag).toSpeechEngineErrorCause()
+      } else {
+        when (service.checkLanguageStatus(languageTag)) {
+          AsrServiceStatus.Ready -> null
+          AsrServiceStatus.NotDownloaded -> SpeechEngineErrorCause.LANGUAGE_NOT_INSTALLED
+          AsrServiceStatus.Unavailable ->
+            if (
+              service.unavailabilityReason ==
+                AsrUnavailabilityReason.SPEECH_SERVICES_OUTDATED_OR_MISSING
+            ) {
+              SpeechEngineErrorCause.SPEECH_SERVICES_OUTDATED
+            } else {
+              SpeechEngineErrorCause.NOT_SUPPORTED
+            }
+          else -> SpeechEngineErrorCause.OTHER
+        }
+      }
+    } else {
+      null
+    }
+  return engineCause ?: languageCause
+}
+
+internal fun LiveChatViewModel.reportAsrEngineFailure(cause: SpeechEngineErrorCause) {
+  Log.w(TAG, "Selected ASR engine failed: $cause")
+  updateUiState {
+    it.copy(
+      asrReadiness = SpeechEngineReadiness.ERROR,
+      asrErrorCause = cause,
+      isSpeechEngineErrorDismissed = false,
+    )
+  }
+  pauseForSpeechEngineFailure()
+}
+
+internal val LiveChatViewModel.isAsrRecordingOrPending: Boolean
+  get() = uiState.value.isRecordingAsr || asrRecordingJob?.isActive == true
+
+/**
+ * Starts continuous echo-cancelled ASR listening. Unlike push-to-talk, this does NOT stop TTS
+ * playback — instead, TTS and ASR run full-duplex with echo cancellation enabled, and TTS is only
+ * interrupted when genuine new user speech is detected by [LiveChatBargeInEvaluator].
+ */
+internal fun LiveChatViewModel.startContinuousAsrListening(clearTranscript: Boolean = true) {
+  if (!uiState.value.isLiveSessionActive) return
+  if (uiState.value.hasSpeechEngineError) {
+    reshowSpeechEngineError()
+    return
+  }
+  if (isAsrRecordingOrPending) return
+
+  val epoch = asrSessionEpoch.incrementAndGet()
+  isStoppingAsr = false
+  if (clearTranscript) {
+    ignoredEchoPrefix = ""
+    confirmedAsrTranscript = ""
+    silenceSubmitJob?.cancel()
+    silenceSubmitJob = null
+    updateUiState { it.copy(liveTranscript = "", audioLevel = 0f) }
+  }
+
+  asrRecordingJob?.cancel()
+  asrAmplitudeJob?.cancel()
+  asrRecordingJob = viewModelScope.launch {
+    try {
+      prepareAsrJob?.join()
+      if (asrSessionEpoch.get() != epoch || isStoppingAsr || !uiState.value.isLiveSessionActive) {
+        return@launch
+      }
+      if (uiState.value.asrReadiness == SpeechEngineReadiness.ERROR) {
+        reportAsrEngineFailure(uiState.value.asrErrorCause ?: SpeechEngineErrorCause.OTHER)
+        return@launch
+      }
+      val (service, errorCause) = prepareSelectedAsrEngine()
+      if (service == null) {
+        reportAsrEngineFailure(errorCause ?: SpeechEngineErrorCause.OTHER)
+        return@launch
+      }
+      activeAsrService = service
+      if (asrSessionEpoch.get() != epoch || isStoppingAsr || !uiState.value.isLiveSessionActive) {
+        return@launch
+      }
+
+      updateUiState {
+        it.copy(
+          isRecordingAsr = true,
+          isEchoCancellationActive = true,
+          asrReadiness = SpeechEngineReadiness.READY,
+          asrErrorCause = null,
+        )
+      }
+
+      asrAmplitudeJob = viewModelScope.launch {
+        service.currentAmplitude.collect { level ->
+          if (asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
+            updateUiState { it.copy(audioLevel = level) }
+            if (
+              level >= SPEECH_ACTIVITY_AMPLITUDE_THRESHOLD &&
+                uiState.value.phase == LiveChatPhase.LISTENING &&
+                uiState.value.liveTranscript.isNotBlank()
+            ) {
+              lastSpeechActivityMs = SystemClock.elapsedRealtime()
+              scheduleSilenceAutoSubmit()
+            }
+          }
+        }
+      }
+
+      startRecognitionSegment(epoch = epoch, segmentBase = confirmedAsrTranscript)
+    } catch (e: Exception) {
+      if (e is CancellationException) throw e
+      Log.e(TAG, "Failed to start Live Chat ASR listening", e)
+      updateUiState { it.copy(isRecordingAsr = false, audioLevel = 0f) }
+    }
+  }
+}
+
+private suspend fun LiveChatViewModel.startRecognitionSegment(epoch: Long, segmentBase: String) {
+  if (
+    asrSessionEpoch.get() != epoch ||
+      !uiState.value.isRecordingAsr ||
+      isStoppingAsr ||
+      !uiState.value.isLiveSessionActive
+  ) {
+    return
+  }
+  val service =
+    activeAsrService ?: selectedAsrEngineType?.let { asrServiceProvider.serviceOrNull(it) } ?: return
+  var latestSegmentText = ""
+  var segmentFailed = false
+
+  service
+    .startRecording(
+      options = AsrRecordingOptions(showInterimResults = true, enableEchoCancellation = true)
+    )
+    .catch { e ->
+      segmentFailed = true
+      val error = e as? AsrServiceError ?: AsrServiceError.Unknown(e.message ?: "ASR error", e)
+      if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@catch
+      if (error is AsrServiceError.NoSpeechDetected && !isStoppingAsr) {
+        if (latestSegmentText.isNotBlank()) {
+          confirmedAsrTranscript = joinTranscript(segmentBase, latestSegmentText)
+        }
+        scheduleNextRecognitionSegmentIfNeeded(epoch)
+      } else {
+        Log.w(TAG, "Live Chat ASR segment error: $error")
+        val engineType = selectedAsrEngineType
+        val installsLanguagePacks =
+          engineType?.let { AsrModelRegistry.metadataFor(it).installsLanguagePacks } == true
+        val engineCause =
+          asrRecordingErrorCause(error = error, installsLanguagePacks = installsLanguagePacks)
+        if (engineCause != null) {
+          reportAsrEngineFailure(engineCause)
+        } else if (!isStoppingAsr && uiState.value.isLiveSessionActive) {
+          // Transient error (e.g. RecognizerBusy): brief yield then restart segment.
+          delay(250L)
+          scheduleNextRecognitionSegmentIfNeeded(epoch)
+        }
+      }
+    }
+    .collect { segmentText ->
+      if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@collect
+      latestSegmentText = segmentText
+      val cumulative = joinTranscript(segmentBase, segmentText)
+      latestRawAsrTranscript = cumulative
+      handleAsrTranscriptUpdate(cumulative)
+    }
+
+  if (!segmentFailed && asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
+    if (latestSegmentText.isNotBlank()) {
+      confirmedAsrTranscript = joinTranscript(segmentBase, latestSegmentText)
+    }
+    if (!isStoppingAsr && uiState.value.isLiveSessionActive) {
+      scheduleNextRecognitionSegmentIfNeeded(epoch)
+    }
+  }
+}
+
+private fun LiveChatViewModel.handleAsrTranscriptUpdate(rawCumulativeText: String) {
+  val isSpeakingOrTail = isTtsSpeakingOrInEchoTail()
+  val evaluation =
+    LiveChatBargeInEvaluator.evaluateAsrEmission(
+      rawTranscript = rawCumulativeText,
+      ignoredEchoPrefix = ignoredEchoPrefix,
+      isTtsSpeakingOrTail = isSpeakingOrTail,
+      recentSpokenTtsText = getRecentSpokenTtsText(),
+    )
+  when (evaluation) {
+    is LiveChatAsrEvaluation.Ignore -> {
+      ignoredEchoPrefix = evaluation.ignoredEchoPrefix
+    }
+    is LiveChatAsrEvaluation.EchoSuppressed -> {
+      ignoredEchoPrefix = evaluation.ignoredEchoPrefix
+      Log.d(TAG, "Suppressed residual TTS echo in ASR: '${evaluation.ignoredEchoPrefix}'")
+    }
+    is LiveChatAsrEvaluation.BargeIn -> {
+      Log.i(TAG, "User barge-in detected: '${evaluation.userText}'")
+      onUserBargeInDetected(evaluation.userText)
+    }
+    is LiveChatAsrEvaluation.UserSpeech -> {
+      val currentPhase = uiState.value.phase
+      if (currentPhase == LiveChatPhase.THINKING) {
+        onUserBargeInDetected(evaluation.userText)
+      } else if (currentPhase == LiveChatPhase.LISTENING || currentPhase == LiveChatPhase.SPEAKING) {
+        lastSpeechActivityMs = SystemClock.elapsedRealtime()
+        updateUiState {
+          it.copy(
+            phase = LiveChatPhase.LISTENING,
+            liveTranscript = evaluation.userText,
+          )
+        }
+        scheduleSilenceAutoSubmit()
+      }
+    }
+  }
+}
+
+internal fun LiveChatViewModel.scheduleSilenceAutoSubmit() {
+  silenceSubmitJob?.cancel()
+  silenceSubmitJob = viewModelScope.launch {
+    while (true) {
+      val elapsed = SystemClock.elapsedRealtime() - lastSpeechActivityMs
+      val remaining = SILENCE_SUBMIT_DELAY_MS - elapsed
+      if (remaining <= 0L) break
+      delay(remaining)
+    }
+    val state = uiState.value
+    if (
+      state.isLiveSessionActive &&
+        state.phase == LiveChatPhase.LISTENING &&
+        state.liveTranscript.isNotBlank() &&
+        !isStoppingAsr
+    ) {
+      submitCurrentSpokenUtterance()
+    }
+  }
+}
+
+internal fun LiveChatViewModel.scheduleNextRecognitionSegmentIfNeeded(epoch: Long) {
+  val service =
+    activeAsrService ?: selectedAsrEngineType?.let { asrServiceProvider.serviceOrNull(it) } ?: return
+  asrRecordingJob = viewModelScope.launch {
+    yield()
+    if (
+      asrSessionEpoch.get() != epoch ||
+        isStoppingAsr ||
+        !uiState.value.isRecordingAsr ||
+        !uiState.value.isLiveSessionActive ||
+        service.status.value is AsrServiceStatus.Recognizing
+    ) {
+      return@launch
+    }
+    try {
+      startRecognitionSegment(epoch = epoch, segmentBase = confirmedAsrTranscript)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to restart Live Chat ASR segment", e)
+    }
+  }
+}
+
+internal fun LiveChatViewModel.stopAsrForTurnSubmission(onFinalTranscript: (String) -> Unit) {
+  if (!isAsrRecordingOrPending) {
+    val fallback =
+      LiveChatBargeInEvaluator.stripIgnoredPrefix(
+          uiState.value.liveTranscript,
+          ignoredEchoPrefix,
+        )
+        .trim()
+    onFinalTranscript(fallback)
+    return
+  }
+  silenceSubmitJob?.cancel()
+  silenceSubmitJob = null
+  isStoppingAsr = true
+  val fallbackTranscript = uiState.value.liveTranscript.trim()
+  val prefixSnapshot = ignoredEchoPrefix
+  viewModelScope.launch {
+    try {
+      activeAsrService?.stopRecording() ?: asrServiceProvider.stopAll()
+      withTimeoutOrNull(ASR_FINALIZE_TIMEOUT_MS) { asrRecordingJob?.join() }
+    } catch (e: Exception) {
+      if (e is CancellationException) throw e
+      Log.w(TAG, "Error stopping Live Chat ASR for turn submission", e)
+    }
+    asrSessionEpoch.incrementAndGet()
+    asrRecordingJob?.cancel()
+    asrRecordingJob = null
+    asrAmplitudeJob?.cancel()
+    asrAmplitudeJob = null
+    val rawFinal =
+      latestRawAsrTranscript.ifBlank { confirmedAsrTranscript }.ifBlank { fallbackTranscript }.trim()
+    val cleanFinal =
+      LiveChatBargeInEvaluator.stripIgnoredPrefix(rawFinal, prefixSnapshot)
+        .trim()
+        .ifBlank { fallbackTranscript }
+    confirmedAsrTranscript = ""
+    latestRawAsrTranscript = ""
+    ignoredEchoPrefix = ""
+    updateUiState { it.copy(isRecordingAsr = false, liveTranscript = "", audioLevel = 0f) }
+    onFinalTranscript(cleanFinal)
+  }
+}
+
+internal fun LiveChatViewModel.cancelAsrListening() {
+  silenceSubmitJob?.cancel()
+  silenceSubmitJob = null
+  isStoppingAsr = true
+  asrSessionEpoch.incrementAndGet()
+  asrRecordingJob?.cancel()
+  asrRecordingJob = null
+  asrAmplitudeJob?.cancel()
+  asrAmplitudeJob = null
+  confirmedAsrTranscript = ""
+  latestRawAsrTranscript = ""
+  ignoredEchoPrefix = ""
+  updateUiState {
+    it.copy(isRecordingAsr = false, liveTranscript = "", audioLevel = 0f)
+  }
+  viewModelScope.launch {
+    try {
+      activeAsrService?.cancelRecording() ?: asrServiceProvider.cancelAll()
+    } catch (e: Exception) {
+      if (e is CancellationException) throw e
+      Log.w(TAG, "Error cancelling Live Chat ASR", e)
+    }
+  }
+}
+
+/**
+ * Resets the ASR segment cleanly after TTS finishes when residual echo had accumulated in the
+ * recognizer buffer, so the user starts the next turn with an empty transcript.
+ */
+internal fun LiveChatViewModel.resetAsrSegmentAfterEchoIfIdle() {
+  if (!uiState.value.isLiveSessionActive || uiState.value.phase != LiveChatPhase.LISTENING) return
+  if (ignoredEchoPrefix.isBlank() || uiState.value.liveTranscript.isNotBlank()) return
+  val epoch = asrSessionEpoch.incrementAndGet()
+  isStoppingAsr = true
+  asrRecordingJob?.cancel()
+  asrRecordingJob = null
+  asrAmplitudeJob?.cancel()
+  asrAmplitudeJob = null
+  confirmedAsrTranscript = ""
+  latestRawAsrTranscript = ""
+  ignoredEchoPrefix = ""
+  updateUiState { it.copy(isRecordingAsr = false, audioLevel = 0f) }
+  viewModelScope.launch {
+    try {
+      activeAsrService?.cancelRecording() ?: asrServiceProvider.cancelAll()
+    } catch (e: Exception) {
+      if (e is CancellationException) throw e
+    }
+    if (asrSessionEpoch.get() == epoch && uiState.value.isLiveSessionActive) {
+      startContinuousAsrListening(clearTranscript = true)
+    }
+  }
+}
+
+private fun joinTranscript(base: String, addition: String): String {
+  val trimmedBase = base.trim()
+  val trimmedAddition = addition.trim()
+  return when {
+    trimmedBase.isEmpty() -> trimmedAddition
+    trimmedAddition.isEmpty() -> trimmedBase
+    trimmedAddition.startsWith(trimmedBase) -> trimmedAddition
+    else -> "$trimmedBase $trimmedAddition"
+  }
+}

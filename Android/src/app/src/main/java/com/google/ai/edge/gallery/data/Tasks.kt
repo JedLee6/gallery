@@ -172,13 +172,15 @@ data class Task(
   val supportsLiveTranscriptionToggle: Boolean
     get() =
       supportsSpeechInput &&
-        id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER
+        id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER &&
+        id != BuiltInTaskId.LLM_LIVE_CHAT
 
   /** Whether the "Auto-play TTS" toggle is shown in this task's Audio tab. */
   val supportsAutoPlayTts: Boolean
     get() =
       supportsReadAloud &&
-        id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER
+        id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER &&
+        id != BuiltInTaskId.LLM_LIVE_CHAT
 
   /**
    * Whether the ASR and TTS language selectors are shown in this task's Audio tab.
@@ -213,6 +215,7 @@ object BuiltInTaskId {
   const val VIDEO_MOMENT_FINDER = "video_moment_finder"
   const val DECISION_LAB = "decision_lab"
   const val LLM_XR_LANGUAGE_TEACHER = "llm_xr_language_teacher"
+  const val LLM_LIVE_CHAT = "llm_live_chat"
 }
 
 private val allLegacyTaskIds: Set<String> =
@@ -231,6 +234,7 @@ private val speechInputTaskIds: Set<String> =
     BuiltInTaskId.LLM_ASK_IMAGE,
     BuiltInTaskId.LLM_ASK_AUDIO,
     BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER,
+    BuiltInTaskId.LLM_LIVE_CHAT,
     BuiltInTaskId.LLM_AGENT_CHAT,
     BuiltInTaskId.LLM_TEST,
     BuiltInTaskId.LLM_TINY_GARDEN,
@@ -243,6 +247,7 @@ private val readAloudTaskIds: Set<String> =
     BuiltInTaskId.LLM_ASK_IMAGE,
     BuiltInTaskId.LLM_ASK_AUDIO,
     BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER,
+    BuiltInTaskId.LLM_LIVE_CHAT,
     BuiltInTaskId.LLM_AGENT_CHAT,
   )
 

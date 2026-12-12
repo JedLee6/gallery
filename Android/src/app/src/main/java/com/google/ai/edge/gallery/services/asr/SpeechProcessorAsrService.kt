@@ -407,6 +407,7 @@ internal constructor(
             transcriber = transcriber,
             showInterim = options.showInterimResults,
             externalAudioSource = options.externalAudioSource,
+            enableEchoCancellation = options.enableEchoCancellation,
           )
         }
       sessionJob.invokeOnCompletion { session.completion.complete(Unit) }
@@ -431,6 +432,7 @@ internal constructor(
     transcriber: AudioTranscribing,
     showInterim: Boolean,
     externalAudioSource: (() -> ParcelFileDescriptor?)? = null,
+    enableEchoCancellation: Boolean = false,
   ) {
     val audioChannel = Channel<FloatArray>(Channel.UNLIMITED)
     val hasError = AtomicBoolean(false)
@@ -441,6 +443,7 @@ internal constructor(
           isStopped = { session.isStopped },
           onAmplitude = { _currentAmplitude.value = it },
           externalAudioSource = externalAudioSource,
+          enableEchoCancellation = enableEchoCancellation,
         )
       } catch (e: CancellationException) {
         throw e

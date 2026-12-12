@@ -47,10 +47,15 @@ data class AsrPreparationConfig(
  *   streams raw 16 kHz 16-bit mono PCM audio into the recognizer instead of opening the device
  *   microphone. Honored by [MlKitAsrService], [SpeechProcessorAsrService], and
  *   [SystemSpeechAsrService] (API 33+).
+ * @property enableEchoCancellation Whether to capture audio using
+ *   [android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION] with hardware
+ *   [android.media.audiofx.AcousticEchoCanceler] and [android.media.audiofx.NoiseSuppressor]
+ *   enabled when supported by the device, preventing TTS playback from being transcribed by ASR.
  */
 data class AsrRecordingOptions(
   val showInterimResults: Boolean = AsrDefaults.SHOW_INTERIM_RESULTS,
   val externalAudioSource: (() -> ParcelFileDescriptor?)? = null,
+  val enableEchoCancellation: Boolean = false,
 ) {
   companion object {
     val DEFAULT: AsrRecordingOptions = AsrRecordingOptions()
