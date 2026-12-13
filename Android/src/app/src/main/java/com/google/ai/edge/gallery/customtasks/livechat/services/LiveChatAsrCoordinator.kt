@@ -334,8 +334,31 @@ private fun LiveChatViewModel.handleAsrTranscriptUpdate(rawCumulativeText: Strin
       Log.d(TAG, "Suppressed residual TTS echo in ASR: '${evaluation.ignoredEchoPrefix}'")
     }
     is LiveChatAsrEvaluation.BargeIn -> {
-      Log.i(TAG, "User barge-in detected: '${evaluation.userText}'")
-      onUserBargeInDetected(evaluation.userText)
+      val state = uiState.value
+      val isAssistantActive =
+        state.phase == LiveChatPhase.SPEAKING ||
+          state.phase == LiveChatPhase.THINKING ||
+          state.isSpeakingTts ||
+          state.isRunningInference
+      if (isAssistantActive) {
+        Log.i(TAG, "User barge-in detected: '${evaluation.userText}'")
+        onUserBargeInDetected(evaluation.userText)
+      } else if (state.phase == LiveChatPhase.LISTENING) {
+        val transcriptChanged =
+          silenceEndpointDetector.onUserTranscriptUpdated(
+            transcript = evaluation.userText,
+            nowMs = SystemClock.elapsedRealtime(),
+          )
+        updateUiState {
+          it.copy(
+            phase = LiveChatPhase.LISTENING,
+            liveTranscript = evaluation.userText,
+          )
+        }
+        if (transcriptChanged || silenceSubmitJob?.isActive != true) {
+          scheduleSilenceAutoSubmit()
+        }
+      }
     }
     is LiveChatAsrEvaluation.UserSpeech -> {
       val currentPhase = uiState.value.phase

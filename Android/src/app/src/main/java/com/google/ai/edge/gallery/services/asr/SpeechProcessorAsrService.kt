@@ -457,20 +457,56 @@ internal constructor(
     }
 
     var lastEmittedFinalText = ""
+    val speechVad = if (enableEchoCancellation) SpeechActivityVad() else null
+    var pendingStreamPrewarm = false
     try {
       for (samples in audioChannel) {
         if (session.isCancelled) break
         currentCoroutineContext().ensureActive()
-        val result =
-          withContext(engineDispatcher) { transcriber.transcribe(samples, endOfStream = false) }
-        val text = handleTranscriptionResult(result, includeInterim = showInterim)
-        if (
-          text.isNotEmpty() &&
-            !session.isStopRequested &&
-            (showInterim || text != lastEmittedFinalText)
-        ) {
-          if (!showInterim) lastEmittedFinalText = text
-          val unused = session.scope.trySend(text)
+        val chunksToFeed: List<FloatArray> =
+          if (speechVad != null) {
+            when (val decision = speechVad.processChunk(samples)) {
+              SpeechVadDecision.Skip -> continue
+              is SpeechVadDecision.Feed -> {
+                pendingStreamPrewarm = true
+                decision.chunks
+              }
+              SpeechVadDecision.EndSegment -> {
+                if (pendingStreamPrewarm) {
+                  val endResult = withContext(engineDispatcher) { transcriber.finishStream() }
+                  val endText = handleTranscriptionResult(endResult, includeInterim = showInterim)
+                  if (
+                    endText.isNotEmpty() &&
+                      !session.isStopRequested &&
+                      (showInterim || endText != lastEmittedFinalText)
+                  ) {
+                    if (!showInterim) lastEmittedFinalText = endText
+                    val unused = session.scope.trySend(endText)
+                  }
+                  withContext(engineDispatcher) { transcriber.prewarm() }
+                  pendingStreamPrewarm = false
+                }
+                continue
+              }
+            }
+          } else {
+            listOf(samples)
+          }
+
+        for (chunk in chunksToFeed) {
+          if (session.isCancelled) break
+          currentCoroutineContext().ensureActive()
+          val result =
+            withContext(engineDispatcher) { transcriber.transcribe(chunk, endOfStream = false) }
+          val text = handleTranscriptionResult(result, includeInterim = showInterim)
+          if (
+            text.isNotEmpty() &&
+              !session.isStopRequested &&
+              (showInterim || text != lastEmittedFinalText)
+          ) {
+            if (!showInterim) lastEmittedFinalText = text
+            val unused = session.scope.trySend(text)
+          }
         }
       }
       audioReaderJob.cancel()
