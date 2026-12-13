@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.customtasks.livechat.services
 
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
 import kotlinx.coroutines.channels.Channel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -24,36 +25,109 @@ import org.junit.Test
 class LiveChatTtsCoalescingTest {
 
   @Test
-  fun coalesceReadyAudioStreamSentences_combinesQueuedSentencesWithinLimitAndPreservesOverflow() {
-    val channel = Channel<String>(capacity = Channel.UNLIMITED)
-    channel.trySend("Second sentence.")
-    channel.trySend("   ...   ") // Non-speakable skipped
-    channel.trySend("Third sentence.")
-    channel.trySend("Fourth very long sentence that pushes past the cap cleanly.")
+  fun coalesceReadyAudioStreamSegments_combinesSameLanguageWithinLimitAndPreservesOverflow() {
+    val channel = Channel<LiveChatTtsSegment>(capacity = Channel.UNLIMITED)
+    channel.trySend(LiveChatTtsSegment("Second sentence."))
+    channel.trySend(LiveChatTtsSegment("   ...   ")) // Non-speakable skipped
+    channel.trySend(LiveChatTtsSegment("Third sentence."))
+    channel.trySend(
+      LiveChatTtsSegment("Fourth very long sentence that pushes past the cap cleanly.")
+    )
 
     val (coalesced, overflow) =
-      coalesceReadyAudioStreamSentences(
-        firstSentence = "First sentence.",
-        sentenceChannel = channel,
+      coalesceReadyAudioStreamSegments(
+        firstSegment = LiveChatTtsSegment("First sentence."),
+        segmentChannel = channel,
         maxChars = 60,
       )
 
     assertEquals("First sentence. Second sentence. Third sentence.", coalesced)
-    assertEquals("Fourth very long sentence that pushes past the cap cleanly.", overflow)
+    assertEquals(
+      LiveChatTtsSegment("Fourth very long sentence that pushes past the cap cleanly."),
+      overflow,
+    )
     assertNull(channel.tryReceive().getOrNull())
   }
 
   @Test
-  fun coalesceReadyAudioStreamSentences_returnsImmediatelyWhenQueueEmpty() {
-    val channel = Channel<String>(capacity = Channel.UNLIMITED)
+  fun coalesceReadyAudioStreamSegments_stopsAtLanguageBoundary() {
+    val channel = Channel<LiveChatTtsSegment>(capacity = Channel.UNLIMITED)
+    channel.trySend(LiveChatTtsSegment("Here is the German phrase.", languageCode = "en-US"))
+    channel.trySend(LiveChatTtsSegment("Guten Morgen!", languageCode = "de-DE"))
+
     val (coalesced, overflow) =
-      coalesceReadyAudioStreamSentences(
-        firstSentence = "Only sentence ready.",
-        sentenceChannel = channel,
+      coalesceReadyAudioStreamSegments(
+        firstSegment = LiveChatTtsSegment("Sure.", languageCode = "en-US"),
+        segmentChannel = channel,
+        maxChars = 240,
+      )
+
+    assertEquals("Sure. Here is the German phrase.", coalesced)
+    assertEquals(LiveChatTtsSegment("Guten Morgen!", languageCode = "de-DE"), overflow)
+    assertNull(channel.tryReceive().getOrNull())
+  }
+
+  @Test
+  fun coalesceReadyAudioStreamSegments_returnsImmediatelyWhenQueueEmpty() {
+    val channel = Channel<LiveChatTtsSegment>(capacity = Channel.UNLIMITED)
+    val (coalesced, overflow) =
+      coalesceReadyAudioStreamSegments(
+        firstSegment = LiveChatTtsSegment("Only sentence ready."),
+        segmentChannel = channel,
         maxChars = 240,
       )
 
     assertEquals("Only sentence ready.", coalesced)
     assertNull(overflow)
+  }
+
+  @Test
+  fun resolveSegmentLanguageAndVoice_switchesSupportedLocaleAndClearsIncompatibleVoice() {
+    val pocketLanguages = listOf("en-US", "fr-FR", "de-DE", "es-ES")
+    assertEquals(
+      "de-DE" to null,
+      resolveSegmentLanguageAndVoice(
+        requestedLanguageCode = "de-DE",
+        defaultLanguageCode = "en-US",
+        defaultVoiceId = "alba",
+        isSystemEngine = false,
+        supportedLanguages = pocketLanguages,
+      ),
+    )
+    assertEquals(
+      "en-US" to "alba",
+      resolveSegmentLanguageAndVoice(
+        requestedLanguageCode = "en",
+        defaultLanguageCode = "en-US",
+        defaultVoiceId = "alba",
+        isSystemEngine = false,
+        supportedLanguages = pocketLanguages,
+      ),
+    )
+
+    // Unsupported language on Kokoro (e.g., German) falls back cleanly to default language & voice.
+    val kokoroLanguages = listOf("en-US", "fr-FR", "es-ES", "ja-JP", "zh-CN")
+    assertEquals(
+      "en-US" to "af_sky",
+      resolveSegmentLanguageAndVoice(
+        requestedLanguageCode = "de-DE",
+        defaultLanguageCode = "en-US",
+        defaultVoiceId = "af_sky",
+        isSystemEngine = false,
+        supportedLanguages = kokoroLanguages,
+      ),
+    )
+
+    // System TTS forwards requested non-default language while clearing English voice override.
+    assertEquals(
+      "de-DE" to null,
+      resolveSegmentLanguageAndVoice(
+        requestedLanguageCode = "de-DE",
+        defaultLanguageCode = null,
+        defaultVoiceId = "en-us-x-sfg-local",
+        isSystemEngine = true,
+        supportedLanguages = emptyList(),
+      ),
+    )
   }
 }
