@@ -169,7 +169,10 @@ internal class PcmAudioRecorder(
           }
         val amplitude =
           if (enableEchoCancellation) {
-            LiveChatEchoCancellationBridge.processMicSamplesInPlace(samples)
+            LiveChatEchoCancellationBridge.processMicSamplesInPlace(
+              samples = samples,
+              isHardwareAecEnabled = effects?.isHardwareAecEnabled == true,
+            )
           } else {
             samples.calculateNormalizedVolume()
           }

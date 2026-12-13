@@ -229,7 +229,12 @@ internal class EchoCancelledAudioPipe(
             }
             break
           }
-          val amplitude = LiveChatEchoCancellationBridge.processPcm16BytesInPlace(buffer, read)
+          val amplitude =
+            LiveChatEchoCancellationBridge.processPcm16BytesInPlace(
+              buffer = buffer,
+              lengthBytes = read,
+              isHardwareAecEnabled = capture.effects.isHardwareAecEnabled,
+            )
           onAmplitude(amplitude)
           out.write(buffer, 0, read)
         }

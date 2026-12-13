@@ -97,4 +97,18 @@ class SpeechActivityVadTest {
     assertEquals(SpeechVadDecision.EndSegment, vad.processChunk(FloatArray(1_600)))
     assertFalse(vad.isActive)
   }
+
+  @Test
+  fun speechWithBriefConsonantOrAecDip_opensViaTwoOfThreeWindow() {
+    val vad = SpeechActivityVad()
+    val speech1 = voicedSpeechChunk(amplitude = 0.05f)
+    val briefDip = quietNoiseChunk(amplitude = 0.002f)
+    val speech2 = voicedSpeechChunk(amplitude = 0.05f)
+
+    assertEquals(SpeechVadDecision.Skip, vad.processChunk(speech1))
+    assertEquals(SpeechVadDecision.Skip, vad.processChunk(briefDip))
+    val openDecision = vad.processChunk(speech2)
+    assertTrue(openDecision is SpeechVadDecision.Feed)
+    assertTrue(vad.isActive)
+  }
 }

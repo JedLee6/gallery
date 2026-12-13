@@ -51,9 +51,9 @@ internal class SpeechActivityVad(
 
   private var state: State = State.IDLE
   private var noiseFloorRms: Float = INITIAL_NOISE_FLOOR_RMS
-  private var consecutiveSpeechChunks: Int = 0
+  private val recentSpeechFlags = ArrayDeque<Boolean>(ONSET_WINDOW_CHUNKS)
   private var silenceChunks: Int = 0
-  private val preRoll = ArrayDeque<FloatArray>(preRollChunks + 2)
+  private val preRoll = ArrayDeque<FloatArray>(preRollChunks + ONSET_WINDOW_CHUNKS)
 
   val isActive: Boolean
     get() = state == State.ACTIVE
@@ -61,7 +61,7 @@ internal class SpeechActivityVad(
   fun reset() {
     state = State.IDLE
     noiseFloorRms = INITIAL_NOISE_FLOOR_RMS
-    consecutiveSpeechChunks = 0
+    recentSpeechFlags.clear()
     silenceChunks = 0
     preRoll.clear()
   }
@@ -81,13 +81,16 @@ internal class SpeechActivityVad(
 
     return when (state) {
       State.IDLE -> {
-        if (preRoll.size >= preRollChunks + requiredOnsetChunks) {
+        if (preRoll.size >= preRollChunks + ONSET_WINDOW_CHUNKS) {
           preRoll.removeFirst()
         }
         preRoll.addLast(samples)
+        if (recentSpeechFlags.size >= ONSET_WINDOW_CHUNKS) {
+          recentSpeechFlags.removeFirst()
+        }
+        recentSpeechFlags.addLast(isSpeechLike)
 
         if (!isSpeechLike) {
-          consecutiveSpeechChunks = 0
           // Adapt ambient floor slowly on non-zero quiet room audio; skip digital zeros from AEC
           // gating so gated periods don't pull the noise floor down artificially.
           if (features.rms >= SILENCE_FLOOR_SAMPLE_MIN_RMS && features.rms <= MAX_NOISE_FLOOR_RMS) {
@@ -96,17 +99,15 @@ internal class SpeechActivityVad(
                 .coerceIn(MIN_NOISE_FLOOR_RMS, MAX_NOISE_FLOOR_RMS)
           }
           SpeechVadDecision.Skip
+        } else if (recentSpeechFlags.count { it } >= requiredOnsetChunks) {
+          state = State.ACTIVE
+          silenceChunks = 0
+          recentSpeechFlags.clear()
+          val toFeed = preRoll.toList()
+          preRoll.clear()
+          SpeechVadDecision.Feed(toFeed)
         } else {
-          consecutiveSpeechChunks++
-          if (consecutiveSpeechChunks >= requiredOnsetChunks) {
-            state = State.ACTIVE
-            silenceChunks = 0
-            val toFeed = preRoll.toList()
-            preRoll.clear()
-            SpeechVadDecision.Feed(toFeed)
-          } else {
-            SpeechVadDecision.Skip
-          }
+          SpeechVadDecision.Skip
         }
       }
 
@@ -120,7 +121,7 @@ internal class SpeechActivityVad(
             SpeechVadDecision.Feed(listOf(samples))
           } else {
             state = State.IDLE
-            consecutiveSpeechChunks = 0
+            recentSpeechFlags.clear()
             silenceChunks = 0
             preRoll.clear()
             SpeechVadDecision.EndSegment
@@ -179,17 +180,19 @@ internal class SpeechActivityVad(
   }
 
   companion object {
-    // -38.4 dBFS baseline: excludes quiet room/breathing noise while keeping soft speech.
-    const val DEFAULT_MIN_SPEECH_RMS = 0.012f
-    const val DEFAULT_SNR_FACTOR = 2.0f
-    // Require >= 2 consecutive 100 ms chunks (200 ms) so short gulps/clicks never open ASR.
+    // -43 dBFS baseline: excludes quiet room/breathing noise while catching softer double-talk.
+    const val DEFAULT_MIN_SPEECH_RMS = 0.007f
+    const val DEFAULT_SNR_FACTOR = 1.8f
+    // Require 2 speech-like chunks within the last 3 chunks (300 ms window) so isolated gulps/clicks
+    // never open ASR while brief stop-consonant dips do not block real words.
     const val DEFAULT_REQUIRED_ONSET_CHUNKS = 2
-    const val DEFAULT_HANGOVER_CHUNKS = 5
-    const val DEFAULT_PRE_ROLL_CHUNKS = 2
+    const val ONSET_WINDOW_CHUNKS = 3
+    const val DEFAULT_HANGOVER_CHUNKS = 6
+    const val DEFAULT_PRE_ROLL_CHUNKS = 3
 
-    private const val INITIAL_NOISE_FLOOR_RMS = 0.004f
+    private const val INITIAL_NOISE_FLOOR_RMS = 0.003f
     private const val MIN_NOISE_FLOOR_RMS = 0.002f
-    private const val MAX_NOISE_FLOOR_RMS = 0.015f
+    private const val MAX_NOISE_FLOOR_RMS = 0.010f
     private const val SILENCE_FLOOR_SAMPLE_MIN_RMS = 0.0005f
     private const val NOISE_FLOOR_EMA_KEEP = 0.94f
     private const val NOISE_FLOOR_EMA_ALPHA = 0.06f

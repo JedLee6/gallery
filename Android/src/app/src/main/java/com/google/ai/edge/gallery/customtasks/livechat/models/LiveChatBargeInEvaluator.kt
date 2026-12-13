@@ -47,8 +47,9 @@ sealed interface LiveChatAsrEvaluation {
  */
 object LiveChatBargeInEvaluator {
 
-  private const val ECHO_OVERLAP_THRESHOLD = 0.5f
-  private const val CJK_BIGRAM_OVERLAP_THRESHOLD = 0.45f
+  private const val ECHO_OVERLAP_THRESHOLD = 0.65f
+  private const val CJK_BIGRAM_OVERLAP_THRESHOLD = 0.50f
+  private const val MIN_FUZZY_WORD_LENGTH = 5
   private val WORD_SPLIT_REGEX = Regex("""[^\p{L}\p{N}']+""")
 
   private val EXPLICIT_INTERRUPT_PHRASES =
@@ -95,8 +96,6 @@ object LiveChatBargeInEvaluator {
       "er",
       "hmm",
       "oh",
-      "you",
-      "i",
     )
 
   /**
@@ -132,9 +131,9 @@ object LiveChatBargeInEvaluator {
     }
 
     // If ASR revised punctuation or an early word so `ignoredEchoPrefix` didn't match verbatim,
-    // still strip any leading TTS echo words before passing the remaining user words as barge-in.
-    val ttsWordSet = tokenizeWords(recentSpokenTtsText).toHashSet()
-    val cleanedBargeIn = stripLeadingTtsEchoWords(candidate, ttsWordSet)
+    // strip only a contiguous >= 2-word phrase prefix that actually appeared consecutively in TTS.
+    val ttsWords = tokenizeWords(recentSpokenTtsText)
+    val cleanedBargeIn = stripLeadingContiguousTtsEcho(candidate, ttsWords)
     val effectiveBargeIn = cleanedBargeIn.ifBlank { candidate }
     val bargeInWords = tokenizeWords(effectiveBargeIn)
     if (bargeInWords.isEmpty()) {
@@ -192,6 +191,9 @@ object LiveChatBargeInEvaluator {
     ) {
       return false
     }
+    // Multi-word phrase starting with an interrupt command ("stop talking", "wait a second",
+    // "no I want...") is genuine barge-in unless nearly the entire phrase matches contiguous TTS.
+    val startsWithInterrupt = candidateWords.first() in EXPLICIT_INTERRUPT_PHRASES
 
     val candidateJoined = candidateWords.joinToString("")
     val ttsJoined = ttsWords.joinToString("")
@@ -203,57 +205,90 @@ object LiveChatBargeInEvaluator {
     }
 
     var matchedUnits = 0f
+    var consecutiveMatches = 0
+    var maxConsecutiveMatches = 0
     var idx = 0
     while (idx < candidateWords.size) {
       val word = candidateWords[idx]
       if (wordMatchesTtsWordSet(word, ttsWordSet)) {
         matchedUnits += 1f
+        consecutiveMatches++
+        if (consecutiveMatches > maxConsecutiveMatches) maxConsecutiveMatches = consecutiveMatches
         idx++
         continue
       }
-      // Handle compound words split across two tokens by ASR (e.g., "photo synthesis" vs
-      // "photosynthesis") or joined by ASR against consecutive TTS words.
       val nextWord = candidateWords.getOrNull(idx + 1)
       if (nextWord != null && (word + nextWord) in ttsWordSet) {
         matchedUnits += 2f
+        consecutiveMatches += 2
+        if (consecutiveMatches > maxConsecutiveMatches) maxConsecutiveMatches = consecutiveMatches
         idx += 2
         continue
       }
       if (word.length >= 5 && ttsJoined.contains(word)) {
         matchedUnits += 0.85f
+        consecutiveMatches++
+        if (consecutiveMatches > maxConsecutiveMatches) maxConsecutiveMatches = consecutiveMatches
+      } else {
+        consecutiveMatches = 0
       }
       idx++
     }
     val overlapRatio = matchedUnits / candidateWords.size.toFloat()
+    if (startsWithInterrupt && candidateWords.size >= 2) {
+      // Require strong contiguous phrase match before suppressing an explicit interrupt utterance.
+      return overlapRatio >= 0.85f && hasContiguousBigramInTts(candidateWords, ttsWords)
+    }
+    if (candidateWords.size >= 3) {
+      return overlapRatio >= ECHO_OVERLAP_THRESHOLD &&
+        (hasContiguousBigramInTts(candidateWords, ttsWords) || overlapRatio >= 0.85f)
+    }
     return overlapRatio >= ECHO_OVERLAP_THRESHOLD
   }
 
-  private fun stripLeadingTtsEchoWords(candidate: String, ttsWordSet: Set<String>): String {
-    if (ttsWordSet.isEmpty()) return candidate
-    val words = tokenizeWords(candidate)
-    if (words.size < 3) return candidate
-    var dropCount = 0
-    for (word in words) {
-      if (word in EXPLICIT_INTERRUPT_PHRASES && word !in ttsWordSet) break
-      if (wordMatchesTtsWordSet(word, ttsWordSet)) {
-        dropCount++
-      } else {
-        break
+  private fun hasContiguousBigramInTts(candidateWords: List<String>, ttsWords: List<String>): Boolean {
+    if (candidateWords.size < 2 || ttsWords.size < 2) return false
+    val ttsBigrams = (0 until ttsWords.size - 1).map { ttsWords[it] to ttsWords[it + 1] }.toHashSet()
+    for (i in 0 until candidateWords.size - 1) {
+      if ((candidateWords[i] to candidateWords[i + 1]) in ttsBigrams) {
+        return true
       }
     }
-    // Only strip when at least 2 leading words are unambiguous TTS echo and user words remain.
-    if (dropCount >= 2 && dropCount < words.size) {
-      return words.drop(dropCount).joinToString(" ")
+    return false
+  }
+
+  private fun stripLeadingContiguousTtsEcho(candidate: String, ttsWords: List<String>): String {
+    if (ttsWords.size < 2) return candidate
+    val words = tokenizeWords(candidate)
+    if (words.size < 3) return candidate
+    // Find longest prefix of `words` (length >= 2) that appears as a contiguous sub-slice of ttsWords.
+    var bestMatchLen = 0
+    for (start in 0 until ttsWords.size - 1) {
+      var len = 0
+      while (
+        start + len < ttsWords.size &&
+          len < words.size - 1 &&
+          ttsWords[start + len] == words[len]
+      ) {
+        len++
+      }
+      if (len >= 2 && len > bestMatchLen) {
+        bestMatchLen = len
+      }
+    }
+    if (bestMatchLen >= 2 && bestMatchLen < words.size) {
+      return words.drop(bestMatchLen).joinToString(" ")
     }
     return candidate
   }
 
   private fun wordMatchesTtsWordSet(word: String, ttsWordSet: Set<String>): Boolean {
     if (word in ttsWordSet) return true
-    if (word.length < 4) return false
+    if (word.length < MIN_FUZZY_WORD_LENGTH) return false
     return ttsWordSet.any { ttsWord ->
-      ttsWord.length >= 4 &&
-        (kotlin.math.abs(ttsWord.length - word.length) <= 1 && isWithinEditDistanceOne(word, ttsWord))
+      ttsWord.length >= MIN_FUZZY_WORD_LENGTH &&
+        kotlin.math.abs(ttsWord.length - word.length) <= 1 &&
+        isWithinEditDistanceOne(word, ttsWord)
     }
   }
 

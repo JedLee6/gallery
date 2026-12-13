@@ -34,6 +34,7 @@ internal data class EchoSuppressionState(
   val isPcmPlaybackActive: Boolean = false,
   val isDirectPlaybackActive: Boolean = false,
   val msSinceTtsStopped: Long = Long.MAX_VALUE,
+  val isHardwareAecEnabled: Boolean = false,
 ) {
   val isInEchoDrainTail: Boolean
     get() = msSinceTtsStopped in 0L until DIRECT_PLAYBACK_ECHO_DRAIN_MS
@@ -172,6 +173,14 @@ internal class SoftwareAcousticEchoCanceller(
         hasLockedLag = true
       }
 
+      // When hardware AEC is active on the device and already kept mic-to-TTS correlation low,
+      // skip NLMS adaptation/subtraction completely so the user's voice passes untouched without
+      // adaptive-filter distortion or attenuation.
+      if (state.isHardwareAecEnabled && bestCorr < HW_AEC_RESIDUAL_CORR_THRESHOLD) {
+        pureEchoHangoverFrames = 0
+        return false
+      }
+
       val residual = FloatArray(count)
       // Extract the contiguous delayed far-end window in chronological order once per frame so the
       // inner NLMS tap loop operates purely on sequential array indices without ring modulo calls.
@@ -234,13 +243,16 @@ internal class SoftwareAcousticEchoCanceller(
       // Crucially, uncorrelated double-talk (user speaking over TTS, even at normal volume)
       // keeps low `resCorr` and passes the NLMS-cleaned residual straight to ASR for barge-in.
       val cancelledToQuietFloor =
-        resRms < PURE_ECHO_RESIDUAL_FLOOR_RMS &&
+        resRms <
+          (if (state.isHardwareAecEnabled) HW_AEC_QUIET_FLOOR_RMS else PURE_ECHO_RESIDUAL_FLOOR_RMS) &&
           (bestCorr >= ECHO_CORR_SUPPRESS_THRESHOLD || erle >= ECHO_ERLE_SUPPRESS_THRESHOLD)
       val highErleClippedEcho =
         erle >= HIGH_ERLE_CLIPPED_ECHO_THRESHOLD &&
           bestCorr >= HIGH_CORR_CLIPPED_ECHO_THRESHOLD &&
           resRms < MAX_CLIPPED_HARMONIC_RESIDUAL_RMS
-      val residualStillPureEcho = resCorr >= RESIDUAL_CORR_SUPPRESS_THRESHOLD
+      val residualStillPureEcho =
+        resCorr >=
+          (if (state.isHardwareAecEnabled) HW_AEC_POST_RESIDUAL_CORR_THRESHOLD else RESIDUAL_CORR_SUPPRESS_THRESHOLD)
       val isPureEchoFrame = cancelledToQuietFloor || highErleClippedEcho || residualStillPureEcho
 
       if (isPureEchoFrame) {
@@ -386,6 +398,9 @@ internal class SoftwareAcousticEchoCanceller(
     private const val DOUBLE_TALK_MAX_CORR = 0.35f
 
     private const val PURE_ECHO_RESIDUAL_FLOOR_RMS = 0.025f
+    private const val HW_AEC_QUIET_FLOOR_RMS = 0.014f
+    private const val HW_AEC_RESIDUAL_CORR_THRESHOLD = 0.35f
+    private const val HW_AEC_POST_RESIDUAL_CORR_THRESHOLD = 0.55f
     private const val ECHO_CORR_SUPPRESS_THRESHOLD = 0.25f
     private const val ECHO_ERLE_SUPPRESS_THRESHOLD = 0.25f
     private const val HIGH_ERLE_CLIPPED_ECHO_THRESHOLD = 0.60f
@@ -473,9 +488,13 @@ internal object LiveChatEchoCancellationBridge {
    * Filters a 16 kHz mono float mic frame in-place for `enableEchoCancellation = true` streams,
    * returning the calibrated normalized amplitude `[0f, 1f]` after echo cancellation.
    */
-  fun processMicSamplesInPlace(samples: FloatArray, count: Int = samples.size): Float {
+  fun processMicSamplesInPlace(
+    samples: FloatArray,
+    count: Int = samples.size,
+    isHardwareAecEnabled: Boolean = false,
+  ): Float {
     if (count <= 0) return 0f
-    val state = snapshotState()
+    val state = snapshotState(isHardwareAecEnabled)
     val suppressed = canceller.processMicFrame(samples, count, state)
     return if (suppressed) {
       0f
@@ -489,7 +508,11 @@ internal object LiveChatEchoCancellationBridge {
    * Filters a 16 kHz mono 16-bit LE PCM mic buffer in-place for `enableEchoCancellation = true`
    * streams, returning the calibrated normalized amplitude `[0f, 1f]` after echo cancellation.
    */
-  fun processPcm16BytesInPlace(buffer: ByteArray, lengthBytes: Int): Float {
+  fun processPcm16BytesInPlace(
+    buffer: ByteArray,
+    lengthBytes: Int,
+    isHardwareAecEnabled: Boolean = false,
+  ): Float {
     val sampleCount = lengthBytes / Short.SIZE_BYTES
     if (sampleCount <= 0) return 0f
     val floats = FloatArray(sampleCount) { i ->
@@ -497,7 +520,7 @@ internal object LiveChatEchoCancellationBridge {
       val hi = buffer[i * 2 + 1].toInt()
       ((hi shl 8) or lo).toShort() / SHORT_NEG_DIVISOR
     }
-    val state = snapshotState()
+    val state = snapshotState(isHardwareAecEnabled)
     val suppressed = canceller.processMicFrame(floats, sampleCount, state)
     if (suppressed) {
       buffer.fill(0, 0, lengthBytes)
@@ -511,7 +534,7 @@ internal object LiveChatEchoCancellationBridge {
     return AsrAmplitudeNormalizer.normalizePcmSamples(floats)
   }
 
-  internal fun snapshotState(): EchoSuppressionState {
+  internal fun snapshotState(isHardwareAecEnabled: Boolean = false): EchoSuppressionState {
     refreshRouteFromProbe(force = false)
     val now = SystemClock.elapsedRealtime()
     val stoppedAt = lastTtsStoppedElapsedMs
@@ -522,6 +545,7 @@ internal object LiveChatEchoCancellationBridge {
       isPcmPlaybackActive = isPcmPlaybackActive,
       isDirectPlaybackActive = isDirectPlaybackActive,
       msSinceTtsStopped = sinceStopped,
+      isHardwareAecEnabled = isHardwareAecEnabled,
     )
   }
 

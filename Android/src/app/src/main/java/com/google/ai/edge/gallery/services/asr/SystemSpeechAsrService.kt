@@ -309,7 +309,11 @@ class SystemSpeechAsrService(
           }
           if (stream.reportsAmplitude && !isStopping && !isCancelled) {
             _currentAmplitude.value =
-              LiveChatEchoCancellationBridge.processPcm16BytesInPlace(buffer, read)
+              LiveChatEchoCancellationBridge.processPcm16BytesInPlace(
+                buffer = buffer,
+                lengthBytes = read,
+                isHardwareAecEnabled = stream.effects?.isHardwareAecEnabled == true,
+              )
           }
           output.write(buffer, 0, read)
         }

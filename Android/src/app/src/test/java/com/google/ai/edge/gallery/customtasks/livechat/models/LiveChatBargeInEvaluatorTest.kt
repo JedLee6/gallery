@@ -222,12 +222,25 @@ class LiveChatBargeInEvaluatorTest {
   fun leadingTtsEchoWordsBeforeUserSpeech_areStrippedOnBargeIn() {
     val result =
       LiveChatBargeInEvaluator.evaluateAsrEmission(
-        rawTranscript = "Sure can explain Wait tell me a joke instead",
+        rawTranscript = "I can explain Wait tell me a joke instead",
         ignoredEchoPrefix = "",
         isTtsSpeakingOrTail = true,
         recentSpokenTtsText = "Sure, I can explain quantum physics.",
       )
     assertTrue(result is LiveChatAsrEvaluation.BargeIn)
     assertEquals("wait tell me a joke instead", (result as LiveChatAsrEvaluation.BargeIn).userText)
+  }
+
+  @Test
+  fun userSentenceSharingIsolatedCommonWordsWithTts_stillBargesIn() {
+    val result =
+      LiveChatBargeInEvaluator.evaluateAsrEmission(
+        rawTranscript = "Wait what are you talking about",
+        ignoredEchoPrefix = "",
+        isTtsSpeakingOrTail = true,
+        recentSpokenTtsText =
+          "What you see here are powerful states. Wait until you hear what came next about history.",
+      )
+    assertTrue(result is LiveChatAsrEvaluation.BargeIn)
   }
 }

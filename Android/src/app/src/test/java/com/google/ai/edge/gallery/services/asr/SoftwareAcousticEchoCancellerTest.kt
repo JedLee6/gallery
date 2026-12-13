@@ -156,4 +156,37 @@ class SoftwareAcousticEchoCancellerTest {
     assertFalse(suppressed)
     assertTrue("Expected conversational user voice to pass through, rms=$outputRms", outputRms > 0.06f)
   }
+
+  @Test
+  fun hardwareAecEnabledWithUncorrelatedUserSpeech_passesUntouched() {
+    val aec = SoftwareAcousticEchoCanceller()
+    val frameSize = 320
+    val delaySamples = 640
+
+    val refSignal = FloatArray(4_800) { i ->
+      (0.30 * sin(2.0 * PI * 250.0 * i / 16000.0)).toFloat()
+    }
+    aec.pushReferenceSamplesAt16k(refSignal, playbackDelaySamples16k = delaySamples)
+
+    // Hardware AEC already cancelled speaker echo, leaving clean uncorrelated soft user voice.
+    val userVoice = FloatArray(frameSize) { n ->
+      (0.05 * sin(2.0 * PI * 930.0 * n / 16000.0)).toFloat()
+    }
+    val originalSample = userVoice[42]
+
+    val suppressed =
+      aec.processMicFrame(
+        userVoice,
+        state =
+          EchoSuppressionState(
+            isBuiltInSpeakerActive = true,
+            speakerVolumeRatio = 0.9f,
+            isPcmPlaybackActive = true,
+            isHardwareAecEnabled = true,
+          ),
+      )
+
+    assertFalse(suppressed)
+    assertEquals(originalSample, userVoice[42], 0.0001f)
+  }
 }

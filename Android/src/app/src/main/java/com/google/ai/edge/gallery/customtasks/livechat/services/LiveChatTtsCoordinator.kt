@@ -62,9 +62,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Keeps an echo tail window after TTS finishes to guard against acoustic reverb/pipeline lag. */
-internal const val POST_TTS_ECHO_TAIL_MS = 1_600L
+internal const val POST_TTS_ECHO_TAIL_MS = 1_100L
 
-private const val MAX_RECENT_TTS_CHARS = 4_000
+private const val MAX_RECENT_TTS_CHARS = 700
 
 internal fun LiveChatViewModel.prepareTtsEngine(keepReadyState: Boolean = false) {
   if (!keepReadyState || uiState.value.ttsReadiness != SpeechEngineReadiness.READY) {
@@ -256,6 +256,9 @@ internal suspend fun LiveChatViewModel.prepareTtsServiceForConfig(
 internal fun LiveChatViewModel.startStreamingTts() {
   postTtsEchoResetJob?.cancel()
   postTtsEchoResetJob = null
+  if (!isTtsSpeakingOrInEchoTail()) {
+    synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
+  }
   val channel = Channel<String>(capacity = 64)
   val previousPlaybackJob = ttsPlaybackJob
   val previousStopJob = ttsStopJob
@@ -307,7 +310,6 @@ internal fun LiveChatViewModel.startStreamingTts() {
 internal fun LiveChatViewModel.enqueueTtsSentence(sentenceText: String) {
   val clean = TtsTextNormalizer.cleanMarkdownForSpeech(sentenceText, stripEmojis = true)
   if (clean.isBlank()) return
-  appendRecentSpokenTtsText(clean)
   ttsChannel?.trySend(clean)
 }
 
@@ -364,6 +366,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
 
   fun markSpeakingStarted(sentenceText: String) {
     if (ttsPlaybackEpoch.get() != playbackEpoch) return
+    appendRecentSpokenTtsText(sentenceText)
     val firstStart = markedSpeaking.compareAndSet(false, true)
     updateUiState { state ->
       state.copy(
