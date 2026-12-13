@@ -43,22 +43,22 @@ class TtsTextNormalizerLiveStreamingTest {
   @Test
   fun segmentTextForLiveStreaming_flushesLongUnpunctuatedClauseAtNaturalDelimiter() {
     val streamingText =
-      "Let me walk through the exact steps carefully, because first you need to open the settings"
+      "Let me walk through the exact configuration steps carefully, because first you need to open the system settings"
     val chunks = TtsTextNormalizer.segmentTextForLiveStreaming(streamingText)
     assertEquals(1, chunks.size)
-    assertEquals("Let me walk through the exact steps carefully,", chunks[0].text)
+    assertEquals("Let me walk through the exact configuration steps carefully,", chunks[0].text)
     assertEquals(chunks[0].text, streamingText.substring(chunks[0].startIndex, chunks[0].endIndex))
   }
 
   @Test
   fun segmentTextForLiveStreaming_emitsCompletedSentencesAndFlushesLongTrailingClause() {
     val streamingText =
-      "Got it! First let's verify all audio buffers in your streaming path, and make sure we never drain early"
+      "Got it! First let us inspect every jitter buffer in your streaming path carefully, and make sure we never drain early"
     val chunks = TtsTextNormalizer.segmentTextForLiveStreaming(streamingText)
     assertEquals(2, chunks.size)
     assertEquals("Got it!", chunks[0].text)
     assertEquals(
-      "First let's verify all audio buffers in your streaming path,",
+      "First let us inspect every jitter buffer in your streaming path carefully,",
       chunks[1].text,
     )
     assertEquals(chunks[1].text, streamingText.substring(chunks[1].startIndex, chunks[1].endIndex))

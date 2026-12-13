@@ -285,4 +285,113 @@ class LiveChatPcmAudioPlayerTest {
 
     assertTrue(sink.playbackHeadFrames < 24_000L)
   }
+
+  @Test
+  fun adaptiveStartupPrebuffer_fastRateStartsEarlyWhileNearRealtimeHoldsUntilFullTarget() =
+    runBlocking {
+      // Fast engine (>= 1.5x realtime): 280 ms audio arrives within 80 ms -> starts immediately
+      val fastSink = FakePcmAudioTrackSink()
+      val fastClock = AtomicLong(1_000L)
+      val fastPlayer =
+        LiveChatPcmAudioPlayer(
+          ioDispatcher = Dispatchers.Unconfined,
+          createSink = { fastSink },
+          clockMs = { fastClock.get() },
+          pushEchoReference = { _, _, _ -> },
+          notifyPlaybackStopped = {},
+        )
+      val fastGate = CompletableDeferred<Unit>()
+      val wroteAfterSecondFastChunk = AtomicBoolean(false)
+      val fastJob =
+        launch {
+          fastPlayer.playStream(
+            flow {
+              emit(tonePcmBytes(3_600)) // 150 ms
+              fastClock.set(1_080L)
+              emit(tonePcmBytes(3_600)) // +150 = 300 ms in 80 ms (> 1.5x) >= 240 ms floor
+              wroteAfterSecondFastChunk.set(fastSink.isPlaying)
+              fastGate.await()
+            }
+          )
+        }
+      kotlinx.coroutines.yield()
+      assertTrue(wroteAfterSecondFastChunk.get())
+      fastGate.complete(Unit)
+      fastJob.join()
+
+      // Jittery CPU engine (< 1.5x realtime, e.g. PocketTTS): holds past 300 ms until 460 ms target
+      val slowSink = FakePcmAudioTrackSink()
+      val slowClock = AtomicLong(1_000L)
+      val slowPlayer =
+        LiveChatPcmAudioPlayer(
+          ioDispatcher = Dispatchers.Unconfined,
+          createSink = { slowSink },
+          clockMs = { slowClock.get() },
+          pushEchoReference = { _, _, _ -> },
+          notifyPlaybackStopped = {},
+        )
+      val slowGate = CompletableDeferred<Unit>()
+      val playingBeforeTarget = AtomicBoolean(true)
+      val slowJob =
+        launch {
+          slowPlayer.playStream(
+            flow {
+              emit(tonePcmBytes(3_600)) // 150 ms
+              slowClock.set(1_300L)
+              emit(tonePcmBytes(3_600)) // 300 ms in 300 ms (1.0x < 1.5x)
+              playingBeforeTarget.set(slowSink.isPlaying)
+              slowGate.await()
+              emit(tonePcmBytes(4_800)) // +200 ms = 500 ms >= 460 ms target
+            }
+          )
+        }
+      kotlinx.coroutines.yield()
+      assertFalse(playingBeforeTarget.get())
+      assertEquals(0L, slowSink.totalBytesWritten)
+
+      slowGate.complete(Unit)
+      slowJob.join()
+      assertTrue(slowSink.isPlaying)
+      assertEquals(24_000L, slowSink.totalBytesWritten)
+    }
+
+  @Test
+  fun underrunRecoveryBuffer_holdsSingleSmallChunkUntilDeepCushionReached() = runBlocking {
+    val sink = FakePcmAudioTrackSink()
+    val fakeClock = AtomicLong(1_000L)
+    val player =
+      LiveChatPcmAudioPlayer(
+        ioDispatcher = Dispatchers.Unconfined,
+        createSink = { sink },
+        clockMs = { fakeClock.get() },
+        pushEchoReference = { _, _, _ -> },
+        notifyPlaybackStopped = {},
+        initialPrebufferBytes = 4_800, // 100 ms startup
+        recoveryPrebufferBytes = 19_200, // 400 ms recovery cushion
+      )
+    val gate = CompletableDeferred<Unit>()
+    val wroteDuringRecovery = AtomicBoolean(true)
+
+    val job =
+      launch {
+        player.playStream(
+          flow {
+            emit(tonePcmBytes(2_400)) // 4,800 bytes starts playback immediately
+            // Simulate hardware underrun: head caught up to written frames (2,400)
+            sink.playbackHeadFrames = 2_400L
+            emit(tonePcmBytes(4_800)) // 9,600 bytes (< 19,200 recovery) -> must buffer, not play
+            wroteDuringRecovery.set(sink.totalBytesWritten > 4_800L)
+            gate.await()
+            emit(tonePcmBytes(4_800)) // +9,600 = 19,200 bytes -> releases recovery batch cleanly
+          }
+        )
+      }
+
+    kotlinx.coroutines.yield()
+    assertFalse(wroteDuringRecovery.get())
+    gate.complete(Unit)
+    job.join()
+
+    assertEquals(4_800L + 19_200L, sink.totalBytesWritten)
+  }
 }

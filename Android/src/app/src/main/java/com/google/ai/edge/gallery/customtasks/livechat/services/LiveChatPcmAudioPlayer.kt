@@ -46,9 +46,12 @@ private const val TAG = "AGLiveChatPcmPlayer"
 internal const val LIVE_TTS_SAMPLE_RATE_HZ = 24000
 internal const val LIVE_TTS_BYTES_PER_FRAME = 2
 private const val BYTES_PER_SECOND = LIVE_TTS_SAMPLE_RATE_HZ * LIVE_TTS_BYTES_PER_FRAME
-private const val AUDIO_BUFFER_BYTES = (BYTES_PER_SECOND * 600) / 1000 // 600 ms ring buffer
-internal const val INITIAL_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 200) / 1000 // 200 ms startup
-internal const val RECOVERY_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 120) / 1000 // 120 ms recovery
+private const val AUDIO_BUFFER_BYTES = (BYTES_PER_SECOND * 960) / 1000 // 960 ms ring buffer
+private const val MIN_INITIAL_PREBUFFER_BYTES = (BYTES_PER_SECOND * 240) / 1000 // 240 ms fast floor
+internal const val INITIAL_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 460) / 1000 // 460 ms target
+internal const val RECOVERY_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 480) / 1000 // 480 ms 1st
+private const val MAX_RECOVERY_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 720) / 1000 // 720 ms 2nd+
+private const val MAX_PREBUFFER_HOLD_MS = 1_100L
 private const val WRITE_SLICE_BYTES = (BYTES_PER_SECOND * 80) / 1000 // 80 ms per non-blocking slice
 private const val WRITE_BACKOFF_MS = 12L
 private const val MAX_WRITE_STALL_MS = 2_500L
@@ -58,7 +61,7 @@ private const val MAX_DRAIN_STALL_MS = 600L
 internal const val INTER_SEGMENT_MARGIN_FRAMES = 120 // 5 ms natural breath lead-in
 private const val MAX_TRIMMED_LEADING_SILENCE_FRAMES = LIVE_TTS_SAMPLE_RATE_HZ / 2 // 500 ms max skip
 private const val INTER_SEGMENT_SILENCE_ABS_THRESHOLD = 64 // ~ -54 dB digital silence
-private const val MAX_ECHO_REF_QUEUE_FRAMES_24K = 24_000L
+private const val MAX_ECHO_REF_QUEUE_FRAMES_24K = 30_000L
 
 /** Abstraction over a streaming PCM hardware track to enable fast deterministic unit testing. */
 internal interface PcmAudioTrackSink {
@@ -145,7 +148,7 @@ class LiveChatPcmAudioPlayer
 internal constructor(
   private val ioDispatcher: CoroutineDispatcher,
   private val createSink: () -> PcmAudioTrackSink,
-  private val clockMs: () -> Long = SystemClock::elapsedRealtime,
+  private val clockMs: () -> Long = ::defaultClockMs,
   private val pushEchoReference: (ByteArray, Int, Int) -> Unit = { bytes, len, delaySamples ->
     LiveChatEchoCancellationBridge.pushTtsPcm16At24k(
       pcmBytes = bytes,
@@ -158,6 +161,8 @@ internal constructor(
   },
   private val initialPrebufferBytes: Int = INITIAL_JITTER_PREBUFFER_BYTES,
   private val recoveryPrebufferBytes: Int = RECOVERY_JITTER_PREBUFFER_BYTES,
+  private val maxRecoveryPrebufferBytes: Int = MAX_RECOVERY_JITTER_PREBUFFER_BYTES,
+  private val maxPrebufferHoldMs: Long = MAX_PREBUFFER_HOLD_MS,
   private val drainPollIntervalMs: Long = DRAIN_POLL_INTERVAL_MS,
   private val maxDrainStallMs: Long = MAX_DRAIN_STALL_MS,
   private val maxWriteStallMs: Long = MAX_WRITE_STALL_MS,
@@ -178,7 +183,24 @@ internal constructor(
   private var hasStreamedSegmentAudio: Boolean = false
   private val pendingPrebuffer = ArrayList<ByteArray>()
   private var pendingPrebufferBytes: Int = 0
+  private var prebufferChunkCount: Int = 0
+  private var prebufferStartMs: Long = 0L
   private var isRecoveryBuffering: Boolean = false
+  private var underrunRecoveryCount: Int = 0
+  private var recoveryTargetBytes: Int = recoveryPrebufferBytes
+
+  private fun resetPrebufferStateLocked() {
+    cumulativeFramesWritten = 0L
+    trackPlayStarted = false
+    hasStreamedSegmentAudio = false
+    pendingPrebuffer.clear()
+    pendingPrebufferBytes = 0
+    prebufferChunkCount = 0
+    prebufferStartMs = 0L
+    isRecoveryBuffering = false
+    underrunRecoveryCount = 0
+    recoveryTargetBytes = recoveryPrebufferBytes
+  }
 
   /**
    * Streams 16-bit mono PCM chunks from [pcmFlow] into the active sink without draining to zero
@@ -295,12 +317,7 @@ internal constructor(
     val sink =
       synchronized(stateLock) {
         playbackGeneration++
-        cumulativeFramesWritten = 0L
-        trackPlayStarted = false
-        hasStreamedSegmentAudio = false
-        pendingPrebuffer.clear()
-        pendingPrebufferBytes = 0
-        isRecoveryBuffering = false
+        resetPrebufferStateLocked()
         activeSink
       } ?: return
     try {
@@ -322,12 +339,7 @@ internal constructor(
       val sinkToReset =
         synchronized(stateLock) {
           playbackGeneration++
-          cumulativeFramesWritten = 0L
-          trackPlayStarted = false
-          hasStreamedSegmentAudio = false
-          pendingPrebuffer.clear()
-          pendingPrebufferBytes = 0
-          isRecoveryBuffering = false
+          resetPrebufferStateLocked()
           activeSink
         } ?: return@withContext
       try {
@@ -364,12 +376,7 @@ internal constructor(
           playbackGeneration++
           val existing = activeSink
           activeSink = null
-          cumulativeFramesWritten = 0L
-          trackPlayStarted = false
-          hasStreamedSegmentAudio = false
-          pendingPrebuffer.clear()
-          pendingPrebufferBytes = 0
-          isRecoveryBuffering = false
+          resetPrebufferStateLocked()
           existing
         } ?: return@withContext
       try {
@@ -412,12 +419,7 @@ internal constructor(
       val newSink = createSink()
       activeSink = newSink
       playbackGeneration++
-      cumulativeFramesWritten = 0L
-      trackPlayStarted = false
-      hasStreamedSegmentAudio = false
-      pendingPrebuffer.clear()
-      pendingPrebufferBytes = 0
-      isRecoveryBuffering = false
+      resetPrebufferStateLocked()
       TrackSession(
         sink = newSink,
         generation = playbackGeneration,
@@ -435,12 +437,31 @@ internal constructor(
         return null
       }
       if (!trackPlayStarted) {
+        if (prebufferStartMs == 0L) {
+          prebufferStartMs = clockMs()
+        }
         pendingPrebuffer.add(chunk)
         pendingPrebufferBytes += chunk.size
-        if (pendingPrebufferBytes >= initialPrebufferBytes) {
+        prebufferChunkCount++
+        val elapsedMs = (clockMs() - prebufferStartMs).coerceAtLeast(0L)
+        val bufferedAudioMs = (pendingPrebufferBytes.toLong() * 1000L) / BYTES_PER_SECOND
+        val fastStartFloor = min(initialPrebufferBytes, MIN_INITIAL_PREBUFFER_BYTES)
+        val fastSynthesisRateReady =
+          pendingPrebufferBytes >= fastStartFloor &&
+            prebufferChunkCount >= 2 &&
+            elapsedMs > 0L &&
+            bufferedAudioMs >= (elapsedMs * 3L) / 2L
+        val timedOutHolding = elapsedMs >= maxPrebufferHoldMs
+        if (
+          pendingPrebufferBytes >= initialPrebufferBytes ||
+            fastSynthesisRateReady ||
+            timedOutHolding
+        ) {
           val drained = pendingPrebuffer.toList()
           pendingPrebuffer.clear()
           pendingPrebufferBytes = 0
+          prebufferChunkCount = 0
+          prebufferStartMs = 0L
           trackPlayStarted = true
           return WriteBatch(chunks = drained, startPlayAfterFirstWrite = true)
         }
@@ -452,15 +473,29 @@ internal constructor(
           val head = sink.playbackHeadFrames
           if (cumulativeFramesWritten > 0L && head >= cumulativeFramesWritten) {
             isRecoveryBuffering = true
+            prebufferStartMs = clockMs()
+            underrunRecoveryCount++
+            recoveryTargetBytes =
+              if (underrunRecoveryCount <= 1) {
+                recoveryPrebufferBytes
+              } else {
+                max(recoveryPrebufferBytes, maxRecoveryPrebufferBytes)
+              }
           }
         }
         if (isRecoveryBuffering) {
           pendingPrebuffer.add(chunk)
           pendingPrebufferBytes += chunk.size
-          if (pendingPrebufferBytes >= recoveryPrebufferBytes) {
+          val elapsedRecoveryMs = (clockMs() - prebufferStartMs).coerceAtLeast(0L)
+          if (
+            pendingPrebufferBytes >= recoveryTargetBytes ||
+              elapsedRecoveryMs >= maxPrebufferHoldMs
+          ) {
             val drained = pendingPrebuffer.toList()
             pendingPrebuffer.clear()
             pendingPrebufferBytes = 0
+            prebufferChunkCount = 0
+            prebufferStartMs = 0L
             isRecoveryBuffering = false
             return WriteBatch(chunks = drained, startPlayAfterFirstWrite = false)
           }
@@ -484,6 +519,8 @@ internal constructor(
         val drained = pendingPrebuffer.toList()
         pendingPrebuffer.clear()
         pendingPrebufferBytes = 0
+        prebufferChunkCount = 0
+        prebufferStartMs = 0L
         isRecoveryBuffering = false
         val needStart = startTrackIfNeeded && !trackPlayStarted && drained.isNotEmpty()
         if (needStart) {
@@ -618,12 +655,7 @@ internal constructor(
       synchronized(stateLock) {
         if (playbackGeneration == expectedGeneration && activeSink === sink) {
           activeSink = null
-          cumulativeFramesWritten = 0L
-          trackPlayStarted = false
-          hasStreamedSegmentAudio = false
-          pendingPrebuffer.clear()
-          pendingPrebufferBytes = 0
-          isRecoveryBuffering = false
+          resetPrebufferStateLocked()
           true
         } else {
           false
@@ -724,6 +756,9 @@ internal constructor(
     }
   }
 }
+
+private fun defaultClockMs(): Long =
+  runCatching { SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L }
 
 private fun alignEvenPcm16(chunk: ByteArray): ByteArray {
   val evenLen = chunk.size and 1.inv()

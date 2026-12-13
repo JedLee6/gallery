@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.services.tts
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.google.ai.edge.gallery.data.Model
@@ -824,7 +825,17 @@ internal constructor(
     @VisibleForTesting
     internal fun createSingleThreadDispatcher(): ExecutorCoroutineDispatcher =
       Executors.newSingleThreadExecutor { runnable ->
-          Thread(runnable, ENGINE_THREAD_NAME).apply { isDaemon = true }
+          Thread(
+              {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE) }
+                runnable.run()
+              },
+              ENGINE_THREAD_NAME,
+            )
+            .apply {
+              isDaemon = true
+              priority = Thread.MAX_PRIORITY
+            }
         }
         .asCoroutineDispatcher()
 

@@ -33,6 +33,7 @@ import com.google.ai.edge.gallery.data.supplementary.SpeechModality
 import com.google.ai.edge.gallery.data.supplementary.toSpeechEngineErrorCause
 import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import com.google.ai.edge.gallery.services.tts.DEFAULT_TTS_LANGUAGE_CODE
+import com.google.ai.edge.gallery.services.tts.MediaPipeTtsEngine
 import com.google.ai.edge.gallery.services.tts.TtsConfig
 import com.google.ai.edge.gallery.services.tts.TtsModelIdentifier
 import com.google.ai.edge.gallery.services.tts.TtsOutput
@@ -53,10 +54,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,6 +70,7 @@ private const val MAX_RECENT_TTS_CHARS = 700
 private const val MAX_DIRECT_PLAYBACK_START_WAIT_MS = 12_000L
 private const val DIRECT_PLAYBACK_MIN_TIMEOUT_MS = 15_000L
 private const val DIRECT_PLAYBACK_PER_CHAR_MS = 180L
+internal const val MAX_COALESCED_AUDIO_STREAM_CHARS = 240
 
 internal fun LiveChatViewModel.prepareTtsEngine(keepReadyState: Boolean = false) {
   if (!keepReadyState || uiState.value.ttsReadiness != SpeechEngineReadiness.READY) {
@@ -287,7 +289,7 @@ internal fun LiveChatViewModel.startStreamingTts() {
           Log.d(TAG, "Skipping Live Chat TTS playback because TTS engine failed")
           return@launch
         }
-        streamLiveChatTtsSentences(channel.receiveAsFlow(), playbackEpoch)
+        streamLiveChatTtsSentences(channel, playbackEpoch)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -364,8 +366,38 @@ private sealed interface LivePreparedTtsSegment {
   ) : LivePreparedTtsSegment
 }
 
+private fun shouldCoalesceAudioStream(modelId: String?, service: TtsService): Boolean =
+  service is MediaPipeTtsEngine ||
+    modelId == TtsModelIdentifier.MEDIAPIPE_POCKET_TTS_100M ||
+    modelId == TtsModelIdentifier.MEDIAPIPE_KOKORO_82M ||
+    modelId == TtsModelIdentifier.MEDIAPIPE_PHONON_31M
+
+/**
+ * Combines [firstSentence] with any already-queued speakable items waiting in [sentenceChannel] up
+ * to [maxChars] without suspending. Returns `(coalescedText, overflowSentenceOrNull)`.
+ */
+internal fun coalesceReadyAudioStreamSentences(
+  firstSentence: String,
+  sentenceChannel: ReceiveChannel<String>,
+  maxChars: Int = MAX_COALESCED_AUDIO_STREAM_CHARS,
+): Pair<String, String?> {
+  val builder = StringBuilder(firstSentence.trim())
+  while (true) {
+    val queued = sentenceChannel.tryReceive().getOrNull() ?: return builder.toString() to null
+    val trimmed = queued.trim()
+    if (trimmed.isBlank() || !TtsTextNormalizer.hasSpeakableContent(trimmed)) continue
+    if (builder.isEmpty()) {
+      builder.append(trimmed)
+    } else if (builder.length + 1 + trimmed.length <= maxChars) {
+      builder.append(' ').append(trimmed)
+    } else {
+      return builder.toString() to trimmed
+    }
+  }
+}
+
 private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
-  sentencesFlow: Flow<String>,
+  sentenceChannel: ReceiveChannel<String>,
   playbackEpoch: Long,
 ) = coroutineScope {
   val preparedQueue = Channel<LivePreparedTtsSegment>(capacity = Channel.UNLIMITED)
@@ -399,8 +431,13 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
         var previousDirectModelId: String? = null
         var previousDirectStarted: Deferred<Unit>? = null
         val activeEngineJobs = CopyOnWriteArrayList<Job>()
-        sentencesFlow.collect { sentence ->
-          if (sentence.isBlank() || !TtsTextNormalizer.hasSpeakableContent(sentence)) return@collect
+        var pendingOverflowSentence: String? = null
+        while (true) {
+          val rawNext =
+            pendingOverflowSentence?.also { pendingOverflowSentence = null }
+              ?: sentenceChannel.receiveCatching().getOrNull()
+              ?: break
+          if (rawNext.isBlank() || !TtsTextNormalizer.hasSpeakableContent(rawNext)) continue
           val baseConfig = resolveLiveChatTtsConfig(TtsQueueMode.FLUSH)
           val canPipelineDirect =
             previousDirectModelId != null && previousDirectModelId == baseConfig.modelId
@@ -426,7 +463,20 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               throw e
             } catch (e: Exception) {
               firstReplyFailure.compareAndSet(null, e)
-              return@collect
+              continue
+            }
+          val sentence =
+            if (shouldCoalesceAudioStream(baseConfig.modelId, service)) {
+              val (coalesced, overflow) =
+                coalesceReadyAudioStreamSentences(
+                  firstSentence = rawNext,
+                  sentenceChannel = sentenceChannel,
+                  maxChars = MAX_COALESCED_AUDIO_STREAM_CHARS,
+                )
+              pendingOverflowSentence = overflow
+              coalesced
+            } else {
+              rawNext
             }
           when {
             switchedModel && activeEngineJobs.isNotEmpty() -> {
@@ -467,7 +517,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
                 }
               if (retried == null) firstReplyFailure.compareAndSet(null, e)
               retried
-            } ?: return@collect
+            } ?: continue
 
           when (initialOutput) {
             is TtsOutput.AudioStream -> {
@@ -528,6 +578,9 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               activeEngineJobs.add(playbackDone)
               streamJob.invokeOnCompletion { activeEngineJobs.remove(streamJob) }
               playbackDone.invokeOnCompletion { activeEngineJobs.remove(playbackDone) }
+              // Serialize synthesis batches so pending follow-up sentences accumulate and coalesce
+              // into one continuous Flow-LM / neural synthesis pass while current audio plays.
+              streamJob.join()
             }
             is TtsOutput.DirectPlayback -> {
               previousDirectModelId = config.modelId

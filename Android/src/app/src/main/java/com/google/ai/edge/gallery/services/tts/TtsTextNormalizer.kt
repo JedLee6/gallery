@@ -79,10 +79,10 @@ object TtsTextNormalizer {
    * Minimum effective unpunctuated length before live LLM streaming flushes an in-progress sentence
    * at a natural clause delimiter (comma/semicolon/colon/dash) to lower first-audio latency.
    */
-  internal const val LIVE_STREAMING_CLAUSE_TRIGGER_CHARS = 65
+  internal const val LIVE_STREAMING_CLAUSE_TRIGGER_CHARS = 95
 
   /** Minimum effective length of a live-flushed clause prefix to avoid choppy fragments. */
-  internal const val LIVE_STREAMING_MIN_CLAUSE_CHARS = 32
+  internal const val LIVE_STREAMING_MIN_CLAUSE_CHARS = 45
 
   /**
    * Converts Unicode emoji characters into spoken English word descriptions (e.g. 😊 -> "smiling

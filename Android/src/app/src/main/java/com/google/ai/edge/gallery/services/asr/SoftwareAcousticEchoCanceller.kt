@@ -382,8 +382,8 @@ internal class SoftwareAcousticEchoCanceller(
     const val DEFAULT_NLMS_STEP_SIZE = 0.45f
     const val DEFAULT_TRACK_DELAY_SAMPLES = 1_280 // 80 ms initial AudioTrack-to-mic lag
 
-    private const val REF_RING_CAPACITY = SAMPLE_RATE_16K * 2 // 2.0 s circular buffer
-    private const val MAX_SEARCH_LAG_SAMPLES = 11_200 // 700 ms
+    private const val REF_RING_CAPACITY = SAMPLE_RATE_16K * 3 // 3.0 s circular buffer
+    private const val MAX_SEARCH_LAG_SAMPLES = 19_200 // 1200 ms
     private const val LAG_SEARCH_RADIUS_SAMPLES = 2_000 // +/- 125 ms
     private const val COARSE_LAG_STEP = 16
     private const val SHORT_NORMALIZATION_DIVISOR = 32768.0f
@@ -418,7 +418,7 @@ internal class SoftwareAcousticEchoCanceller(
 internal object LiveChatEchoCancellationBridge {
   private const val SHORT_SCALE = 32767.0f
   private const val SHORT_NEG_DIVISOR = 32768.0f
-  private const val ROUTE_PROBE_INTERVAL_MS = 250L
+  private const val ROUTE_PROBE_INTERVAL_MS = 1_000L
 
   private val canceller = SoftwareAcousticEchoCanceller()
   private val routeProbeRef = AtomicReference<(() -> Pair<Boolean, Float>)?>(null)
