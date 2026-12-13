@@ -383,17 +383,25 @@ constructor(
 
   private fun cancelActiveInferenceAndTts(markInterrupted: Boolean) {
     sessionEpoch.incrementAndGet()
+    val wasRunningInference = _uiState.value.isRunningInference
     activeInferenceJob?.cancel()
     activeInferenceJob = null
-    activeInferenceModel?.let { model ->
-      runCatching { model.runtimeHelper.stopResponse(model) }
+    if (wasRunningInference) {
+      // Cancelling an in-flight LiteRT-LM Conversation poisons that native Conversation instance
+      // for future turns; mark it uninitialized so the next turn resets and replays history cleanly.
+      // Keep activeSessionModelInstance intact so registerModel() does not mistakenly re-mark it true.
+      isConversationInitialized = false
+      activeInferenceModel?.let { model ->
+        runCatching { model.runtimeHelper.stopResponse(model) }
+      }
     }
+    activeInferenceModel = null
     stopTtsPlayback()
     onRunningStateChangedCallback(false)
 
     val partialDialogue = _uiState.value.assistantDialogue.trim()
     val shouldRecordPartialTurn =
-      markInterrupted && _uiState.value.isRunningInference && partialDialogue.isNotEmpty()
+      markInterrupted && wasRunningInference && partialDialogue.isNotEmpty()
     _uiState.update { current ->
       val updatedTurns =
         if (shouldRecordPartialTurn) {
@@ -562,7 +570,13 @@ constructor(
                 }
               }
               if (done) {
+                activeInferenceModel = null
                 val rawResponse = fullReplyBuilder.toString().trim()
+                if (rawResponse.isEmpty()) {
+                  // Defensive: an unexpected native cancellation returns done=true with empty text.
+                  // Force a fresh conversation reset on the next turn so the session cannot wedge.
+                  isConversationInitialized = false
+                }
                 if (rawResponse.length > consumedTtsChars) {
                   val tail = rawResponse.substring(consumedTtsChars).trim()
                   if (tail.isNotEmpty()) {
@@ -609,6 +623,7 @@ constructor(
             },
             cleanUpListener = {
               if (sessionEpoch.get() != turnEpoch) return@runInference
+              activeInferenceModel = null
               _uiState.update { current ->
                 current.copy(
                   isRunningInference = false,
@@ -619,6 +634,8 @@ constructor(
             },
             onError = { errorMsg ->
               if (sessionEpoch.get() != turnEpoch) return@runInference
+              activeInferenceModel = null
+              isConversationInitialized = false
               Log.w(TAG, "Live Chat inference error: $errorMsg")
               stopTtsPlayback()
               val displayError =
@@ -640,6 +657,8 @@ constructor(
           )
         } catch (e: Exception) {
           if (e is CancellationException && !isActive) throw e
+          activeInferenceModel = null
+          isConversationInitialized = false
           Log.w(TAG, "Failed to run Live Chat inference", e)
           stopTtsPlayback()
           _uiState.update { current ->
