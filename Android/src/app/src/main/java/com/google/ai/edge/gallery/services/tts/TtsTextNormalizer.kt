@@ -76,6 +76,15 @@ object TtsTextNormalizer {
   internal const val MIN_REMAINING_CLAUSE_CHARS = 20
 
   /**
+   * Minimum effective unpunctuated length before live LLM streaming flushes an in-progress sentence
+   * at a natural clause delimiter (comma/semicolon/colon/dash) to lower first-audio latency.
+   */
+  internal const val LIVE_STREAMING_CLAUSE_TRIGGER_CHARS = 65
+
+  /** Minimum effective length of a live-flushed clause prefix to avoid choppy fragments. */
+  internal const val LIVE_STREAMING_MIN_CLAUSE_CHARS = 32
+
+  /**
    * Converts Unicode emoji characters into spoken English word descriptions (e.g. 😊 -> "smiling
    * face with smiling eyes emoji").
    */
@@ -300,6 +309,75 @@ object TtsTextNormalizer {
     return chunks
   }
 
+  /** Returns `true` when [text] contains at least one spoken letter or digit. */
+  fun hasSpeakableContent(text: String): Boolean = text.any { it.isLetterOrDigit() }
+
+  /**
+   * Segments an in-progress streaming LLM response for low-latency live TTS.
+   *
+   * Complete sentences (`.`, `!`, `?`, newlines) are emitted immediately. If the trailing
+   * unpunctuated buffer grows past [maxUnpunctuatedChars] effective characters without sentence-end
+   * punctuation, this also flushes up to the latest qualifying clause delimiter (`,`, `;`, `:`, `—`,
+   * `–`, `，`, `；`, `：`, `、`) so TTS stays fluent on long run-on sentences while avoiding short
+   * chopped fragments.
+   */
+  fun segmentTextForLiveStreaming(
+    text: String,
+    maxUnpunctuatedChars: Int = LIVE_STREAMING_CLAUSE_TRIGGER_CHARS,
+    minClausePrefixChars: Int = LIVE_STREAMING_MIN_CLAUSE_CHARS,
+  ): List<TextChunk> {
+    val sentenceChunks =
+      segmentTextIntoChunks(text = text, includeIncompleteTail = false).toMutableList()
+    val tailOffset = if (sentenceChunks.isEmpty()) 0 else sentenceChunks.last().endIndex
+    if (tailOffset >= text.length) return sentenceChunks
+
+    val rawTail = text.substring(tailOffset)
+    val leadingWs = rawTail.length - rawTail.trimStart().length
+    val tailStartInText = tailOffset + leadingWs
+    val trimmedTail = rawTail.trimStart()
+    if (effectiveClauseLength(trimmedTail, 0, trimmedTail.length) < maxUnpunctuatedChars) {
+      return sentenceChunks
+    }
+
+    var bestSplitEnd = -1
+    var idx = 0
+    while (idx < trimmedTail.length) {
+      if (isClauseBoundaryAt(trimmedTail, idx)) {
+        val candidateEnd = idx + 1
+        var nextStart = candidateEnd
+        while (nextStart < trimmedTail.length && trimmedTail[nextStart].isWhitespace()) {
+          nextStart++
+        }
+        val prefixLen = effectiveClauseLength(trimmedTail, 0, candidateEnd)
+        val remainingLen = effectiveClauseLength(trimmedTail, nextStart, trimmedTail.length)
+        if (prefixLen >= minClausePrefixChars && remainingLen >= 1) {
+          bestSplitEnd = candidateEnd
+        }
+      }
+      idx++
+    }
+
+    if (bestSplitEnd > 0) {
+      val clauseText = trimmedTail.substring(0, bestSplitEnd).trim()
+      if (clauseText.isNotEmpty()) {
+        val clean = cleanMarkdownForSpeech(clauseText, stripEmojis = true)
+        if (clean.isNotBlank() && hasSpeakableContent(clean)) {
+          val nextId = if (sentenceChunks.isEmpty()) 0 else sentenceChunks.last().id + 1
+          sentenceChunks.add(
+            TextChunk(
+              id = nextId,
+              text = clauseText,
+              cleanSpokenText = clean,
+              startIndex = tailStartInText,
+              endIndex = tailStartInText + clauseText.length,
+            )
+          )
+        }
+      }
+    }
+    return sentenceChunks
+  }
+
   /**
    * Splits a sentence into clause sub-chunks at clause punctuation (`,`, `;`, `:`, `—`, `–`, `，`,
    * `；`, `：`, `、`) when both sides of the boundary are long enough to reduce first-audio latency
@@ -318,13 +396,7 @@ object TtsTextNormalizer {
     var clauseStart = 0
     var i = 0
     while (i < trimmed.length) {
-      val ch = trimmed[i]
-      val isCjkDelimiter = ch == '，' || ch == '；' || ch == '：' || ch == '、'
-      val isAsciiDelimiter =
-        (ch == ',' || ch == ';' || ch == ':' || ch == '—' || ch == '–') &&
-          i + 1 < trimmed.length &&
-          (trimmed[i + 1].isWhitespace() || (ch == '—' && trimmed[i + 1].isLetter()))
-      if (isCjkDelimiter || isAsciiDelimiter) {
+      if (isClauseBoundaryAt(trimmed, i)) {
         val splitEnd = i + 1
         val minCurrentChars =
           if (clauses.isEmpty()) MIN_FIRST_CLAUSE_CHARS else MIN_SUBSEQUENT_CLAUSE_CHARS
@@ -350,6 +422,16 @@ object TtsTextNormalizer {
       }
     }
     return if (clauses.isEmpty()) listOf(trimmed) else clauses
+  }
+
+  private fun isClauseBoundaryAt(text: String, index: Int): Boolean {
+    val ch = text[index]
+    val isCjkDelimiter = ch == '，' || ch == '；' || ch == '：' || ch == '、'
+    val isAsciiDelimiter =
+      (ch == ',' || ch == ';' || ch == ':' || ch == '—' || ch == '–') &&
+        index + 1 < text.length &&
+        (text[index + 1].isWhitespace() || (ch == '—' && text[index + 1].isLetter()))
+    return isCjkDelimiter || isAsciiDelimiter
   }
 
   private fun effectiveClauseLength(text: String, startIndex: Int, endIndexExclusive: Int): Int {

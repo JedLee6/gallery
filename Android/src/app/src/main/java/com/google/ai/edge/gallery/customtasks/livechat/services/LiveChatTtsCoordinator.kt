@@ -60,11 +60,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Keeps an echo tail window after TTS finishes to guard against acoustic reverb/pipeline lag. */
 internal const val POST_TTS_ECHO_TAIL_MS = 1_100L
 
 private const val MAX_RECENT_TTS_CHARS = 700
+private const val MAX_DIRECT_PLAYBACK_START_WAIT_MS = 12_000L
+private const val DIRECT_PLAYBACK_MIN_TIMEOUT_MS = 15_000L
+private const val DIRECT_PLAYBACK_PER_CHAR_MS = 180L
 
 internal fun LiveChatViewModel.prepareTtsEngine(keepReadyState: Boolean = false) {
   if (!keepReadyState || uiState.value.ttsReadiness != SpeechEngineReadiness.READY) {
@@ -263,6 +267,12 @@ internal fun LiveChatViewModel.startStreamingTts() {
   val previousPlaybackJob = ttsPlaybackJob
   val previousStopJob = ttsStopJob
   resetTtsPlaybackState()
+  pcmAudioPlayer.requestStopAndFlushImmediately()
+  try {
+    ttsServiceProvider.stopAll()
+  } catch (e: Exception) {
+    Log.w(TAG, "Error stopping TtsService before new Live Chat stream", e)
+  }
   val playbackEpoch = ttsPlaybackEpoch.incrementAndGet()
   ttsChannel = channel
   ttsPlaybackJob =
@@ -309,7 +319,7 @@ internal fun LiveChatViewModel.startStreamingTts() {
 
 internal fun LiveChatViewModel.enqueueTtsSentence(sentenceText: String) {
   val clean = TtsTextNormalizer.cleanMarkdownForSpeech(sentenceText, stripEmojis = true)
-  if (clean.isBlank()) return
+  if (clean.isBlank() || !TtsTextNormalizer.hasSpeakableContent(clean)) return
   ttsChannel?.trySend(clean)
 }
 
@@ -385,11 +395,12 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
   val producerJob =
     launch(start = CoroutineStart.UNDISPATCHED) {
       try {
+        var previousSegmentModelId: String? = null
         var previousDirectModelId: String? = null
         var previousDirectStarted: Deferred<Unit>? = null
         val activeEngineJobs = CopyOnWriteArrayList<Job>()
         sentencesFlow.collect { sentence ->
-          if (sentence.isBlank()) return@collect
+          if (sentence.isBlank() || !TtsTextNormalizer.hasSpeakableContent(sentence)) return@collect
           val baseConfig = resolveLiveChatTtsConfig(TtsQueueMode.FLUSH)
           val canPipelineDirect =
             previousDirectModelId != null && previousDirectModelId == baseConfig.modelId
@@ -399,6 +410,8 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
             } else {
               baseConfig
             }
+          val switchedModel =
+            previousSegmentModelId != null && previousSegmentModelId != config.modelId
           val service =
             try {
               try {
@@ -415,9 +428,20 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               firstReplyFailure.compareAndSet(null, e)
               return@collect
             }
-          if (canPipelineDirect) {
-            previousDirectStarted?.await()
+          when {
+            switchedModel && activeEngineJobs.isNotEmpty() -> {
+              for (priorJob in activeEngineJobs.toList()) {
+                priorJob.join()
+              }
+              activeEngineJobs.clear()
+            }
+            canPipelineDirect -> {
+              withTimeoutOrNull(MAX_DIRECT_PLAYBACK_START_WAIT_MS) {
+                previousDirectStarted?.await()
+              }
+            }
           }
+          previousSegmentModelId = config.modelId
           val retries = SegmentRetries()
           val initialOutput =
             try {
@@ -517,16 +541,32 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
                       val direct = output as? TtsOutput.DirectPlayback ?: break
                       var playbackStarted = false
                       try {
-                        collectDirectPlayback(
-                          output = direct,
-                          onStarted = {
-                            playbackStarted = true
-                            LiveChatEchoCancellationBridge.setDirectPlaybackActive(true)
-                            started.complete(Unit)
-                            markSpeakingStarted(sentence)
-                          },
-                        )
-                        replyPlayedAudio.set(true)
+                        val utteranceTimeoutMs =
+                          (sentence.length.toLong() * DIRECT_PLAYBACK_PER_CHAR_MS)
+                            .coerceAtLeast(DIRECT_PLAYBACK_MIN_TIMEOUT_MS)
+                        val completed =
+                          withTimeoutOrNull(utteranceTimeoutMs) {
+                            collectDirectPlayback(
+                              output = direct,
+                              onStarted = {
+                                playbackStarted = true
+                                LiveChatEchoCancellationBridge.setDirectPlaybackActive(true)
+                                started.complete(Unit)
+                                markSpeakingStarted(sentence)
+                              },
+                            )
+                            true
+                          } != null
+                        if (!completed) {
+                          Log.w(
+                            TAG,
+                            "DirectPlayback timed out after ${utteranceTimeoutMs}ms for ${sentence.length} chars; advancing",
+                          )
+                          runCatching { service.stop() }
+                        }
+                        if (completed || playbackStarted) {
+                          replyPlayedAudio.set(true)
+                        }
                         break
                       } catch (e: CancellationException) {
                         throw e
@@ -595,6 +635,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
         }
         pcmAudioPlayer.stopAndFlush()
         prepared.completionJob.join()
+        LiveChatEchoCancellationBridge.setDirectPlaybackActive(false)
       }
     }
   }
@@ -655,6 +696,7 @@ fun LiveChatViewModel.stopTtsPlayback() {
   if (wasPlaying) {
     lastTtsEndedAtMs = SystemClock.elapsedRealtime()
   }
+  pcmAudioPlayer.requestStopAndFlushImmediately()
   try {
     ttsServiceProvider.stopAll()
   } catch (e: Exception) {

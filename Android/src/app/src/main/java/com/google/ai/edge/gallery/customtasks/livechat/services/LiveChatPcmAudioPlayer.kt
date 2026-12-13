@@ -21,225 +21,754 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.google.ai.edge.gallery.di.IoDispatcher
 import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import com.google.ai.edge.gallery.services.tts.startOnFirstFrame
 import javax.inject.Inject
-import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "AGLiveChatPcmPlayer"
-private const val SAMPLE_RATE_HZ = 24000
-private const val MIN_AUDIO_BUFFER_BYTES = 4096 * 4
-private const val BYTES_PER_FRAME = 2L
-private const val DRAIN_SAFETY_MARGIN_MS = 250L
+internal const val LIVE_TTS_SAMPLE_RATE_HZ = 24000
+internal const val LIVE_TTS_BYTES_PER_FRAME = 2
+private const val BYTES_PER_SECOND = LIVE_TTS_SAMPLE_RATE_HZ * LIVE_TTS_BYTES_PER_FRAME
+private const val AUDIO_BUFFER_BYTES = (BYTES_PER_SECOND * 600) / 1000 // 600 ms ring buffer
+internal const val INITIAL_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 200) / 1000 // 200 ms startup
+internal const val RECOVERY_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 120) / 1000 // 120 ms recovery
+private const val WRITE_SLICE_BYTES = (BYTES_PER_SECOND * 80) / 1000 // 80 ms per non-blocking slice
+private const val WRITE_BACKOFF_MS = 12L
+private const val MAX_WRITE_STALL_MS = 2_500L
+private const val DRAIN_SAFETY_MARGIN_MS = 300L
+private const val DRAIN_POLL_INTERVAL_MS = 80L
+private const val MAX_DRAIN_STALL_MS = 600L
+internal const val INTER_SEGMENT_MARGIN_FRAMES = 120 // 5 ms natural breath lead-in
+private const val MAX_TRIMMED_LEADING_SILENCE_FRAMES = LIVE_TTS_SAMPLE_RATE_HZ / 2 // 500 ms max skip
+private const val INTER_SEGMENT_SILENCE_ABS_THRESHOLD = 64 // ~ -54 dB digital silence
+private const val MAX_ECHO_REF_QUEUE_FRAMES_24K = 24_000L
+
+/** Abstraction over a streaming PCM hardware track to enable fast deterministic unit testing. */
+internal interface PcmAudioTrackSink {
+  val isInitialized: Boolean
+  val isPlaying: Boolean
+  val playbackHeadFrames: Long
+
+  fun play()
+
+  fun pause()
+
+  fun flush()
+
+  fun stop()
+
+  fun release()
+
+  fun writeNonBlocking(bytes: ByteArray, offset: Int, length: Int): Int
+
+  fun setMarkerListener(targetFrames: Long, onReached: () -> Unit): Boolean
+
+  fun clearMarkerListener()
+}
+
+private class AndroidPcmAudioTrackSink(private val track: AudioTrack) : PcmAudioTrackSink {
+  override val isInitialized: Boolean
+    get() = track.state == AudioTrack.STATE_INITIALIZED
+
+  override val isPlaying: Boolean
+    get() = track.playState == AudioTrack.PLAYSTATE_PLAYING
+
+  override val playbackHeadFrames: Long
+    get() = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+
+  override fun play() = track.play()
+
+  override fun pause() = track.pause()
+
+  override fun flush() = track.flush()
+
+  override fun stop() = track.stop()
+
+  override fun release() = track.release()
+
+  override fun writeNonBlocking(bytes: ByteArray, offset: Int, length: Int): Int =
+    track.write(bytes, offset, length, AudioTrack.WRITE_NON_BLOCKING)
+
+  override fun setMarkerListener(targetFrames: Long, onReached: () -> Unit): Boolean {
+    val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull() ?: return false
+    val listener =
+      object : AudioTrack.OnPlaybackPositionUpdateListener {
+        override fun onMarkerReached(t: AudioTrack?) {
+          t?.setPlaybackPositionUpdateListener(null)
+          onReached()
+        }
+
+        override fun onPeriodicNotification(t: AudioTrack?) {}
+      }
+    track.setPlaybackPositionUpdateListener(listener, Handler(mainLooper))
+    val status =
+      track.setNotificationMarkerPosition(targetFrames.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+    if (status != AudioTrack.SUCCESS) {
+      track.setPlaybackPositionUpdateListener(null)
+      return false
+    }
+    return true
+  }
+
+  override fun clearMarkerListener() {
+    runCatching { track.setPlaybackPositionUpdateListener(null) }
+  }
+}
 
 /**
  * Streaming 24 kHz mono PCM16 [AudioTrack] player configured with
  * [AudioAttributes.USAGE_VOICE_COMMUNICATION] so Android's audio HAL feeds TTS playback into the
  * hardware acoustic echo canceller reference during full-duplex Live Chat.
+ *
+ * Uses continuous cross-sentence streaming (draining hardware only on [finishStream]), initial and
+ * underrun jitter pre-buffering, non-blocking sliced writes, and lock-free barge-in interruption so
+ * live on-device synthesis stays smooth and never deadlocks.
  */
 class LiveChatPcmAudioPlayer
 internal constructor(
   private val ioDispatcher: CoroutineDispatcher,
-  private val createTrack: () -> AudioTrack,
+  private val createSink: () -> PcmAudioTrackSink,
+  private val clockMs: () -> Long = SystemClock::elapsedRealtime,
+  private val pushEchoReference: (ByteArray, Int, Int) -> Unit = { bytes, len, delaySamples ->
+    LiveChatEchoCancellationBridge.pushTtsPcm16At24k(
+      pcmBytes = bytes,
+      lengthBytes = len,
+      playbackDelaySamples16k = delaySamples,
+    )
+  },
+  private val notifyPlaybackStopped: () -> Unit = {
+    LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
+  },
+  private val initialPrebufferBytes: Int = INITIAL_JITTER_PREBUFFER_BYTES,
+  private val recoveryPrebufferBytes: Int = RECOVERY_JITTER_PREBUFFER_BYTES,
+  private val drainPollIntervalMs: Long = DRAIN_POLL_INTERVAL_MS,
+  private val maxDrainStallMs: Long = MAX_DRAIN_STALL_MS,
+  private val maxWriteStallMs: Long = MAX_WRITE_STALL_MS,
 ) {
   @Inject
   constructor(
     @IoDispatcher ioDispatcher: CoroutineDispatcher
-  ) : this(ioDispatcher, ::createVoiceCommunicationStreamingTrack)
+  ) : this(
+    ioDispatcher = ioDispatcher,
+    createSink = { AndroidPcmAudioTrackSink(createVoiceCommunicationStreamingTrack()) },
+  )
 
-  private val mutex = Mutex()
-  private var activeTrack: AudioTrack? = null
+  private val stateLock = Any()
+  private var activeSink: PcmAudioTrackSink? = null
+  private var trackPlayStarted: Boolean = false
   private var cumulativeFramesWritten: Long = 0L
+  private var playbackGeneration: Long = 0L
+  private var hasStreamedSegmentAudio: Boolean = false
+  private val pendingPrebuffer = ArrayList<ByteArray>()
+  private var pendingPrebufferBytes: Int = 0
+  private var isRecoveryBuffering: Boolean = false
 
+  /**
+   * Streams 16-bit mono PCM chunks from [pcmFlow] into the active sink without draining to zero
+   * between consecutive segments, keeping audio continuous across sentences.
+   *
+   * Call [finishStream] at the end of a turn (or before switching to DirectPlayback) to drain all
+   * trailing buffered frames.
+   *
+   * @return `true` if at least one PCM byte was written to the audio track.
+   */
   suspend fun playStream(pcmFlow: Flow<ByteArray>): Boolean {
-    val (track, initialFrames) = getOrCreateTrackWithFrameOffset()
-    var totalBytesWritten = 0L
-    pcmFlow.collect { pcmChunk ->
-      if (pcmChunk.isNotEmpty()) {
-        val written = writeChunk(track, pcmChunk)
-        check(written >= 0) { "AudioTrack.write failed with error code $written" }
-        totalBytesWritten += written.toLong()
-      }
-    }
-    if (totalBytesWritten <= 0L) {
-      return false
-    }
-    awaitDrain(track = track, initialFrames = initialFrames, totalBytesWritten = totalBytesWritten)
-    return true
-  }
+    val session = acquireOrCreateTrackSession()
+    val sink = session.sink
+    val expectedGeneration = session.generation
+    var trimmedSegmentHead = !session.isContinuationSegment
+    var skippedLeadingSilentFrames = 0
+    var totalBytesAccepted = 0L
 
-  suspend fun finishStream() {
-    val (track, totalFrames) =
-      mutex.withLock {
-        val existing = activeTrack ?: return@withLock null to 0L
-        existing to cumulativeFramesWritten
-      }
-    if (track == null || totalFrames <= 0L) {
-      LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
-      return
-    }
-    awaitDrain(track = track, initialFrames = 0L, totalBytesWritten = totalFrames * BYTES_PER_FRAME)
-    LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
-  }
-
-  suspend fun stopAndFlush(): Unit =
-    withContext(ioDispatcher) {
-      LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
-      mutex.withLock {
-        val track = activeTrack ?: return@withLock
-        cumulativeFramesWritten = 0L
-        try {
-          if (track.state == AudioTrack.STATE_INITIALIZED) {
-            track.setPlaybackPositionUpdateListener(null)
-            track.pause()
-            track.flush()
-            track.stop()
+    pcmFlow.collect { rawChunk ->
+      currentCoroutineContext().ensureActive()
+      val preparedChunk =
+        if (trimmedSegmentHead) {
+          alignEvenPcm16(rawChunk)
+        } else {
+          val aligned = alignEvenPcm16(rawChunk)
+          if (aligned.isEmpty()) {
+            aligned
           } else {
-            activeTrack = null
-            track.release()
+            val trimmed = trimLeadingDigitalSilence(aligned)
+            if (trimmed.second) {
+              trimmedSegmentHead = true
+              trimmed.first
+            } else {
+              skippedLeadingSilentFrames += aligned.size / LIVE_TTS_BYTES_PER_FRAME
+              if (skippedLeadingSilentFrames >= MAX_TRIMMED_LEADING_SILENCE_FRAMES) {
+                trimmedSegmentHead = true
+                aligned
+              } else {
+                trimmed.first
+              }
+            }
           }
-        } catch (e: Exception) {
-          Log.w(TAG, "Failed stopping AudioTrack; releasing it", e)
-          activeTrack = null
-          runCatching { track.release() }
+        }
+      if (preparedChunk.isEmpty()) return@collect
+
+      val batch = queueOrFlushChunk(sink, expectedGeneration, preparedChunk) ?: return@collect
+      if (batch.chunks.isNotEmpty()) {
+        val written =
+          writeChunkBatch(
+            sink = sink,
+            expectedGeneration = expectedGeneration,
+            chunks = batch.chunks,
+            startPlayAfterFirstWrite = batch.startPlayAfterFirstWrite,
+          )
+        totalBytesAccepted += written
+      }
+    }
+
+    // Flush any remaining short segment (< initialPrebufferBytes or recoveryPrebufferBytes) so
+    // brief utterances play immediately without waiting for another sentence.
+    val flushedTail = flushPendingPrebuffer(sink, expectedGeneration, startTrackIfNeeded = true)
+    totalBytesAccepted += flushedTail
+
+    if (totalBytesAccepted > 0L) {
+      synchronized(stateLock) {
+        if (playbackGeneration == expectedGeneration && activeSink === sink) {
+          hasStreamedSegmentAudio = true
         }
       }
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Flushes any trailing pre-buffered audio and suspends until all frames written in the current
+   * stream burst have finished playing out or playback stalls / is interrupted.
+   */
+  suspend fun finishStream() {
+    val (sink, expectedGeneration) =
+      synchronized(stateLock) {
+        activeSink to playbackGeneration
+      }
+    if (sink != null) {
+      flushPendingPrebuffer(sink, expectedGeneration, startTrackIfNeeded = true)
     }
 
+    val (drainSink, totalFrames, drainGen) =
+      synchronized(stateLock) {
+        val existing = activeSink ?: return@synchronized Triple(null, 0L, playbackGeneration)
+        if (playbackGeneration != expectedGeneration) {
+          return@synchronized Triple(null, 0L, playbackGeneration)
+        }
+        Triple(existing, cumulativeFramesWritten, playbackGeneration)
+      }
+    if (drainSink == null || totalFrames <= 0L) {
+      notifyPlaybackStopped()
+      return
+    }
+    awaitDrain(
+      sink = drainSink,
+      expectedGeneration = drainGen,
+      targetFrames = totalFrames,
+    )
+    notifyPlaybackStopped()
+  }
+
+  /**
+   * Immediately increments playback generation and pauses/flushes the underlying track without
+   * suspending on any coroutine mutex, unblocking active writes on barge-in.
+   */
+  fun requestStopAndFlushImmediately() {
+    notifyPlaybackStopped()
+    val sink =
+      synchronized(stateLock) {
+        playbackGeneration++
+        cumulativeFramesWritten = 0L
+        trackPlayStarted = false
+        hasStreamedSegmentAudio = false
+        pendingPrebuffer.clear()
+        pendingPrebufferBytes = 0
+        isRecoveryBuffering = false
+        activeSink
+      } ?: return
+    try {
+      if (sink.isInitialized) {
+        sink.clearMarkerListener()
+        sink.pause()
+        sink.flush()
+        sink.stop()
+      }
+    } catch (e: Exception) {
+      logWarn("Failed immediate AudioTrack stop/flush", e)
+    }
+  }
+
+  /** Stops playback immediately and discards buffered audio, preserving an initialized track for reuse. */
+  suspend fun stopAndFlush(): Unit =
+    withContext(ioDispatcher) {
+      notifyPlaybackStopped()
+      val sinkToReset =
+        synchronized(stateLock) {
+          playbackGeneration++
+          cumulativeFramesWritten = 0L
+          trackPlayStarted = false
+          hasStreamedSegmentAudio = false
+          pendingPrebuffer.clear()
+          pendingPrebufferBytes = 0
+          isRecoveryBuffering = false
+          activeSink
+        } ?: return@withContext
+      try {
+        if (sinkToReset.isInitialized) {
+          sinkToReset.clearMarkerListener()
+          sinkToReset.pause()
+          sinkToReset.flush()
+          sinkToReset.stop()
+        } else {
+          synchronized(stateLock) {
+            if (activeSink === sinkToReset) {
+              activeSink = null
+            }
+          }
+          sinkToReset.release()
+        }
+      } catch (e: Exception) {
+        logWarn("Failed stopping AudioTrack; releasing it", e)
+        synchronized(stateLock) {
+          if (activeSink === sinkToReset) {
+            activeSink = null
+          }
+        }
+        runCatching { sinkToReset.release() }
+      }
+    }
+
+  /** Stops playback immediately and releases any underlying native track. */
   suspend fun release(): Unit =
     withContext(ioDispatcher) {
-      LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
-      val trackToRelease =
-        mutex.withLock {
-          val existing = activeTrack
-          activeTrack = null
+      notifyPlaybackStopped()
+      val sinkToRelease =
+        synchronized(stateLock) {
+          playbackGeneration++
+          val existing = activeSink
+          activeSink = null
           cumulativeFramesWritten = 0L
+          trackPlayStarted = false
+          hasStreamedSegmentAudio = false
+          pendingPrebuffer.clear()
+          pendingPrebufferBytes = 0
+          isRecoveryBuffering = false
           existing
         } ?: return@withContext
       try {
-        if (trackToRelease.state == AudioTrack.STATE_INITIALIZED) {
-          trackToRelease.setPlaybackPositionUpdateListener(null)
-          trackToRelease.pause()
-          trackToRelease.flush()
-          trackToRelease.stop()
+        if (sinkToRelease.isInitialized) {
+          sinkToRelease.clearMarkerListener()
+          sinkToRelease.pause()
+          sinkToRelease.flush()
+          sinkToRelease.stop()
         }
-        trackToRelease.release()
+        sinkToRelease.release()
       } catch (e: Exception) {
-        Log.w(TAG, "Failed releasing AudioTrack", e)
+        logWarn("Failed releasing AudioTrack", e)
       }
     }
 
-  private suspend fun getOrCreateTrackWithFrameOffset(): Pair<AudioTrack, Long> = mutex.withLock {
-    activeTrack?.let { existing ->
-      if (existing.state == AudioTrack.STATE_INITIALIZED) {
-        if (existing.playState != AudioTrack.PLAYSTATE_PLAYING) {
-          existing.play()
-        }
-        return@withLock existing to cumulativeFramesWritten
+  private data class TrackSession(
+    val sink: PcmAudioTrackSink,
+    val generation: Long,
+    val isContinuationSegment: Boolean,
+  )
+
+  private data class WriteBatch(
+    val chunks: List<ByteArray>,
+    val startPlayAfterFirstWrite: Boolean,
+  )
+
+  private fun acquireOrCreateTrackSession(): TrackSession =
+    synchronized(stateLock) {
+      val existing = activeSink
+      if (existing != null && existing.isInitialized) {
+        return@synchronized TrackSession(
+          sink = existing,
+          generation = playbackGeneration,
+          isContinuationSegment = hasStreamedSegmentAudio,
+        )
       }
-      runCatching { existing.release() }
+      if (existing != null) {
+        runCatching { existing.release() }
+      }
+      val newSink = createSink()
+      activeSink = newSink
+      playbackGeneration++
+      cumulativeFramesWritten = 0L
+      trackPlayStarted = false
+      hasStreamedSegmentAudio = false
+      pendingPrebuffer.clear()
+      pendingPrebufferBytes = 0
+      isRecoveryBuffering = false
+      TrackSession(
+        sink = newSink,
+        generation = playbackGeneration,
+        isContinuationSegment = false,
+      )
     }
-    val track = createTrack()
-    track.play()
-    activeTrack = track
-    cumulativeFramesWritten = 0L
-    track to 0L
+
+  private fun queueOrFlushChunk(
+    sink: PcmAudioTrackSink,
+    expectedGeneration: Long,
+    chunk: ByteArray,
+  ): WriteBatch? =
+    synchronized(stateLock) {
+      if (playbackGeneration != expectedGeneration || activeSink !== sink) {
+        return null
+      }
+      if (!trackPlayStarted) {
+        pendingPrebuffer.add(chunk)
+        pendingPrebufferBytes += chunk.size
+        if (pendingPrebufferBytes >= initialPrebufferBytes) {
+          val drained = pendingPrebuffer.toList()
+          pendingPrebuffer.clear()
+          pendingPrebufferBytes = 0
+          trackPlayStarted = true
+          return WriteBatch(chunks = drained, startPlayAfterFirstWrite = true)
+        }
+        return WriteBatch(chunks = emptyList(), startPlayAfterFirstWrite = false)
+      }
+
+      if (recoveryPrebufferBytes > 0) {
+        if (!isRecoveryBuffering) {
+          val head = sink.playbackHeadFrames
+          if (cumulativeFramesWritten > 0L && head >= cumulativeFramesWritten) {
+            isRecoveryBuffering = true
+          }
+        }
+        if (isRecoveryBuffering) {
+          pendingPrebuffer.add(chunk)
+          pendingPrebufferBytes += chunk.size
+          if (pendingPrebufferBytes >= recoveryPrebufferBytes) {
+            val drained = pendingPrebuffer.toList()
+            pendingPrebuffer.clear()
+            pendingPrebufferBytes = 0
+            isRecoveryBuffering = false
+            return WriteBatch(chunks = drained, startPlayAfterFirstWrite = false)
+          }
+          return WriteBatch(chunks = emptyList(), startPlayAfterFirstWrite = false)
+        }
+      }
+
+      WriteBatch(chunks = listOf(chunk), startPlayAfterFirstWrite = false)
+    }
+
+  private suspend fun flushPendingPrebuffer(
+    sink: PcmAudioTrackSink,
+    expectedGeneration: Long,
+    startTrackIfNeeded: Boolean,
+  ): Long {
+    val (chunks, shouldStart) =
+      synchronized(stateLock) {
+        if (playbackGeneration != expectedGeneration || activeSink !== sink) {
+          return 0L
+        }
+        val drained = pendingPrebuffer.toList()
+        pendingPrebuffer.clear()
+        pendingPrebufferBytes = 0
+        isRecoveryBuffering = false
+        val needStart = startTrackIfNeeded && !trackPlayStarted && drained.isNotEmpty()
+        if (needStart) {
+          trackPlayStarted = true
+        }
+        drained to needStart
+      }
+    if (chunks.isEmpty()) {
+      if (startTrackIfNeeded) {
+        ensureTrackPlayingIfHasFrames(sink, expectedGeneration)
+      }
+      return 0L
+    }
+    return writeChunkBatch(
+      sink = sink,
+      expectedGeneration = expectedGeneration,
+      chunks = chunks,
+      startPlayAfterFirstWrite = shouldStart,
+    )
   }
 
-  private suspend fun writeChunk(track: AudioTrack, pcmChunk: ByteArray): Int = mutex.withLock {
-    if (activeTrack === track && track.state == AudioTrack.STATE_INITIALIZED) {
-      val written = track.write(pcmChunk, 0, pcmChunk.size)
-      when {
-        written > 0 -> {
-          val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
-          val framesAdded = written.toLong() / BYTES_PER_FRAME
-          cumulativeFramesWritten += framesAdded
-          val queuedFrames24k = (cumulativeFramesWritten - head).coerceIn(0L, 24_000L)
-          val delaySamples16k = ((queuedFrames24k * 2L) / 3L).toInt()
-          LiveChatEchoCancellationBridge.pushTtsPcm16At24k(
-            pcmBytes = pcmChunk,
-            lengthBytes = written,
-            playbackDelaySamples16k = delaySamples16k,
-          )
+  private fun ensureTrackPlayingIfHasFrames(sink: PcmAudioTrackSink, expectedGeneration: Long) {
+    synchronized(stateLock) {
+      if (
+        playbackGeneration == expectedGeneration &&
+          activeSink === sink &&
+          cumulativeFramesWritten > 0L &&
+          sink.isInitialized
+      ) {
+        trackPlayStarted = true
+        if (!sink.isPlaying) {
+          runCatching { sink.play() }
         }
-        written < 0 -> {
-          activeTrack = null
+      }
+    }
+  }
+
+  private suspend fun writeChunkBatch(
+    sink: PcmAudioTrackSink,
+    expectedGeneration: Long,
+    chunks: List<ByteArray>,
+    startPlayAfterFirstWrite: Boolean,
+  ): Long {
+    var totalWritten = 0L
+    var startedPlay = !startPlayAfterFirstWrite
+    for (chunk in chunks) {
+      var offset = 0
+      var zeroWriteStartMs = 0L
+      var lastObservedHead = -1L
+      while (offset < chunk.size) {
+        currentCoroutineContext().ensureActive()
+        val isValid =
+          synchronized(stateLock) {
+            playbackGeneration == expectedGeneration &&
+              activeSink === sink &&
+              sink.isInitialized
+          }
+        if (!isValid) return totalWritten
+
+        val sliceLen = min(WRITE_SLICE_BYTES, chunk.size - offset)
+        val written = sink.writeNonBlocking(chunk, offset, sliceLen)
+        when {
+          written > 0 -> {
+            val head = sink.playbackHeadFrames
+            var queuedFrames24k = 0L
+            val committed =
+              synchronized(stateLock) {
+                if (playbackGeneration != expectedGeneration || activeSink !== sink) {
+                  false
+                } else {
+                  cumulativeFramesWritten += written.toLong() / LIVE_TTS_BYTES_PER_FRAME
+                  queuedFrames24k =
+                    (cumulativeFramesWritten - head).coerceIn(0L, MAX_ECHO_REF_QUEUE_FRAMES_24K)
+                  true
+                }
+              }
+            if (!committed) return totalWritten
+
+            val aecSlice =
+              if (offset == 0 && written == chunk.size) {
+                chunk
+              } else {
+                chunk.copyOfRange(offset, offset + written)
+              }
+            val delaySamples16k = ((queuedFrames24k * 2L) / 3L).toInt()
+            pushEchoReference(aecSlice, written, delaySamples16k)
+
+            offset += written
+            totalWritten += written.toLong()
+            zeroWriteStartMs = 0L
+            lastObservedHead = head
+
+            if (!startedPlay) {
+              startedPlay = true
+              ensureTrackPlayingIfHasFrames(sink, expectedGeneration)
+            }
+          }
+          written == 0 -> {
+            if (!startedPlay) {
+              startedPlay = true
+              ensureTrackPlayingIfHasFrames(sink, expectedGeneration)
+            } else if (sink.isInitialized && !sink.isPlaying) {
+              runCatching { sink.play() }
+            }
+            val head = sink.playbackHeadFrames
+            val now = clockMs()
+            if (zeroWriteStartMs == 0L || head != lastObservedHead) {
+              zeroWriteStartMs = now
+              lastObservedHead = head
+            } else if (now - zeroWriteStartMs >= maxWriteStallMs) {
+              logWarn("AudioTrack write stalled for ${now - zeroWriteStartMs}ms; resetting track")
+              dropBrokenSink(sink, expectedGeneration)
+              return totalWritten
+            }
+            delay(WRITE_BACKOFF_MS)
+          }
+          else -> {
+            dropBrokenSink(sink, expectedGeneration)
+            throw IllegalStateException("AudioTrack.write failed with error code $written")
+          }
+        }
+      }
+    }
+    if (!startedPlay && totalWritten > 0L) {
+      ensureTrackPlayingIfHasFrames(sink, expectedGeneration)
+    }
+    return totalWritten
+  }
+
+  private fun dropBrokenSink(sink: PcmAudioTrackSink, expectedGeneration: Long) {
+    val shouldRelease =
+      synchronized(stateLock) {
+        if (playbackGeneration == expectedGeneration && activeSink === sink) {
+          activeSink = null
           cumulativeFramesWritten = 0L
-          LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
-          runCatching { track.release() }
+          trackPlayStarted = false
+          hasStreamedSegmentAudio = false
+          pendingPrebuffer.clear()
+          pendingPrebufferBytes = 0
+          isRecoveryBuffering = false
+          true
+        } else {
+          false
         }
       }
-      written
-    } else {
-      0
+    if (shouldRelease) {
+      notifyPlaybackStopped()
+      runCatching { sink.release() }
     }
   }
 
-  private suspend fun awaitDrain(track: AudioTrack, initialFrames: Long, totalBytesWritten: Long) {
-    val totalFramesWritten = totalBytesWritten / BYTES_PER_FRAME
-    if (totalFramesWritten <= 0L || track.state != AudioTrack.STATE_INITIALIZED) return
+  /**
+   * Awaits playback completion for [targetFrames] on [sink] using marker notification paired with a
+   * progress watchdog so a missed marker or stalled audio HAL can never wedge Live Chat.
+   */
+  private suspend fun awaitDrain(
+    sink: PcmAudioTrackSink,
+    expectedGeneration: Long,
+    targetFrames: Long,
+  ) {
+    if (targetFrames <= 0L || !sink.isInitialized) return
+    val currentHead = sink.playbackHeadFrames
+    if (currentHead >= targetFrames) return
 
-    val targetHead = initialFrames + totalFramesWritten
-    val currentHead = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-    if (currentHead >= targetHead) return
-
-    val remainingFrames = (targetHead - currentHead).coerceAtLeast(0L)
-    val timeoutMs = ((remainingFrames * 1000L) / SAMPLE_RATE_HZ) + DRAIN_SAFETY_MARGIN_MS
+    val remainingFrames = (targetFrames - currentHead).coerceAtLeast(0L)
+    val timeoutMs = ((remainingFrames * 1000L) / LIVE_TTS_SAMPLE_RATE_HZ) + DRAIN_SAFETY_MARGIN_MS
+    val drainDone = CompletableDeferred<Unit>()
 
     try {
-      withTimeoutOrNull(timeoutMs) {
-        suspendCancellableCoroutine<Unit> { cont ->
-          val listener =
-            object : AudioTrack.OnPlaybackPositionUpdateListener {
-              override fun onMarkerReached(t: AudioTrack?) {
-                t?.setPlaybackPositionUpdateListener(null)
-                if (cont.isActive) cont.resume(Unit)
-              }
+      sink.setMarkerListener(targetFrames) { drainDone.complete(Unit) }
 
-              override fun onPeriodicNotification(t: AudioTrack?) {}
+      val headAfterSet = sink.playbackHeadFrames
+      val stillValid =
+        synchronized(stateLock) {
+          playbackGeneration == expectedGeneration && activeSink === sink
+        }
+      if (!stillValid || headAfterSet >= targetFrames) {
+        return
+      }
+
+      withTimeoutOrNull(timeoutMs) {
+        coroutineScope {
+          val watchdogJob =
+            launch {
+              var lastHead = headAfterSet
+              var lastProgressAtMs = clockMs()
+              while (!drainDone.isCompleted) {
+                delay(drainPollIntervalMs)
+                val active =
+                  synchronized(stateLock) {
+                    playbackGeneration == expectedGeneration && activeSink === sink
+                  }
+                if (!active || !sink.isInitialized) {
+                  drainDone.complete(Unit)
+                  return@launch
+                }
+                val headNow = sink.playbackHeadFrames
+                if (headNow >= targetFrames) {
+                  drainDone.complete(Unit)
+                  return@launch
+                }
+                val now = clockMs()
+                if (headNow > lastHead) {
+                  lastHead = headNow
+                  lastProgressAtMs = now
+                } else {
+                  val stalledMs = now - lastProgressAtMs
+                  val notPlaying = !sink.isPlaying
+                  if (
+                    stalledMs >= maxDrainStallMs ||
+                      (notPlaying && stalledMs >= drainPollIntervalMs * 2)
+                  ) {
+                    logWarn(
+                      "AudioTrack drain watchdog exited after ${stalledMs}ms stall ($headNow/$targetFrames)"
+                    )
+                    drainDone.complete(Unit)
+                    return@launch
+                  }
+                }
+              }
             }
-          cont.invokeOnCancellation {
-            runCatching { track.setPlaybackPositionUpdateListener(null) }
-          }
-          track.setPlaybackPositionUpdateListener(listener, Handler(Looper.getMainLooper()))
-          val status =
-            track.setNotificationMarkerPosition(
-              targetHead.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            )
-          val headAfterSet = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-          if (status != AudioTrack.SUCCESS || headAfterSet >= targetHead) {
-            track.setPlaybackPositionUpdateListener(null)
-            if (cont.isActive) cont.resume(Unit)
-          }
+          drainDone.await()
+          watchdogJob.cancel()
         }
       }
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.w(TAG, "Error awaiting AudioTrack marker drain", e)
+      logWarn("Error awaiting AudioTrack marker drain", e)
+    } finally {
+      sink.clearMarkerListener()
     }
   }
+
+  private fun logWarn(message: String, error: Throwable? = null) {
+    runCatching {
+      if (error != null) Log.w(TAG, message, error) else Log.w(TAG, message)
+    }
+  }
+}
+
+private fun alignEvenPcm16(chunk: ByteArray): ByteArray {
+  val evenLen = chunk.size and 1.inv()
+  if (evenLen <= 0) return ByteArray(0)
+  return if (evenLen == chunk.size) chunk else chunk.copyOf(evenLen)
+}
+
+/**
+ * Strips leading near-zero digital silence at the start of continuation segments (`N > 0`),
+ * preserving [INTER_SEGMENT_MARGIN_FRAMES] lead-in frames before speech begins so back-to-back
+ * utterances connect smoothly without awkward half-second gaps.
+ *
+ * Returns `(trimmedBytes, foundSpeechSignal)`.
+ */
+internal fun trimLeadingDigitalSilence(chunk: ByteArray): Pair<ByteArray, Boolean> {
+  val sampleCount = chunk.size / LIVE_TTS_BYTES_PER_FRAME
+  if (sampleCount <= 0) return ByteArray(0) to false
+  var firstNonSilent = -1
+  for (i in 0 until sampleCount) {
+    val lo = chunk[i * 2].toInt() and 0xFF
+    val hi = chunk[i * 2 + 1].toInt()
+    val sample = ((hi shl 8) or lo).toShort().toInt()
+    if (abs(sample) > INTER_SEGMENT_SILENCE_ABS_THRESHOLD) {
+      firstNonSilent = i
+      break
+    }
+  }
+  if (firstNonSilent < 0) {
+    return ByteArray(0) to false
+  }
+  val keepStartSample = (firstNonSilent - INTER_SEGMENT_MARGIN_FRAMES).coerceAtLeast(0)
+  if (keepStartSample == 0) {
+    return chunk to true
+  }
+  return chunk.copyOfRange(keepStartSample * LIVE_TTS_BYTES_PER_FRAME, chunk.size) to true
 }
 
 private fun createVoiceCommunicationStreamingTrack(): AudioTrack {
   val minBufSize =
     AudioTrack.getMinBufferSize(
-      SAMPLE_RATE_HZ,
+      LIVE_TTS_SAMPLE_RATE_HZ,
       AudioFormat.CHANNEL_OUT_MONO,
       AudioFormat.ENCODING_PCM_16BIT,
     )
-  val bufferSize = max(minBufSize, MIN_AUDIO_BUFFER_BYTES)
+  val bufferSize = max(minBufSize, AUDIO_BUFFER_BYTES)
   return AudioTrack.Builder()
     .setAudioAttributes(
       AudioAttributes.Builder()
@@ -250,7 +779,7 @@ private fun createVoiceCommunicationStreamingTrack(): AudioTrack {
     .setAudioFormat(
       AudioFormat.Builder()
         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-        .setSampleRate(SAMPLE_RATE_HZ)
+        .setSampleRate(LIVE_TTS_SAMPLE_RATE_HZ)
         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
         .build()
     )

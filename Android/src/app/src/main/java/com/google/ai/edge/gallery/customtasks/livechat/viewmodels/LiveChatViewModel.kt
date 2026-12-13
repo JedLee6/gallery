@@ -556,11 +556,7 @@ constructor(
                 }
                 if (accumulated.length > consumedTtsChars) {
                   val unconsumed = accumulated.substring(consumedTtsChars)
-                  val chunks =
-                    TtsTextNormalizer.segmentTextIntoChunks(
-                      text = unconsumed,
-                      includeIncompleteTail = false,
-                    )
+                  val chunks = TtsTextNormalizer.segmentTextForLiveStreaming(text = unconsumed)
                   if (chunks.isNotEmpty()) {
                     for (chunk in chunks) {
                       enqueueTtsSentence(chunk.text)
@@ -571,14 +567,15 @@ constructor(
               }
               if (done) {
                 activeInferenceModel = null
-                val rawResponse = fullReplyBuilder.toString().trim()
+                val rawUntrimmed = fullReplyBuilder.toString()
+                val rawResponse = rawUntrimmed.trim()
                 if (rawResponse.isEmpty()) {
                   // Defensive: an unexpected native cancellation returns done=true with empty text.
                   // Force a fresh conversation reset on the next turn so the session cannot wedge.
                   isConversationInitialized = false
                 }
-                if (rawResponse.length > consumedTtsChars) {
-                  val tail = rawResponse.substring(consumedTtsChars).trim()
+                if (rawUntrimmed.length > consumedTtsChars) {
+                  val tail = rawUntrimmed.substring(consumedTtsChars).trim()
                   if (tail.isNotEmpty()) {
                     val tailChunks =
                       TtsTextNormalizer.segmentTextIntoChunks(
@@ -624,10 +621,20 @@ constructor(
             cleanUpListener = {
               if (sessionEpoch.get() != turnEpoch) return@runInference
               activeInferenceModel = null
+              finishStreamingTts()
               _uiState.update { current ->
                 current.copy(
                   isRunningInference = false,
                   isWaitingForFirstToken = false,
+                  phase =
+                    when {
+                      current.isSpeakingTts -> LiveChatPhase.SPEAKING
+                      current.isLiveSessionActive && current.phase == LiveChatPhase.THINKING ->
+                        LiveChatPhase.LISTENING
+                      !current.isLiveSessionActive && current.phase == LiveChatPhase.THINKING ->
+                        LiveChatPhase.PAUSED
+                      else -> current.phase
+                    },
                 )
               }
               onRunningStateChangedCallback(false)

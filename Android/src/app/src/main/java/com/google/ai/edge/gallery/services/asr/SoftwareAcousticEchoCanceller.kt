@@ -382,8 +382,8 @@ internal class SoftwareAcousticEchoCanceller(
     const val DEFAULT_NLMS_STEP_SIZE = 0.45f
     const val DEFAULT_TRACK_DELAY_SAMPLES = 1_280 // 80 ms initial AudioTrack-to-mic lag
 
-    private const val REF_RING_CAPACITY = SAMPLE_RATE_16K // 1.0 s circular buffer
-    private const val MAX_SEARCH_LAG_SAMPLES = 6_400 // 400 ms
+    private const val REF_RING_CAPACITY = SAMPLE_RATE_16K * 2 // 2.0 s circular buffer
+    private const val MAX_SEARCH_LAG_SAMPLES = 11_200 // 700 ms
     private const val LAG_SEARCH_RADIUS_SAMPLES = 2_000 // +/- 125 ms
     private const val COARSE_LAG_STEP = 16
     private const val SHORT_NORMALIZATION_DIVISOR = 32768.0f
