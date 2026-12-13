@@ -63,6 +63,7 @@ import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrService
 import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
 import com.google.ai.edge.gallery.services.asr.AsrSettingsRepository
+import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import com.google.ai.edge.gallery.services.tts.TtsServiceProvider
 import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
 import com.google.ai.edge.gallery.services.tts.TtsTextNormalizer
@@ -700,6 +701,7 @@ constructor(
     currentSessionIdInternal = UUID.randomUUID().toString()
     currentSessionStartTimestampMs = 0L
     synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
+    LiveChatEchoCancellationBridge.resetAll()
     stopTtsPlayback()
     cancelAsrListening()
     onRunningStateChangedCallback(false)

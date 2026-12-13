@@ -167,7 +167,13 @@ internal class PcmAudioRecorder(
           } else {
             floatBuffer.copyOf(readCount)
           }
-        onAmplitude(samples.calculateNormalizedVolume())
+        val amplitude =
+          if (enableEchoCancellation) {
+            LiveChatEchoCancellationBridge.processMicSamplesInPlace(samples)
+          } else {
+            samples.calculateNormalizedVolume()
+          }
+        onAmplitude(amplitude)
         val unused = audioChannel.trySend(samples)
       }
     } catch (e: CancellationException) {

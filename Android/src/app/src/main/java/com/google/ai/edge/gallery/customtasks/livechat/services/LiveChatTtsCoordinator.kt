@@ -31,6 +31,7 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.isTtsSe
 import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
 import com.google.ai.edge.gallery.data.supplementary.SpeechModality
 import com.google.ai.edge.gallery.data.supplementary.toSpeechEngineErrorCause
+import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import com.google.ai.edge.gallery.services.tts.DEFAULT_TTS_LANGUAGE_CODE
 import com.google.ai.edge.gallery.services.tts.TtsConfig
 import com.google.ai.edge.gallery.services.tts.TtsModelIdentifier
@@ -287,6 +288,7 @@ internal fun LiveChatViewModel.startStreamingTts() {
       } finally {
         if (ttsPlaybackEpoch.get() == playbackEpoch) {
           withContext(NonCancellable) {
+            LiveChatEchoCancellationBridge.onTtsPlaybackStopped()
             pcmAudioPlayer.stopAndFlush()
             lastTtsEndedAtMs = SystemClock.elapsedRealtime()
             updateUiState {
@@ -516,6 +518,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
                           output = direct,
                           onStarted = {
                             playbackStarted = true
+                            LiveChatEchoCancellationBridge.setDirectPlaybackActive(true)
                             started.complete(Unit)
                             markSpeakingStarted(sentence)
                           },
@@ -641,6 +644,7 @@ private suspend fun LiveChatViewModel.retryLiveChatTtsSynthesis(
 fun LiveChatViewModel.stopTtsPlayback() {
   postTtsEchoResetJob?.cancel()
   postTtsEchoResetJob = null
+  LiveChatEchoCancellationBridge.onTtsPlaybackStopped()
   val previousPlaybackJob = ttsPlaybackJob
   val previousStopJob = ttsStopJob
   val wasPlaying = uiState.value.isSpeakingTts || previousPlaybackJob?.isActive == true

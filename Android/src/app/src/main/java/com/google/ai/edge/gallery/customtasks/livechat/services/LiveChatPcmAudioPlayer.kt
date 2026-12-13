@@ -23,6 +23,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.google.ai.edge.gallery.di.IoDispatcher
+import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import com.google.ai.edge.gallery.services.tts.startOnFirstFrame
 import javax.inject.Inject
 import kotlin.coroutines.resume
@@ -84,12 +85,17 @@ internal constructor(
         val existing = activeTrack ?: return@withLock null to 0L
         existing to cumulativeFramesWritten
       }
-    if (track == null || totalFrames <= 0L) return
+    if (track == null || totalFrames <= 0L) {
+      LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
+      return
+    }
     awaitDrain(track = track, initialFrames = 0L, totalBytesWritten = totalFrames * BYTES_PER_FRAME)
+    LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
   }
 
   suspend fun stopAndFlush(): Unit =
     withContext(ioDispatcher) {
+      LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
       mutex.withLock {
         val track = activeTrack ?: return@withLock
         cumulativeFramesWritten = 0L
@@ -113,6 +119,7 @@ internal constructor(
 
   suspend fun release(): Unit =
     withContext(ioDispatcher) {
+      LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
       val trackToRelease =
         mutex.withLock {
           val existing = activeTrack
@@ -154,10 +161,22 @@ internal constructor(
     if (activeTrack === track && track.state == AudioTrack.STATE_INITIALIZED) {
       val written = track.write(pcmChunk, 0, pcmChunk.size)
       when {
-        written > 0 -> cumulativeFramesWritten += written.toLong() / BYTES_PER_FRAME
+        written > 0 -> {
+          val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+          val framesAdded = written.toLong() / BYTES_PER_FRAME
+          cumulativeFramesWritten += framesAdded
+          val queuedFrames24k = (cumulativeFramesWritten - head).coerceIn(0L, 24_000L)
+          val delaySamples16k = ((queuedFrames24k * 2L) / 3L).toInt()
+          LiveChatEchoCancellationBridge.pushTtsPcm16At24k(
+            pcmBytes = pcmChunk,
+            lengthBytes = written,
+            playbackDelaySamples16k = delaySamples16k,
+          )
+        }
         written < 0 -> {
           activeTrack = null
           cumulativeFramesWritten = 0L
+          LiveChatEchoCancellationBridge.onPcmPlaybackStopped()
           runCatching { track.release() }
         }
       }

@@ -308,7 +308,8 @@ class SystemSpeechAsrService(
             break
           }
           if (stream.reportsAmplitude && !isStopping && !isCancelled) {
-            _currentAmplitude.value = normalizePcm16Bytes(buffer, read)
+            _currentAmplitude.value =
+              LiveChatEchoCancellationBridge.processPcm16BytesInPlace(buffer, read)
           }
           output.write(buffer, 0, read)
         }

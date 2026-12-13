@@ -23,6 +23,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import android.util.Log
+import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 
@@ -92,6 +93,7 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
         }
         .onFailure { Log.w(TAG, "Failed to enter MODE_IN_COMMUNICATION", it) }
       routeCommunicationDevice(manager)
+      LiveChatEchoCancellationBridge.registerRouteProbe { readSpeakerAndVolumeState(manager) }
     }
   }
 
@@ -106,6 +108,8 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
         }
         .onFailure { Log.w(TAG, "Failed to maintain MODE_IN_COMMUNICATION", it) }
       routeCommunicationDevice(manager)
+      val (isSpeaker, volumeRatio) = readSpeakerAndVolumeState(manager)
+      LiveChatEchoCancellationBridge.updateAudioRouteState(isSpeaker, volumeRatio)
     }
   }
 
@@ -114,6 +118,8 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
     synchronized(lock) {
       if (!isActive) return
       isActive = false
+      LiveChatEchoCancellationBridge.registerRouteProbe(null)
+      LiveChatEchoCancellationBridge.resetAll()
       runCatching { manager.clearCommunicationDevice() }
         .onFailure { Log.w(TAG, "Failed to clear communication device", it) }
       runCatching { manager.mode = previousMode }
@@ -155,6 +161,25 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
       }
       .onFailure { Log.w(TAG, "Failed to route communication device", it) }
   }
+
+  private fun readSpeakerAndVolumeState(manager: AudioManager): Pair<Boolean, Float> {
+    val currentDeviceType = manager.communicationDevice?.type
+    val isExternalHeadset =
+      currentDeviceType in HEADSET_COMMUNICATION_DEVICE_TYPES ||
+        manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+          it.type in HEADSET_COMMUNICATION_DEVICE_TYPES
+        }
+    val voiceRatio = streamVolumeRatio(manager, AudioManager.STREAM_VOICE_CALL)
+    val musicRatio = streamVolumeRatio(manager, AudioManager.STREAM_MUSIC)
+    return (!isExternalHeadset) to maxOf(voiceRatio, musicRatio)
+  }
+
+  private fun streamVolumeRatio(manager: AudioManager, streamType: Int): Float =
+    runCatching {
+        val maxVol = manager.getStreamMaxVolume(streamType)
+        if (maxVol <= 0) 0f else (manager.getStreamVolume(streamType).toFloat() / maxVol).coerceIn(0f, 1f)
+      }
+      .getOrDefault(0.75f)
 
   private companion object {
     val HEADSET_COMMUNICATION_DEVICE_TYPES =
