@@ -157,6 +157,42 @@ data class LiveChatUiState(
       }
 }
 
+/**
+ * Transitions [LiveChatUiState] to mic-muted without interrupting any active AI inference or TTS
+ * playback.
+ */
+internal fun LiveChatUiState.withMicMuted(): LiveChatUiState =
+  copy(
+    isLiveSessionActive = false,
+    isEchoCancellationActive = false,
+    liveTranscript = "",
+    audioLevel = 0f,
+    phase =
+      when {
+        hasSpeechEngineError -> LiveChatPhase.ERROR
+        isSpeakingTts -> LiveChatPhase.SPEAKING
+        isRunningInference -> LiveChatPhase.THINKING
+        else -> LiveChatPhase.PAUSED
+      },
+  )
+
+/**
+ * Transitions [LiveChatUiState] to mic-unmuted while preserving active AI thinking/speaking state.
+ */
+internal fun LiveChatUiState.withMicUnmuted(isHardwareAecSupported: Boolean): LiveChatUiState =
+  copy(
+    isLiveSessionActive = true,
+    isEchoCancellationActive = true,
+    isHardwareAecSupported = isHardwareAecSupported,
+    phase =
+      when {
+        hasSpeechEngineError -> LiveChatPhase.ERROR
+        isSpeakingTts -> LiveChatPhase.SPEAKING
+        isRunningInference -> LiveChatPhase.THINKING
+        else -> LiveChatPhase.LISTENING
+      },
+  )
+
 /** Stores Live Chat preferences and string resolution outside the ViewModel. */
 @Singleton
 class LiveChatPreferencesStore

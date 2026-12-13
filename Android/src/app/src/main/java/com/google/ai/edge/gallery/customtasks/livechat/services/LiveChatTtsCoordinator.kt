@@ -415,7 +415,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
         isSpeakingTts = true,
         activeSpokenText = sentenceText,
         phase =
-          if (firstStart && state.isLiveSessionActive && state.phase != LiveChatPhase.PAUSED) {
+          if (firstStart && state.phase != LiveChatPhase.ERROR) {
             LiveChatPhase.SPEAKING
           } else {
             state.phase

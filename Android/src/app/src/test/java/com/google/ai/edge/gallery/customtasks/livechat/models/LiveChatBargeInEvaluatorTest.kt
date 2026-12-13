@@ -243,4 +243,47 @@ class LiveChatBargeInEvaluatorTest {
       )
     assertTrue(result is LiveChatAsrEvaluation.BargeIn)
   }
+
+  @Test
+  fun micMuteAndUnmute_doNotInterruptSpeakingOrThinkingAi() {
+    val speakingWithMicOn =
+      LiveChatUiState(
+        phase = LiveChatPhase.SPEAKING,
+        isLiveSessionActive = true,
+        isSpeakingTts = true,
+        isRunningInference = false,
+        isEchoCancellationActive = true,
+        liveTranscript = "partial words",
+        audioLevel = 0.6f,
+      )
+
+    val speakingMuted = speakingWithMicOn.withMicMuted()
+    assertFalse(speakingMuted.isLiveSessionActive)
+    assertFalse(speakingMuted.isEchoCancellationActive)
+    assertTrue(speakingMuted.isSpeakingTts)
+    assertEquals(LiveChatPhase.SPEAKING, speakingMuted.phase)
+    assertEquals("", speakingMuted.liveTranscript)
+    assertEquals(0f, speakingMuted.audioLevel, 0.0001f)
+
+    val speakingUnmuted = speakingMuted.withMicUnmuted(isHardwareAecSupported = true)
+    assertTrue(speakingUnmuted.isLiveSessionActive)
+    assertTrue(speakingUnmuted.isEchoCancellationActive)
+    assertTrue(speakingUnmuted.isSpeakingTts)
+    assertEquals(LiveChatPhase.SPEAKING, speakingUnmuted.phase)
+
+    val thinkingMuted =
+      LiveChatUiState(
+        phase = LiveChatPhase.THINKING,
+        isLiveSessionActive = true,
+        isRunningInference = true,
+      ).withMicMuted()
+    assertFalse(thinkingMuted.isLiveSessionActive)
+    assertTrue(thinkingMuted.isRunningInference)
+    assertEquals(LiveChatPhase.THINKING, thinkingMuted.phase)
+
+    val idleMuted =
+      LiveChatUiState(phase = LiveChatPhase.LISTENING, isLiveSessionActive = true).withMicMuted()
+    assertFalse(idleMuted.isLiveSessionActive)
+    assertEquals(LiveChatPhase.PAUSED, idleMuted.phase)
+  }
 }

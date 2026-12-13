@@ -277,8 +277,6 @@ fun LiveChatScreen(
           onClick = {
             if (!micPermission.isGranted) {
               micPermission.requestOrRun { viewModel.startOrResumeLiveSession() }
-            } else if (uiState.isSpeakingTts || uiState.isRunningInference) {
-              viewModel.interruptOrSendNow()
             } else {
               viewModel.toggleMicActive()
             }
@@ -629,10 +627,13 @@ private fun LiveChatStatusCaption(
 ) {
   val captionText =
     when {
-      uiState.isSpeakingTts -> stringResource(R.string.livechat_speaking_interrupt_hint)
+      uiState.isSpeakingTts && uiState.isLiveSessionActive ->
+        stringResource(R.string.livechat_speaking_interrupt_hint)
       uiState.liveTranscript.isNotBlank() -> uiState.liveTranscript
       uiState.phase == LiveChatPhase.LISTENING -> stringResource(R.string.livechat_listening_hint)
-      uiState.phase == LiveChatPhase.PAUSED -> stringResource(R.string.livechat_paused_hint)
+      uiState.phase == LiveChatPhase.PAUSED ||
+        (!uiState.isLiveSessionActive && (uiState.isSpeakingTts || uiState.isRunningInference)) ->
+        stringResource(R.string.livechat_paused_hint)
       else -> null
     }
   if (captionText != null) {

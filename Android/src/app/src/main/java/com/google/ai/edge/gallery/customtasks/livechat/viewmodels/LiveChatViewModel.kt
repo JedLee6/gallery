@@ -28,6 +28,8 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPreference
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
+import com.google.ai.edge.gallery.customtasks.livechat.models.withMicMuted
+import com.google.ai.edge.gallery.customtasks.livechat.models.withMicUnmuted
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSessionController
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
 import com.google.ai.edge.gallery.customtasks.livechat.services.POST_TTS_ECHO_TAIL_MS
@@ -287,7 +289,7 @@ constructor(
     }
   }
 
-  /** Starts or resumes the full-duplex Live Chat session with echo cancellation active. */
+  /** Starts or unmutes the full-duplex Live Chat microphone with echo cancellation active. */
   fun startOrResumeLiveSession() {
     val state = _uiState.value
     if (state.hasSpeechEngineError) {
@@ -295,25 +297,23 @@ constructor(
       return
     }
     audioSessionController.activate()
-    _uiState.update {
-      it.copy(
-        isLiveSessionActive = true,
-        isEchoCancellationActive = true,
-        isHardwareAecSupported = audioSessionController.isHardwareAecSupported,
-        phase =
-          when {
-            it.isSpeakingTts -> LiveChatPhase.SPEAKING
-            it.isRunningInference -> LiveChatPhase.THINKING
-            else -> LiveChatPhase.LISTENING
-          },
-      )
-    }
+    _uiState.update { it.withMicUnmuted(audioSessionController.isHardwareAecSupported) }
     if (!isAsrRecordingOrPending) {
       startContinuousAsrListening(clearTranscript = true)
     }
   }
 
-  /** Pauses/mutes the Live Chat session, releasing communication audio mode. */
+  /** Mutes the microphone without interrupting any ongoing AI generation or TTS playback. */
+  fun muteMicrophone() {
+    cancelAsrListening()
+    val state = _uiState.value
+    if (!state.isRunningInference && !state.isSpeakingTts) {
+      audioSessionController.deactivate()
+    }
+    _uiState.update { it.withMicMuted() }
+  }
+
+  /** Pauses the entire Live Chat session (stops ASR, AI generation, TTS playback, and audio). */
   fun pauseLiveSession() {
     cancelAsrListening()
     cancelActiveInferenceAndTts(markInterrupted = true)
@@ -329,9 +329,10 @@ constructor(
     }
   }
 
+  /** Toggles microphone mute/unmute only; does not interrupt AI speaking. */
   fun toggleMicActive() {
     if (_uiState.value.isLiveSessionActive) {
-      pauseLiveSession()
+      muteMicrophone()
     } else {
       startOrResumeLiveSession()
     }
@@ -376,8 +377,12 @@ constructor(
         phase = if (it.isLiveSessionActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED
       )
     }
-    if (_uiState.value.isLiveSessionActive && !isAsrRecordingOrPending) {
-      startContinuousAsrListening(clearTranscript = true)
+    if (_uiState.value.isLiveSessionActive) {
+      if (!isAsrRecordingOrPending) {
+        startContinuousAsrListening(clearTranscript = true)
+      }
+    } else {
+      audioSessionController.deactivate()
     }
   }
 
@@ -668,6 +673,9 @@ constructor(
                     if (current.isLiveSessionActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED,
                 )
               }
+              if (!_uiState.value.isLiveSessionActive && !_uiState.value.isSpeakingTts) {
+                audioSessionController.deactivate()
+              }
               onRunningStateChangedCallback(false)
             },
             coroutineScope = this,
@@ -688,6 +696,9 @@ constructor(
               phase =
                 if (current.isLiveSessionActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED,
             )
+          }
+          if (!_uiState.value.isLiveSessionActive && !_uiState.value.isSpeakingTts) {
+            audioSessionController.deactivate()
           }
           onRunningStateChangedCallback(false)
         }
@@ -715,6 +726,8 @@ constructor(
             delay(POST_TTS_ECHO_TAIL_MS + 100L)
             resetAsrSegmentAfterEchoIfIdle()
           }
+      } else {
+        audioSessionController.deactivate()
       }
     }
   }
