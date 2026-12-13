@@ -63,9 +63,10 @@ class SoftwareAcousticEchoCancellerTest {
   }
 
   @Test
-  fun directPlaybackOnBuiltInSpeaker_gatesLoudSpeakerAudioToSilence() {
+  fun directPlaybackOnBuiltInSpeaker_keepsMicOpenForVoiceBargeIn() {
     val aec = SoftwareAcousticEchoCanceller()
-    val mic = FloatArray(320) { i -> 0.6f * sin((2.0 * PI * 300.0 * i) / 16000.0).toFloat() }
+    val mic = FloatArray(320) { i -> 0.20f * sin((2.0 * PI * 300.0 * i) / 16000.0).toFloat() }
+    val originalSample = mic[50]
 
     val suppressed =
       aec.processMicFrame(
@@ -78,8 +79,8 @@ class SoftwareAcousticEchoCancellerTest {
           ),
       )
 
-    assertTrue(suppressed)
-    assertTrue(mic.all { it == 0f })
+    assertFalse(suppressed)
+    assertEquals(originalSample, mic[50], 0.0001f)
   }
 
   @Test
@@ -141,11 +142,11 @@ class SoftwareAcousticEchoCancellerTest {
       assertTrue(aec.processMicFrame(pureEcho, state = state))
     }
 
-    // Now user speaks loudly at an uncorrelated frequency (930 Hz) over the TTS speaker.
+    // Now user speaks at normal conversational volume (930 Hz, 0.14f) over louder TTS (0.22f).
     val micStart = totalRef - delaySamples - frameSize
     val doubleTalk = FloatArray(frameSize) { n ->
       val echo = refSignal[micStart + n] * 0.5f
-      val userVoice = (0.65 * sin(2.0 * PI * 930.0 * n / 16000.0)).toFloat()
+      val userVoice = (0.14 * sin(2.0 * PI * 930.0 * n / 16000.0)).toFloat()
       echo + userVoice
     }
 
@@ -153,6 +154,6 @@ class SoftwareAcousticEchoCancellerTest {
     val outputRms = sqrt(doubleTalk.map { it * it }.average()).toFloat()
 
     assertFalse(suppressed)
-    assertTrue("Expected user voice to remain audible, rms=$outputRms", outputRms > 0.25f)
+    assertTrue("Expected conversational user voice to pass through, rms=$outputRms", outputRms > 0.06f)
   }
 }

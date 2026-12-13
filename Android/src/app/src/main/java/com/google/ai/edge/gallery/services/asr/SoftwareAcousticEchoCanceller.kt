@@ -141,17 +141,11 @@ internal class SoftwareAcousticEchoCanceller(
     }
 
     synchronized(lock) {
-      // Case 1: DirectPlayback TTS (Platform TTS / ML Kit TTS), post-TTS drain tail, or the very
-      // first PCM frames while the far-end reference ring warms up. Gate mic audio on speakerphone
-      // so speaker bleed cannot reach ASR before NLMS has a reference window.
+      // Case 1: No digital far-end PCM reference is available (DirectPlayback TTS or initial ~100ms
+      // warm-up buffer). Keep mic audio flowing through hardware AEC and LiveChatBargeInEvaluator
+      // rather than zeroing it out, so voice barge-in works continuously while TTS speaks.
       val hasUsableRef = state.isPcmPlaybackActive && totalRefSamples >= count + filterLength
       if (!hasUsableRef) {
-        if (state.isPcmPlaybackActive || state.isDirectPlaybackActive || state.isInEchoDrainTail) {
-          if (state.speakerVolumeRatio > MIN_SPEAKER_VOLUME_TO_GATE) {
-            samples.fill(0f, 0, count)
-            return true
-          }
-        }
         return false
       }
 
@@ -229,19 +223,25 @@ internal class SoftwareAcousticEchoCanceller(
 
       val resRms = sqrt(resEnergySum / count).toFloat()
       val erle = if (rawMicRms > 0f) (1f - (resRms / rawMicRms)).coerceIn(0f, 1f) else 0f
+      val resEnergyFull = resEnergySum.coerceAtLeast(0.0)
+      val (resCorr, _) =
+        evaluateLagCorrelationLocked(residual, count, resEnergyFull, trackedEchoLag, decimate = 2)
 
-      // Volume-scaled nonlinear echo envelope: high speaker volume introduces speaker distortion
-      // beyond linear FIR modelling, so the residual gate tightens proportionally with volume.
-      val volumeScale = 0.65f + (state.speakerVolumeRatio.coerceIn(0f, 1f) * 1.15f)
-      val expectedResidualEchoFloor =
-        maxOf(MIN_ECHO_RESIDUAL_GATE_RMS, alignedRefRms * MAX_NONLINEAR_ECHO_RATIO * volumeScale)
-
-      val isPureEchoFrame =
-        bestCorr >= ECHO_CORR_SUPPRESS_THRESHOLD ||
-          erle >= ECHO_ERLE_SUPPRESS_THRESHOLD ||
-          resRms <= expectedResidualEchoFloor ||
-          (rawMicRms <= alignedRefRms * estimatedEchoCoupling * DOUBLE_TALK_ENERGY_FACTOR &&
-            bestCorr >= LOW_CORR_FLOOR)
+      // Suppress ONLY when post-NLMS residual is genuinely pure echo:
+      // 1) NLMS drove residual down to quiet floor while pre-NLMS mic correlated with TTS / ERLE, OR
+      // 2) Post-NLMS residual itself still strongly correlates with far-end TTS (uncancelled speaker
+      //    bleed) and does not contain louder uncorrelated user double-talk.
+      // Crucially, uncorrelated double-talk (user speaking over TTS, even at normal volume)
+      // keeps low `resCorr` and passes the NLMS-cleaned residual straight to ASR for barge-in.
+      val cancelledToQuietFloor =
+        resRms < PURE_ECHO_RESIDUAL_FLOOR_RMS &&
+          (bestCorr >= ECHO_CORR_SUPPRESS_THRESHOLD || erle >= ECHO_ERLE_SUPPRESS_THRESHOLD)
+      val highErleClippedEcho =
+        erle >= HIGH_ERLE_CLIPPED_ECHO_THRESHOLD &&
+          bestCorr >= HIGH_CORR_CLIPPED_ECHO_THRESHOLD &&
+          resRms < MAX_CLIPPED_HARMONIC_RESIDUAL_RMS
+      val residualStillPureEcho = resCorr >= RESIDUAL_CORR_SUPPRESS_THRESHOLD
+      val isPureEchoFrame = cancelledToQuietFloor || highErleClippedEcho || residualStillPureEcho
 
       if (isPureEchoFrame) {
         val observedCoupling = (rawMicRms / alignedRefRms).coerceIn(0.15f, 3.0f)
@@ -251,8 +251,8 @@ internal class SoftwareAcousticEchoCanceller(
         return true
       }
 
-      // Double-talk detected (user speaking loudly over TTS): apply hangover hysteresis check only
-      // briefly? No, pass NLMS-cleaned residual speech immediately for responsive barge-in.
+      // Double-talk detected (user speaking over TTS): pass NLMS-cleaned residual immediately so
+      // ASR captures user words for barge-in without waiting.
       pureEchoHangoverFrames = 0
       for (n in 0 until count) {
         samples[n] = residual[n].coerceIn(-1f, 1f)
@@ -376,23 +376,23 @@ internal class SoftwareAcousticEchoCanceller(
     private const val COARSE_LAG_STEP = 16
     private const val SHORT_NORMALIZATION_DIVISOR = 32768.0f
 
-    private const val MIN_SPEAKER_VOLUME_TO_GATE = 0.05f
     private const val SILENCE_RMS_THRESHOLD = 0.002f
     private const val LAG_LOCK_CORRELATION_THRESHOLD = 0.25f
     private const val NLMS_REGULARIZATION = 1e-3f
     private const val MAX_WEIGHT = 4.0f
 
-    private const val DOUBLE_TALK_MIN_RMS = 0.14f
-    private const val DOUBLE_TALK_ADAPT_RATIO = 1.6f
+    private const val DOUBLE_TALK_MIN_RMS = 0.10f
+    private const val DOUBLE_TALK_ADAPT_RATIO = 1.5f
     private const val DOUBLE_TALK_MAX_CORR = 0.35f
-    private const val DOUBLE_TALK_ENERGY_FACTOR = 1.35f
 
-    private const val MIN_ECHO_RESIDUAL_GATE_RMS = 0.05f
-    private const val MAX_NONLINEAR_ECHO_RATIO = 0.65f
-    private const val ECHO_CORR_SUPPRESS_THRESHOLD = 0.24f
-    private const val ECHO_ERLE_SUPPRESS_THRESHOLD = 0.28f
-    private const val LOW_CORR_FLOOR = 0.10f
-    private const val ECHO_HANGOVER_FRAMES = 4
+    private const val PURE_ECHO_RESIDUAL_FLOOR_RMS = 0.025f
+    private const val ECHO_CORR_SUPPRESS_THRESHOLD = 0.25f
+    private const val ECHO_ERLE_SUPPRESS_THRESHOLD = 0.25f
+    private const val HIGH_ERLE_CLIPPED_ECHO_THRESHOLD = 0.60f
+    private const val HIGH_CORR_CLIPPED_ECHO_THRESHOLD = 0.45f
+    private const val MAX_CLIPPED_HARMONIC_RESIDUAL_RMS = 0.10f
+    private const val RESIDUAL_CORR_SUPPRESS_THRESHOLD = 0.38f
+    private const val ECHO_HANGOVER_FRAMES = 1
   }
 }
 

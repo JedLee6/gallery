@@ -181,7 +181,7 @@ internal class SpeechActivityVad(
   companion object {
     // -38.4 dBFS baseline: excludes quiet room/breathing noise while keeping soft speech.
     const val DEFAULT_MIN_SPEECH_RMS = 0.012f
-    const val DEFAULT_SNR_FACTOR = 2.4f
+    const val DEFAULT_SNR_FACTOR = 2.0f
     // Require >= 2 consecutive 100 ms chunks (200 ms) so short gulps/clicks never open ASR.
     const val DEFAULT_REQUIRED_ONSET_CHUNKS = 2
     const val DEFAULT_HANGOVER_CHUNKS = 5
@@ -189,7 +189,7 @@ internal class SpeechActivityVad(
 
     private const val INITIAL_NOISE_FLOOR_RMS = 0.004f
     private const val MIN_NOISE_FLOOR_RMS = 0.002f
-    private const val MAX_NOISE_FLOOR_RMS = 0.025f
+    private const val MAX_NOISE_FLOOR_RMS = 0.015f
     private const val SILENCE_FLOOR_SAMPLE_MIN_RMS = 0.0005f
     private const val NOISE_FLOOR_EMA_KEEP = 0.94f
     private const val NOISE_FLOOR_EMA_ALPHA = 0.06f
