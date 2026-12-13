@@ -556,7 +556,17 @@ constructor(
                 }
                 if (accumulated.length > consumedTtsChars) {
                   val unconsumed = accumulated.substring(consumedTtsChars)
-                  val chunks = TtsTextNormalizer.segmentTextForLiveStreaming(text = unconsumed)
+                  val maxClauseChars =
+                    if (consumedTtsChars > 0) {
+                      TtsTextNormalizer.LIVE_STREAMING_CONTINUATION_CLAUSE_TRIGGER_CHARS
+                    } else {
+                      TtsTextNormalizer.LIVE_STREAMING_CLAUSE_TRIGGER_CHARS
+                    }
+                  val chunks =
+                    TtsTextNormalizer.segmentTextForLiveStreaming(
+                      text = unconsumed,
+                      maxUnpunctuatedChars = maxClauseChars,
+                    )
                   if (chunks.isNotEmpty()) {
                     for (chunk in chunks) {
                       enqueueTtsSentence(chunk.text)

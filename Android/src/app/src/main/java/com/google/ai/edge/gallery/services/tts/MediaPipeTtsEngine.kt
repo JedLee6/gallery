@@ -444,12 +444,21 @@ internal constructor(
                 loaded.synthesizer.synthesizeAudioChunks(clause, options).collect { chunk ->
                   val samples = chunk.samples
                   if (samples.isEmpty()) return@collect
-                  val trimRange =
+                  val baseTrimRange =
                     trimClauseJoinSilenceRange(
                       samples = samples,
                       trimHead = clauseIndex > 0 && isFirstChunkOfClause,
                       trimTail = clauseIndex < clauses.lastIndex && chunk.isFinal,
                     )
+                  val trimRange =
+                    if (clauseIndex == clauses.lastIndex && chunk.isFinal) {
+                      val finalRange = trimExcessEndOfUtteranceSilenceRangeImpl(samples)
+                      val cappedEnd = minOf(baseTrimRange.last + 1, finalRange.last + 1)
+                      if (baseTrimRange.first >= cappedEnd) IntRange.EMPTY
+                      else baseTrimRange.first until cappedEnd
+                    } else {
+                      baseTrimRange
+                    }
                   if (isFirstChunkOfClause) {
                     clauseHeadTrimFrames = trimRange.first.toLong()
                   }

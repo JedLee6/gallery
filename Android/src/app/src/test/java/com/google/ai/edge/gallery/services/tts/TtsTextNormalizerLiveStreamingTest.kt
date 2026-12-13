@@ -70,4 +70,15 @@ class TtsTextNormalizerLiveStreamingTest {
     val chunks = TtsTextNormalizer.segmentTextForLiveStreaming(numberText)
     assertTrue(chunks.isEmpty())
   }
+
+  @Test
+  fun trimExcessEndOfUtteranceSilenceRangeImpl_capsLongTrailingDigitalSilenceTo100ms() {
+    val voiced = FloatArray(1_000) { 0.4f }
+    val longSilenceTail = FloatArray(10_000) { 0.0f } // ~417 ms EOS silence
+    val samples = voiced + longSilenceTail
+
+    val range = trimExcessEndOfUtteranceSilenceRangeImpl(samples)
+    assertEquals(0, range.first)
+    assertEquals(1_000 + FINAL_UTTERANCE_PAUSE_SAMPLES - 1, range.last)
+  }
 }

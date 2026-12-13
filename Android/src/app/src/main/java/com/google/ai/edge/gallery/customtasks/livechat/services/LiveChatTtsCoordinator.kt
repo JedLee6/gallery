@@ -70,7 +70,7 @@ private const val MAX_RECENT_TTS_CHARS = 700
 private const val MAX_DIRECT_PLAYBACK_START_WAIT_MS = 12_000L
 private const val DIRECT_PLAYBACK_MIN_TIMEOUT_MS = 15_000L
 private const val DIRECT_PLAYBACK_PER_CHAR_MS = 180L
-internal const val MAX_COALESCED_AUDIO_STREAM_CHARS = 240
+internal const val MAX_COALESCED_AUDIO_STREAM_CHARS = 320
 
 internal fun LiveChatViewModel.prepareTtsEngine(keepReadyState: Boolean = false) {
   if (!keepReadyState || uiState.value.ttsReadiness != SpeechEngineReadiness.READY) {
@@ -661,12 +661,24 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
     }
 
   var usedStreamingTrack = false
-  for (prepared in preparedQueue) {
+  var peekedPrepared: LivePreparedTtsSegment? = null
+  while (true) {
+    val prepared =
+      peekedPrepared?.also { peekedPrepared = null }
+        ?: preparedQueue.receiveCatching().getOrNull()
+        ?: break
     when (prepared) {
       is LivePreparedTtsSegment.Stream -> {
         markSpeakingStarted(prepared.text)
         try {
-          val wroteAudio = pcmAudioPlayer.playStream(pcmFlow = prepared.pcmChannel.receiveAsFlow())
+          val wroteAudio =
+            pcmAudioPlayer.playStream(
+              pcmFlow = prepared.pcmChannel.receiveAsFlow(),
+              shouldFlushOnEnd = {
+                val next = peekedPrepared ?: preparedQueue.tryReceive().getOrNull().also { peekedPrepared = it }
+                next !is LivePreparedTtsSegment.Stream
+              },
+            )
           if (wroteAudio) {
             usedStreamingTrack = true
             replyPlayedAudio.set(true)

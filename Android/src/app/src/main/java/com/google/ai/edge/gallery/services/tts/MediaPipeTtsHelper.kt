@@ -38,6 +38,9 @@ internal const val CLAUSE_JOIN_MARGIN_SAMPLES = 120
 /** Trailing silence kept at the end of a non-final clause (200 ms at 24 kHz). */
 internal const val CLAUSE_PUNCTUATION_PAUSE_SAMPLES = 4800
 
+/** Maximum trailing silence kept at the end of a final utterance chunk (100 ms at 24 kHz). */
+internal const val FINAL_UTTERANCE_PAUSE_SAMPLES = 2400
+
 private val TRAILING_QUOTES_AND_BRACKETS_AFTER_PUNCTUATION =
   Regex("""(?<=[.!?。！？…])["“”„‟«»‹›「」『』‘’'‚‛)\]}）】］]+""")
 private val DOUBLE_AND_DIRECTIONAL_QUOTES = Regex("""["“”„‟«»‹›「」『』]+""")
@@ -156,6 +159,33 @@ internal fun trimClauseJoinSilenceImpl(
   if (range.first == 0 && range.last + 1 == samples.size) return samples
   if (range.isEmpty()) return FloatArray(0)
   return samples.copyOfRange(range.first, range.last + 1)
+}
+
+/**
+ * Caps excessive trailing silence on the final chunk of an utterance to
+ * [maxTrailingSilenceSamples] so cross-turn or cross-batch joins never include long silent tails.
+ */
+@Suppress("KotlinArray")
+internal fun trimExcessEndOfUtteranceSilenceRangeImpl(
+  samples: FloatArray,
+  maxTrailingSilenceSamples: Int = FINAL_UTTERANCE_PAUSE_SAMPLES,
+): IntRange {
+  if (samples.size <= maxTrailingSilenceSamples) return 0 until samples.size
+  var peak = 0f
+  for (sample in samples) {
+    val mag = abs(sample)
+    if (mag > peak) peak = mag
+  }
+  if (peak <= 0.001f) {
+    return 0 until maxTrailingSilenceSamples
+  }
+  val threshold = maxOf(0.001f, peak * 0.005f)
+  var end = samples.size
+  while (end > 0 && abs(samples[end - 1]) < threshold) {
+    end--
+  }
+  val cappedEnd = (end + maxTrailingSilenceSamples).coerceAtMost(samples.size)
+  return 0 until cappedEnd
 }
 
 /** Prefers GPU when the model spec and allowlist model support it. */

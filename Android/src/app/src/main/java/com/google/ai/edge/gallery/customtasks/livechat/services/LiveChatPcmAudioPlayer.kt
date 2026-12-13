@@ -47,11 +47,12 @@ internal const val LIVE_TTS_SAMPLE_RATE_HZ = 24000
 internal const val LIVE_TTS_BYTES_PER_FRAME = 2
 private const val BYTES_PER_SECOND = LIVE_TTS_SAMPLE_RATE_HZ * LIVE_TTS_BYTES_PER_FRAME
 private const val AUDIO_BUFFER_BYTES = (BYTES_PER_SECOND * 960) / 1000 // 960 ms ring buffer
-private const val MIN_INITIAL_PREBUFFER_BYTES = (BYTES_PER_SECOND * 240) / 1000 // 240 ms fast floor
-internal const val INITIAL_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 460) / 1000 // 460 ms target
-internal const val RECOVERY_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 480) / 1000 // 480 ms 1st
-private const val MAX_RECOVERY_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 720) / 1000 // 720 ms 2nd+
-private const val MAX_PREBUFFER_HOLD_MS = 1_100L
+private const val MIN_INITIAL_PREBUFFER_BYTES = (BYTES_PER_SECOND * 280) / 1000 // 280 ms fast floor
+private const val MIN_FAST_START_CHUNKS = 3
+internal const val INITIAL_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 500) / 1000 // 500 ms target
+internal const val RECOVERY_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 560) / 1000 // 560 ms 1st
+private const val MAX_RECOVERY_JITTER_PREBUFFER_BYTES = (BYTES_PER_SECOND * 800) / 1000 // 800 ms 2nd+
+private const val MAX_PREBUFFER_HOLD_MS = 1_200L
 private const val WRITE_SLICE_BYTES = (BYTES_PER_SECOND * 80) / 1000 // 80 ms per non-blocking slice
 private const val WRITE_BACKOFF_MS = 12L
 private const val MAX_WRITE_STALL_MS = 2_500L
@@ -211,7 +212,10 @@ internal constructor(
    *
    * @return `true` if at least one PCM byte was written to the audio track.
    */
-  suspend fun playStream(pcmFlow: Flow<ByteArray>): Boolean {
+  suspend fun playStream(
+    pcmFlow: Flow<ByteArray>,
+    shouldFlushOnEnd: () -> Boolean = { true },
+  ): Boolean {
     val session = acquireOrCreateTrackSession()
     val sink = session.sink
     val expectedGeneration = session.generation
@@ -259,10 +263,12 @@ internal constructor(
       }
     }
 
-    // Flush any remaining short segment (< initialPrebufferBytes or recoveryPrebufferBytes) so
-    // brief utterances play immediately without waiting for another sentence.
-    val flushedTail = flushPendingPrebuffer(sink, expectedGeneration, startTrackIfNeeded = true)
-    totalBytesAccepted += flushedTail
+    // Flush remaining short/recovery audio at segment end unless a follow-up segment is already
+    // queued to top up the jitter buffer seamlessly without playing a tiny fragment first.
+    if (shouldFlushOnEnd()) {
+      val flushedTail = flushPendingPrebuffer(sink, expectedGeneration, startTrackIfNeeded = true)
+      totalBytesAccepted += flushedTail
+    }
 
     if (totalBytesAccepted > 0L) {
       synchronized(stateLock) {
@@ -272,7 +278,9 @@ internal constructor(
       }
       return true
     }
-    return false
+    return synchronized(stateLock) {
+      playbackGeneration == expectedGeneration && activeSink === sink && pendingPrebufferBytes > 0
+    }
   }
 
   /**
@@ -448,9 +456,9 @@ internal constructor(
         val fastStartFloor = min(initialPrebufferBytes, MIN_INITIAL_PREBUFFER_BYTES)
         val fastSynthesisRateReady =
           pendingPrebufferBytes >= fastStartFloor &&
-            prebufferChunkCount >= 2 &&
+            prebufferChunkCount >= MIN_FAST_START_CHUNKS &&
             elapsedMs > 0L &&
-            bufferedAudioMs >= (elapsedMs * 3L) / 2L
+            (bufferedAudioMs * 10L) >= (elapsedMs * 18L)
         val timedOutHolding = elapsedMs >= maxPrebufferHoldMs
         if (
           pendingPrebufferBytes >= initialPrebufferBytes ||

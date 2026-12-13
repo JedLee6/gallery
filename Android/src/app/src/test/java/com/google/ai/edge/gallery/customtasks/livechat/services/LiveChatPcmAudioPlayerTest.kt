@@ -289,7 +289,7 @@ class LiveChatPcmAudioPlayerTest {
   @Test
   fun adaptiveStartupPrebuffer_fastRateStartsEarlyWhileNearRealtimeHoldsUntilFullTarget() =
     runBlocking {
-      // Fast engine (>= 1.5x realtime): 280 ms audio arrives within 80 ms -> starts immediately
+      // Fast engine (>= 1.8x realtime over >= 3 chunks): 300 ms audio in 80 ms -> starts early
       val fastSink = FakePcmAudioTrackSink()
       val fastClock = AtomicLong(1_000L)
       val fastPlayer =
@@ -301,25 +301,27 @@ class LiveChatPcmAudioPlayerTest {
           notifyPlaybackStopped = {},
         )
       val fastGate = CompletableDeferred<Unit>()
-      val wroteAfterSecondFastChunk = AtomicBoolean(false)
+      val wroteAfterThirdFastChunk = AtomicBoolean(false)
       val fastJob =
         launch {
           fastPlayer.playStream(
             flow {
-              emit(tonePcmBytes(3_600)) // 150 ms
+              emit(tonePcmBytes(2_400)) // 100 ms
+              fastClock.set(1_040L)
+              emit(tonePcmBytes(2_400)) // +100 = 200 ms
               fastClock.set(1_080L)
-              emit(tonePcmBytes(3_600)) // +150 = 300 ms in 80 ms (> 1.5x) >= 240 ms floor
-              wroteAfterSecondFastChunk.set(fastSink.isPlaying)
+              emit(tonePcmBytes(2_400)) // +100 = 300 ms in 80 ms (>= 1.8x) >= 280 ms floor
+              wroteAfterThirdFastChunk.set(fastSink.isPlaying)
               fastGate.await()
             }
           )
         }
       kotlinx.coroutines.yield()
-      assertTrue(wroteAfterSecondFastChunk.get())
+      assertTrue(wroteAfterThirdFastChunk.get())
       fastGate.complete(Unit)
       fastJob.join()
 
-      // Jittery CPU engine (< 1.5x realtime, e.g. PocketTTS): holds past 300 ms until 460 ms target
+      // Jittery CPU engine (< 1.8x realtime, e.g. PocketTTS): holds past 300 ms until 500 ms target
       val slowSink = FakePcmAudioTrackSink()
       val slowClock = AtomicLong(1_000L)
       val slowPlayer =
@@ -338,10 +340,10 @@ class LiveChatPcmAudioPlayerTest {
             flow {
               emit(tonePcmBytes(3_600)) // 150 ms
               slowClock.set(1_300L)
-              emit(tonePcmBytes(3_600)) // 300 ms in 300 ms (1.0x < 1.5x)
+              emit(tonePcmBytes(3_600)) // 300 ms in 300 ms (1.0x < 1.8x)
               playingBeforeTarget.set(slowSink.isPlaying)
               slowGate.await()
-              emit(tonePcmBytes(4_800)) // +200 ms = 500 ms >= 460 ms target
+              emit(tonePcmBytes(5_200)) // +216 ms = 516 ms >= 500 ms target
             }
           )
         }
@@ -352,8 +354,33 @@ class LiveChatPcmAudioPlayerTest {
       slowGate.complete(Unit)
       slowJob.join()
       assertTrue(slowSink.isPlaying)
-      assertEquals(24_000L, slowSink.totalBytesWritten)
+      assertEquals(24_800L, slowSink.totalBytesWritten)
     }
+
+  @Test
+  fun shouldFlushOnEndFalse_keepsShortSegmentBufferedToMergeWithFollowUpSegment() = runBlocking {
+    val sink = FakePcmAudioTrackSink()
+    val fakeClock = AtomicLong(1_000L)
+    val player =
+      LiveChatPcmAudioPlayer(
+        ioDispatcher = Dispatchers.Unconfined,
+        createSink = { sink },
+        clockMs = { fakeClock.get() },
+        pushEchoReference = { _, _, _ -> },
+        notifyPlaybackStopped = {},
+        initialPrebufferBytes = 9_600, // 200 ms
+      )
+
+    // Segment 1 is short (100 ms) and follow-up segment is already queued -> stays prebuffered.
+    assertTrue(player.playStream(flowOf(tonePcmBytes(2_400)), shouldFlushOnEnd = { false }))
+    assertFalse(sink.isPlaying)
+    assertEquals(0L, sink.totalBytesWritten)
+
+    // Segment 2 adds 150 ms -> hits 250 ms >= 200 ms and starts seamlessly together!
+    assertTrue(player.playStream(flowOf(tonePcmBytes(3_600)), shouldFlushOnEnd = { true }))
+    assertTrue(sink.isPlaying)
+    assertEquals(12_000L, sink.totalBytesWritten)
+  }
 
   @Test
   fun underrunRecoveryBuffer_holdsSingleSmallChunkUntilDeepCushionReached() = runBlocking {
