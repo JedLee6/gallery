@@ -594,6 +594,7 @@ constructor(
         val fullReplyBuilder = StringBuilder()
         var consumedTtsChars = 0
         var activeStreamingLangCode: String? = null
+        var activeSectionCueLang: String? = null
         val conversationTargetLang = LiveChatLanguageFormatter.detectLanguageCue(userText)
 
         try {
@@ -635,12 +636,14 @@ constructor(
                       maxUnpunctuatedChars = maxClauseChars,
                       isFinal = false,
                       conversationTargetLang = conversationTargetLang,
+                      sectionCueLang = activeSectionCueLang,
                     )
                   for (segment in consumed.segments) {
                     enqueueTtsSegment(segment)
                   }
                   consumedTtsChars += consumed.consumedCharsDelta
                   activeStreamingLangCode = consumed.nextActiveLangCode
+                  activeSectionCueLang = consumed.nextSectionCueLang
                 }
               }
               if (done) {
@@ -662,12 +665,14 @@ constructor(
                         TtsTextNormalizer.LIVE_STREAMING_CONTINUATION_CLAUSE_TRIGGER_CHARS,
                       isFinal = true,
                       conversationTargetLang = conversationTargetLang,
+                      sectionCueLang = activeSectionCueLang,
                     )
                   for (segment in finalConsumed.segments) {
                     enqueueTtsSegment(segment)
                   }
                   consumedTtsChars = rawUntrimmed.length
                   activeStreamingLangCode = null
+                  activeSectionCueLang = null
                 }
                 finishStreamingTts()
                 val assistantTurn =

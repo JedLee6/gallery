@@ -242,4 +242,79 @@ class LiveChatLanguageFormatterTest {
       mixedJapanese,
     )
   }
+
+  @Test
+  fun consumeStreamingSegments_untaggedSpanishAndFrenchWithColonAndContractions_routesCorrectly() {
+    val tokens =
+      listOf(
+        "In Spanish, you could say:\n",
+        "Hola, mi nombre es Peter. ",
+        "Soy ingeniero de software con seis años de experiencia.\n\n",
+        "And in French, you could say: ",
+        "Bonjour, je m'appelle ",
+        "Peter. Je suis ingénieur ",
+        "logiciel avec six ans d'expérience.\n\n",
+        "Let me know if you have ",
+        "any other sentences you'd like translated!",
+      )
+
+    val emitted = mutableListOf<LiveChatTtsSegment>()
+    val buffer = StringBuilder()
+    var consumedChars = 0
+    var activeLang: String? = null
+    var sectionCue: String? = null
+    val userHint =
+      LiveChatLanguageFormatter.detectLanguageCue(
+        "Translate Hello my name is Peter into Spanish and French"
+      )
+
+    for (token in tokens) {
+      buffer.append(token)
+      val accumulated = buffer.toString()
+      if (accumulated.length > consumedChars) {
+        val res =
+          LiveChatLanguageFormatter.consumeStreamingSegments(
+            unconsumedRaw = accumulated.substring(consumedChars),
+            activeLangCode = activeLang,
+            maxUnpunctuatedChars = 95,
+            isFinal = false,
+            conversationTargetLang = userHint,
+            sectionCueLang = sectionCue,
+          )
+        emitted.addAll(res.segments)
+        consumedChars += res.consumedCharsDelta
+        activeLang = res.nextActiveLangCode
+        sectionCue = res.nextSectionCueLang
+      }
+    }
+
+    if (buffer.length > consumedChars) {
+      val finalRes =
+        LiveChatLanguageFormatter.consumeStreamingSegments(
+          unconsumedRaw = buffer.substring(consumedChars),
+          activeLangCode = activeLang,
+          maxUnpunctuatedChars = 180,
+          isFinal = true,
+          conversationTargetLang = userHint,
+          sectionCueLang = sectionCue,
+        )
+      emitted.addAll(finalRes.segments)
+    }
+
+    assertEquals(
+      listOf(
+        LiveChatTtsSegment("In Spanish, you could say:", null),
+        LiveChatTtsSegment("Hola, mi nombre es Peter.", "es-ES"),
+        LiveChatTtsSegment("Soy ingeniero de software con seis años de experiencia.", "es-ES"),
+        LiveChatTtsSegment("And in French, you could say:", null),
+        LiveChatTtsSegment("Bonjour, je m'appelle Peter.", "fr-FR"),
+        LiveChatTtsSegment("Je suis ingénieur logiciel avec six ans d'expérience.", "fr-FR"),
+        LiveChatTtsSegment(
+          "Let me know if you have any other sentences you'd like translated!",
+          null,
+        ),
+      ),
+      emitted,
+    )
+  }
 }

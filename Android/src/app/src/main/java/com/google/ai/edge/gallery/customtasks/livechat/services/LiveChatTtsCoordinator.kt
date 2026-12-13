@@ -580,6 +580,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
     launch(start = CoroutineStart.UNDISPATCHED) {
       try {
         var previousSegmentModelId: String? = null
+        var previousSegmentLanguageCode: String? = null
         var previousDirectModelId: String? = null
         var previousDirectStarted: Deferred<Unit>? = null
         val activeEngineJobs = CopyOnWriteArrayList<Job>()
@@ -606,16 +607,21 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               firstReplyFailure.compareAndSet(null, e)
               continue
             }
+          val switchedModel =
+            previousSegmentModelId != null && previousSegmentModelId != baseConfig.modelId
+          val switchedLanguage =
+            previousSegmentLanguageCode != null &&
+              !previousSegmentLanguageCode.equals(baseConfig.languageCode, ignoreCase = true)
           val canPipelineDirect =
-            previousDirectModelId != null && previousDirectModelId == baseConfig.modelId
+            !switchedLanguage &&
+              previousDirectModelId != null &&
+              previousDirectModelId == baseConfig.modelId
           val config =
             if (canPipelineDirect) {
               baseConfig.copy(queueMode = TtsQueueMode.ADD)
             } else {
               baseConfig
             }
-          val switchedModel =
-            previousSegmentModelId != null && previousSegmentModelId != config.modelId
           val effectiveSegment = rawSegment.copy(languageCode = baseConfig.languageCode)
           val sentence =
             if (shouldCoalesceAudioStream(baseConfig.modelId, service)) {
@@ -631,7 +637,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               rawSegment.text
             }
           when {
-            switchedModel && activeEngineJobs.isNotEmpty() -> {
+            (switchedModel || switchedLanguage) && activeEngineJobs.isNotEmpty() -> {
               for (priorJob in activeEngineJobs.toList()) {
                 priorJob.join()
               }
@@ -644,6 +650,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
             }
           }
           previousSegmentModelId = config.modelId
+          previousSegmentLanguageCode = config.languageCode
           Log.d(
             TAG,
             "Synthesizing Live Chat segment model=${config.modelId} lang=${config.languageCode} voice=${config.voiceId} chars=${sentence.length}",

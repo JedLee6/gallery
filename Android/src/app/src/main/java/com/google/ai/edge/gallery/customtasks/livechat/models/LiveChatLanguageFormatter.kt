@@ -32,8 +32,9 @@ data class LiveChatTtsSegment(
 /**
  * Parses and strips inline `<lang code="...">...</lang>` tags emitted by the Live Chat model during
  * streaming and completion, and provides zero-dependency fallback detection when an on-device model
- * emits untagged quoted or foreign-language spans (for example `"You would say \"...\" in German."`),
- * so TTS routes each segment to the matching language engine/voice.
+ * emits untagged quoted, colon-introduced, or foreign-language spans (for example `"And in French,
+ * you could say: Bonjour, je m'appelle Peter."`), so TTS routes each segment to the matching
+ * language engine/voice.
  */
 object LiveChatLanguageFormatter {
 
@@ -41,6 +42,7 @@ object LiveChatLanguageFormatter {
     val segments: List<LiveChatTtsSegment>,
     val consumedCharsDelta: Int,
     val nextActiveLangCode: String?,
+    val nextSectionCueLang: String? = null,
   )
 
   private val LANG_TAG_REGEX = Regex("""(?is)<(/?)lang(?:\s+([^>]*))?>""")
@@ -50,8 +52,11 @@ object LiveChatLanguageFormatter {
     Regex("""(?is)</?(?:l(?:a(?:n(?:g(?:\s+[^>]*)?)?)?)?)?$""")
 
   private val QUOTED_SPAN_REGEX =
-    Regex(""""([^"\n]{2,140})"|\u201C([^\u201D\n]{2,140})\u201D|\u201E([^\u201C\n]{2,140})\u201C|«([^»\n]{2,140})»|「([^」\n]{2,140})」""")
-  private val WORD_SPLIT_REGEX = Regex("""[^\p{L}\p{N}']+""")
+    Regex(
+      """"([^"\n]{2,140})"|\u201C([^\u201D\n]{2,140})\u201D|\u201E([^\u201C\n]{2,140})\u201C|«([^»\n]{2,140})»|「([^」\n]{2,140})」"""
+    )
+  private val WORD_SPLIT_REGEX = Regex("""[^\p{L}\p{N}'\u2019]+""")
+  private val ELISION_PREFIX_REGEX = Regex("""(?i)^(?:j|m|t|s|l|d|n|c|qu)['\u2019]""")
 
   private const val MAX_HELD_UNCLOSED_QUOTE_CHARS = 180
 
@@ -97,14 +102,16 @@ object LiveChatLanguageFormatter {
 
   private val SOURCE_ENGLISH_WORDS =
     setOf(
-      "a", "an", "and", "are", "be", "can", "do", "for", "from", "good", "hello", "help", "hi",
-      "how", "i", "is", "it", "me", "meet", "morning", "my", "nice", "no", "of", "please", "say",
-      "thank", "thanks", "that", "the", "there", "this", "to", "we", "what", "when", "where",
-      "who", "would", "yes", "you", "your",
+      "a", "an", "and", "another", "any", "are", "be", "can", "could", "do", "don't", "for",
+      "from", "good", "have", "hello", "help", "here", "hi", "how", "i", "i'm", "if", "is", "it",
+      "it's", "know", "let", "like", "me", "meet", "morning", "my", "nice", "no", "of", "other",
+      "phrase", "please", "say", "sentence", "sentences", "thank", "thanks", "that", "that's",
+      "the", "there", "this", "to", "translate", "translated", "translation", "we", "what", "when",
+      "where", "who", "would", "yes", "you", "you'd", "your",
     )
 
   // Unambiguous high-frequency tokens per language (excluding homographs shared with English like
-  // "in", "an", "man", "was", "hat", "will", "war", "die", "tag").
+  // "in", "an", "man", "was", "hat", "will", "war", "die", "tag", "ans", "six").
   private val LATIN_STOPWORDS: Map<String, Set<String>> =
     mapOf(
       "de-DE" to
@@ -122,10 +129,11 @@ object LiveChatLanguageFormatter {
       "fr-FR" to
         setOf(
           "je", "tu", "il", "elle", "nous", "vous", "ils", "elles", "bonjour", "bonsoir", "salut",
-          "merci", "oui", "non", "très", "bien", "comment", "allez", "vous", "ça", "va",
-          "enchanté", "enchantee", "au", "revoir", "s'il", "plaît", "plait", "excusez", "moi",
-          "pardon", "avec", "pour", "dans", "sur", "est", "sont", "suis", "êtes", "avoir", "être",
-          "une", "des", "les", "du", "que", "qui", "quoi", "où", "quand", "pourquoi",
+          "merci", "oui", "non", "très", "bien", "comment", "allez", "ça", "va", "enchanté",
+          "enchantee", "au", "revoir", "plaît", "plait", "excusez", "moi", "pardon", "avec",
+          "pour", "dans", "sur", "est", "sont", "suis", "êtes", "avoir", "être", "une", "des",
+          "les", "du", "que", "qui", "quoi", "où", "quand", "pourquoi", "appelle", "ingénieur",
+          "logiciel", "expérience", "voici", "pouvez", "dire",
         ),
       "es-ES" to
         setOf(
@@ -133,7 +141,8 @@ object LiveChatLanguageFormatter {
           "adiós", "adios", "hasta", "luego", "cómo", "como", "estás", "estas", "muy", "bien",
           "mucho", "gusto", "encantado", "encantada", "yo", "tú", "nosotros", "ustedes", "qué",
           "que", "quién", "dónde", "cuándo", "porque", "pero", "con", "sin", "una", "unos", "unas",
-          "los", "las", "del", "eres", "somos", "estoy", "tengo", "quiero",
+          "los", "las", "del", "eres", "somos", "estoy", "tengo", "quiero", "llamo", "nombre",
+          "soy", "ingeniero", "años", "experiencia", "decir", "puedes",
         ),
       "it-IT" to
         setOf(
@@ -224,8 +233,8 @@ object LiveChatLanguageFormatter {
    * Consumes speakable sentence/clause segments from [unconsumedRaw], splitting cleanly at
    * `<lang code="...">` / `</lang>` boundaries without emitting trailing incomplete XML fragments
    * when [isFinal] is `false`. When the LLM emits untagged text containing non-default language
-   * scripts or quoted translations (e.g., `You would say "Nest, treffen Sie sich" in German.`),
-   * [conversationTargetLang] and inline cues infer the target language segment automatically.
+   * scripts, colon-introduced translations, or quoted translations, [conversationTargetLang] and
+   * [sectionCueLang] infer the target language segments automatically.
    */
   fun consumeStreamingSegments(
     unconsumedRaw: String,
@@ -233,12 +242,14 @@ object LiveChatLanguageFormatter {
     maxUnpunctuatedChars: Int,
     isFinal: Boolean,
     conversationTargetLang: String? = null,
+    sectionCueLang: String? = null,
   ): StreamingConsumeResult {
     if (unconsumedRaw.isEmpty()) {
       return StreamingConsumeResult(
         segments = emptyList(),
         consumedCharsDelta = 0,
         nextActiveLangCode = if (isFinal) null else activeLangCode,
+        nextSectionCueLang = if (isFinal) null else sectionCueLang,
       )
     }
 
@@ -259,11 +270,13 @@ object LiveChatLanguageFormatter {
         segments = emptyList(),
         consumedCharsDelta = if (isFinal) unconsumedRaw.length else 0,
         nextActiveLangCode = if (isFinal) null else activeLangCode,
+        nextSectionCueLang = if (isFinal) null else sectionCueLang,
       )
     }
 
     val segments = mutableListOf<LiveChatTtsSegment>()
     var currentLang = activeLangCode
+    var currentCueLang = sectionCueLang
     var pos = 0
     var consumedUpTo = 0
 
@@ -271,13 +284,15 @@ object LiveChatLanguageFormatter {
       val nextTag = LANG_TAG_REGEX.find(processable, pos)
       if (nextTag != null) {
         val beforeTag = processable.substring(pos, nextTag.range.first)
-        appendChunkedSegments(
-          dest = segments,
-          text = beforeTag,
-          languageCode = currentLang,
-          includeIncompleteTail = true,
-          conversationTargetLang = conversationTargetLang,
-        )
+        currentCueLang =
+          appendChunkedSegments(
+            dest = segments,
+            text = beforeTag,
+            languageCode = currentLang,
+            includeIncompleteTail = true,
+            conversationTargetLang = conversationTargetLang,
+            sectionCueLang = currentCueLang,
+          )
         pos = nextTag.range.last + 1
         consumedUpTo = pos
         val isClosingTag = nextTag.groupValues[1] == "/"
@@ -287,16 +302,21 @@ object LiveChatLanguageFormatter {
           } else {
             extractNormalizedLangCode(nextTag.groupValues[2])
           }
+        if (currentLang != null) {
+          currentCueLang = null
+        }
       } else {
         val tail = processable.substring(pos)
         if (isFinal) {
-          appendChunkedSegments(
-            dest = segments,
-            text = tail,
-            languageCode = currentLang,
-            includeIncompleteTail = true,
-            conversationTargetLang = conversationTargetLang,
-          )
+          currentCueLang =
+            appendChunkedSegments(
+              dest = segments,
+              text = tail,
+              languageCode = currentLang,
+              includeIncompleteTail = true,
+              conversationTargetLang = conversationTargetLang,
+              sectionCueLang = currentCueLang,
+            )
           consumedUpTo = unconsumedRaw.length
         } else {
           val sentenceChunks =
@@ -317,12 +337,14 @@ object LiveChatLanguageFormatter {
           if (chunks.isNotEmpty()) {
             for (chunk in chunks) {
               if (TtsTextNormalizer.hasSpeakableContent(chunk.cleanSpokenText)) {
-                appendAutoDetectedUntaggedOrExplicit(
-                  dest = segments,
-                  text = chunk.text,
-                  explicitLang = currentLang,
-                  conversationTargetLang = conversationTargetLang,
-                )
+                currentCueLang =
+                  appendAutoDetectedUntaggedOrExplicit(
+                    dest = segments,
+                    text = chunk.text,
+                    explicitLang = currentLang,
+                    conversationTargetLang = conversationTargetLang,
+                    sectionCueLang = currentCueLang,
+                  )
               }
             }
             consumedUpTo = pos + chunks.last().endIndex
@@ -340,6 +362,7 @@ object LiveChatLanguageFormatter {
       segments = segments,
       consumedCharsDelta = consumedUpTo,
       nextActiveLangCode = if (isFinal) null else currentLang,
+      nextSectionCueLang = if (isFinal) null else currentCueLang,
     )
   }
 
@@ -349,23 +372,28 @@ object LiveChatLanguageFormatter {
     languageCode: String?,
     includeIncompleteTail: Boolean,
     conversationTargetLang: String?,
-  ) {
-    if (text.isBlank()) return
+    sectionCueLang: String?,
+  ): String? {
+    if (text.isBlank()) return sectionCueLang
     val chunks =
       TtsTextNormalizer.segmentTextIntoChunks(
         text = text,
         includeIncompleteTail = includeIncompleteTail,
       )
+    var nextCueLang = sectionCueLang
     for (chunk in chunks) {
       if (TtsTextNormalizer.hasSpeakableContent(chunk.cleanSpokenText)) {
-        appendAutoDetectedUntaggedOrExplicit(
-          dest = dest,
-          text = chunk.text,
-          explicitLang = languageCode,
-          conversationTargetLang = conversationTargetLang,
-        )
+        nextCueLang =
+          appendAutoDetectedUntaggedOrExplicit(
+            dest = dest,
+            text = chunk.text,
+            explicitLang = languageCode,
+            conversationTargetLang = conversationTargetLang,
+            sectionCueLang = nextCueLang,
+          )
       }
     }
+    return nextCueLang
   }
 
   private fun appendAutoDetectedUntaggedOrExplicit(
@@ -373,34 +401,52 @@ object LiveChatLanguageFormatter {
     text: String,
     explicitLang: String?,
     conversationTargetLang: String?,
-  ) {
+    sectionCueLang: String?,
+  ): String? {
     if (explicitLang != null) {
       dest.add(LiveChatTtsSegment(text = text, languageCode = explicitLang))
-      return
+      return null
     }
-    dest.addAll(splitUntaggedMultiLanguageText(text, conversationTargetLang))
+    val split =
+      splitUntaggedMultiLanguageWithState(
+        text = text,
+        conversationTargetLang = conversationTargetLang,
+        sectionCueLang = sectionCueLang,
+      )
+    dest.addAll(split.first)
+    return split.second
   }
 
   /**
    * Splits an untagged sentence into [LiveChatTtsSegment]s when it contains non-Latin scripts,
-   * foreign quoted translations paired with a language cue, or whole foreign Latin-script
-   * sentences.
+   * colon-introduced foreign spans (e.g., `"And in French, you could say: Bonjour..."`), foreign
+   * quoted translations paired with a language cue, or whole foreign Latin-script sentences.
    */
   internal fun splitUntaggedMultiLanguageText(
     text: String,
     conversationTargetLang: String? = null,
-  ): List<LiveChatTtsSegment> {
+    sectionCueLang: String? = null,
+  ): List<LiveChatTtsSegment> =
+    splitUntaggedMultiLanguageWithState(text, conversationTargetLang, sectionCueLang).first
+
+  private fun splitUntaggedMultiLanguageWithState(
+    text: String,
+    conversationTargetLang: String? = null,
+    sectionCueLang: String? = null,
+  ): Pair<List<LiveChatTtsSegment>, String?> {
     val trimmed = text.trim()
-    if (trimmed.isEmpty()) return emptyList()
+    if (trimmed.isEmpty()) return emptyList<LiveChatTtsSegment>() to sectionCueLang
 
     val sentenceCue = detectLanguageCue(trimmed)
-    val quoteHint = sentenceCue ?: conversationTargetLang
+    val quoteHint = sentenceCue ?: sectionCueLang ?: conversationTargetLang
     val quoteMatches = QUOTED_SPAN_REGEX.findAll(trimmed).toList()
 
+    // 1. Handle quoted spans paired with an explicit cue or detected foreign language.
     if (quoteMatches.isNotEmpty()) {
       val result = mutableListOf<LiveChatTtsSegment>()
       var cursor = 0
       var splitAnyQuote = false
+      var nextCue = sectionCueLang
       for (match in quoteMatches) {
         val inner =
           match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.trim().orEmpty()
@@ -419,6 +465,7 @@ object LiveChatLanguageFormatter {
           }
         if (effectiveQuoteLang != null) {
           splitAnyQuote = true
+          nextCue = effectiveQuoteLang
           val before = trimmed.substring(cursor, match.range.first).trim()
           if (before.isNotEmpty() && TtsTextNormalizer.hasSpeakableContent(before)) {
             appendScriptOrWholeSegments(result, before, explicitLang = null)
@@ -434,13 +481,57 @@ object LiveChatLanguageFormatter {
             appendScriptOrWholeSegments(result, after, explicitLang = null)
           }
         }
-        return result
+        return result to nextCue
       }
     }
 
-    val segments = mutableListOf<LiveChatTtsSegment>()
-    appendScriptOrWholeSegments(segments, trimmed, explicitLang = null)
-    return segments
+    // 2. Handle colon-introduced language sections such as:
+    //    "And in French, you could say: Bonjour, je m'appelle Peter."
+    //    or line-ending "And in French, you could say:"
+    val colonIndex = trimmed.indexOf(':')
+    if (colonIndex >= 0) {
+      val beforeColonWithPunct = trimmed.substring(0, colonIndex + 1).trim()
+      val cueBeforeColon = detectLanguageCue(beforeColonWithPunct)
+      if (cueBeforeColon != null) {
+        val result = mutableListOf<LiveChatTtsSegment>()
+        if (TtsTextNormalizer.hasSpeakableContent(beforeColonWithPunct)) {
+          result.add(LiveChatTtsSegment(text = beforeColonWithPunct, languageCode = null))
+        }
+        val afterColon = trimmed.substring(colonIndex + 1).trim()
+        if (afterColon.isNotEmpty() && TtsTextNormalizer.hasSpeakableContent(afterColon)) {
+          val afterDetected =
+            detectScriptLanguage(afterColon)
+              ?: detectExplicitLatinLanguage(afterColon)
+              ?: cueBeforeColon
+          result.add(LiveChatTtsSegment(text = afterColon, languageCode = afterDetected))
+          return result to afterDetected
+        }
+        return result to cueBeforeColon
+      }
+    }
+
+    // 3. Handle unquoted non-Latin scripts or full-sentence Latin detection + active section cue.
+    val scriptRuns = splitByNonLatinScripts(trimmed)
+    if (scriptRuns.size > 1 || (scriptRuns.size == 1 && scriptRuns[0].languageCode != null)) {
+      val lastScriptLang = scriptRuns.lastOrNull { it.languageCode != null }?.languageCode
+      return scriptRuns to (lastScriptLang ?: sectionCueLang)
+    }
+
+    val latinDetected = detectExplicitLatinLanguage(trimmed)
+    if (latinDetected != null) {
+      return listOf(LiveChatTtsSegment(text = trimmed, languageCode = latinDetected)) to latinDetected
+    }
+
+    // If we are inside an active section cue (e.g., after "And in French, you could say:") and
+    // this sentence is not clearly English, keep routing it under the section cue; otherwise clear
+    // the cue when English resumes.
+    if (sectionCueLang != null && !isLikelyEnglishSentence(trimmed)) {
+      return listOf(LiveChatTtsSegment(text = trimmed, languageCode = sectionCueLang)) to
+        sectionCueLang
+    }
+
+    val updatedCue = sentenceCue ?: if (isLikelyEnglishSentence(trimmed)) null else sectionCueLang
+    return listOf(LiveChatTtsSegment(text = trimmed, languageCode = null)) to updatedCue
   }
 
   private fun appendScriptOrWholeSegments(
@@ -590,33 +681,51 @@ object LiveChatLanguageFormatter {
 
   /**
    * Detects Latin-script non-English languages (German, French, Spanish, Italian, Portuguese, Dutch)
-   * using unambiguous diacritics and high-frequency stopwords vs English stopwords.
+   * using unambiguous diacritics, apostrophe elisions (`m'appelle`, `d'expérience`), and
+   * high-frequency stopwords vs English stopwords.
    */
   internal fun detectExplicitLatinLanguage(text: String): String? {
-    val words =
+    val rawWords =
       text
         .lowercase(Locale.ROOT)
         .split(WORD_SPLIT_REGEX)
-        .map { it.trim('\'', ' ') }
+        .map { it.trim('\'', '\u2019', ' ') }
         .filter { it.isNotEmpty() }
-    if (words.isEmpty()) return null
+    if (rawWords.isEmpty()) return null
 
     var englishScore = 0
-    for (w in words) {
+    for (w in rawWords) {
       if (w in SOURCE_ENGLISH_WORDS) {
         englishScore += 2
       }
     }
 
+    val normalizedTokens = mutableListOf<String>()
+    var frenchElisionBonus = 0
+    for (w in rawWords) {
+      if (w !in SOURCE_ENGLISH_WORDS && ELISION_PREFIX_REGEX.containsMatchIn(w)) {
+        val stem = ELISION_PREFIX_REGEX.replaceFirst(w, "")
+        if (stem.length >= 2) {
+          normalizedTokens.add(stem)
+          frenchElisionBonus += 2
+          continue
+        }
+      }
+      normalizedTokens.add(w)
+    }
+
     val scores = mutableMapOf<String, Int>()
     for ((lang, stopWords) in LATIN_STOPWORDS) {
       var s = 0
-      for (w in words) {
+      for (w in normalizedTokens) {
         if (w in stopWords) {
           s += 3
         }
       }
       scores[lang] = s
+    }
+    if (frenchElisionBonus > 0 && (scores["fr-FR"] ?: 0) > 0) {
+      scores["fr-FR"] = (scores["fr-FR"] ?: 0) + frenchElisionBonus
     }
 
     // Distinct character signals.
@@ -626,7 +735,7 @@ object LiveChatLanguageFormatter {
     if (text.any { it == 'ñ' || it == '¿' || it == '¡' || it == 'á' || it == 'í' || it == 'ó' || it == 'ú' }) {
       scores["es-ES"] = (scores["es-ES"] ?: 0) + 3
     }
-    if (text.any { it == 'ç' || it == 'œ' || it == 'ê' || it == 'è' || it == 'à' || it == 'ù' || it == 'î' || it == 'û' }) {
+    if (text.any { it == 'ç' || it == 'œ' || it == 'ê' || it == 'è' || it == 'à' || it == 'ù' || it == 'î' || it == 'û' || it == 'é' }) {
       scores["fr-FR"] = (scores["fr-FR"] ?: 0) + 3
     }
     if (text.any { it == 'ã' || it == 'õ' }) {
@@ -636,6 +745,18 @@ object LiveChatLanguageFormatter {
     val best = scores.maxByOrNull { it.value } ?: return null
     if (best.value < 3) return null
     return if (best.value > englishScore) best.key else null
+  }
+
+  private fun isLikelyEnglishSentence(text: String): Boolean {
+    val words =
+      text
+        .lowercase(Locale.ROOT)
+        .split(WORD_SPLIT_REGEX)
+        .map { it.trim('\'', '\u2019', ' ') }
+        .filter { it.isNotEmpty() }
+    if (words.isEmpty()) return false
+    val englishHits = words.count { it in SOURCE_ENGLISH_WORDS }
+    return englishHits >= 2
   }
 
   private fun isLikelyEnglishSourceQuote(beforeQuote: String, inner: String): Boolean {
