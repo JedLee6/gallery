@@ -77,6 +77,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -96,8 +97,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TAG = "AGLiveChatViewModel"
+private const val CAMERA_FRAME_WAIT_TIMEOUT_MS = 800L
 
 @HiltViewModel
 class LiveChatViewModel
@@ -190,7 +193,8 @@ constructor(
   internal val recentSpokenTtsLock = Any()
   internal val recentSpokenTtsBuilder = StringBuilder()
 
-  @Volatile internal var latestCameraBitmap: Bitmap? = null
+  private val latestCameraBitmapRef = AtomicReference<Bitmap?>(null)
+  private val pendingCameraFrameDeferred = AtomicReference<CompletableDeferred<Bitmap?>?>(null)
   private var onRunningStateChangedCallback: (Boolean) -> Unit = {}
 
   init {
@@ -222,7 +226,13 @@ constructor(
   }
 
   fun updateLatestCameraBitmap(bitmap: Bitmap?) {
-    latestCameraBitmap = bitmap
+    latestCameraBitmapRef.set(bitmap)
+    if (bitmap != null && !bitmap.isRecycled) {
+      val waiter = pendingCameraFrameDeferred.getAndSet(null)
+      if (waiter != null && !waiter.isCompleted) {
+        waiter.complete(bitmap.frozenCopy() ?: bitmap)
+      }
+    }
   }
 
   fun setCameraEnabled(enabled: Boolean) {
@@ -230,12 +240,43 @@ constructor(
       it.copy(isCameraEnabled = enabled)
     }
     if (!enabled) {
-      latestCameraBitmap = null
+      latestCameraBitmapRef.set(null)
+      pendingCameraFrameDeferred.getAndSet(null)?.complete(null)
     }
   }
 
   fun toggleCameraFacing() {
+    latestCameraBitmapRef.set(null)
+    pendingCameraFrameDeferred.getAndSet(null)?.complete(null)
     _uiState.update { it.copy(useFrontCamera = !it.useFrontCamera) }
+  }
+
+  /**
+   * Captures an immutable snapshot of the latest live camera frame when vision is enabled on a
+   * vision-capable model, following the same frozen-copy approach as XR Language Teacher.
+   */
+  internal fun captureCameraSnapshotBitmap(): Bitmap? {
+    val state = _uiState.value
+    if (!state.isCameraEnabled || latestKnownModel?.supportImage != true) return null
+    return latestCameraBitmapRef.get()?.takeUnless { it.isRecycled }?.frozenCopy()
+  }
+
+  private suspend fun awaitCameraSnapshotBitmap(
+    timeoutMs: Long = CAMERA_FRAME_WAIT_TIMEOUT_MS
+  ): Bitmap? {
+    captureCameraSnapshotBitmap()?.let { return it }
+    val state = _uiState.value
+    if (!state.isCameraEnabled || latestKnownModel?.supportImage != true) return null
+    val deferred = CompletableDeferred<Bitmap?>()
+    pendingCameraFrameDeferred.getAndSet(deferred)?.complete(null)
+    captureCameraSnapshotBitmap()?.let { immediate ->
+      pendingCameraFrameDeferred.compareAndSet(deferred, null)
+      deferred.complete(immediate)
+      return immediate
+    }
+    val received = withTimeoutOrNull(timeoutMs) { deferred.await() }
+    pendingCameraFrameDeferred.compareAndSet(deferred, null)
+    return received ?: captureCameraSnapshotBitmap()
   }
 
   fun saveSystemPromptOverride(prompt: String) {
@@ -434,10 +475,11 @@ constructor(
   internal fun submitCurrentSpokenUtterance() {
     val model = latestKnownModel ?: return
     if (isStoppingAsr) return
+    val capturedSnapshot = captureCameraSnapshotBitmap()
     stopAsrForTurnSubmission { spokenText ->
       val trimmed = spokenText.trim()
       if (trimmed.isNotEmpty()) {
-        runLiveTurn(model = model, userText = trimmed)
+        runLiveTurn(model = model, userText = trimmed, capturedBitmap = capturedSnapshot)
       } else if (_uiState.value.isLiveSessionActive) {
         _uiState.update { it.copy(phase = LiveChatPhase.LISTENING) }
         startContinuousAsrListening(clearTranscript = true)
@@ -450,16 +492,21 @@ constructor(
     val text = rawText.trim()
     val model = latestKnownModel ?: return
     if (text.isEmpty()) return
+    val capturedSnapshot = captureCameraSnapshotBitmap()
     if (isAsrRecordingOrPending) {
       cancelAsrListening()
     }
     if (_uiState.value.isRunningInference || _uiState.value.isSpeakingTts) {
       cancelActiveInferenceAndTts(markInterrupted = true)
     }
-    runLiveTurn(model = model, userText = text)
+    runLiveTurn(model = model, userText = text, capturedBitmap = capturedSnapshot)
   }
 
-  internal fun runLiveTurn(model: Model, userText: String) {
+  internal fun runLiveTurn(
+    model: Model,
+    userText: String,
+    capturedBitmap: Bitmap? = null,
+  ) {
     latestKnownModel = model
     val turnEpoch = sessionEpoch.incrementAndGet()
     if (currentSessionStartTimestampMs == 0L) {
@@ -488,9 +535,9 @@ constructor(
       startContinuousAsrListening(clearTranscript = true)
     }
 
-    val snapshotBitmap =
+    val initialCapturedFrame =
       if (_uiState.value.isCameraEnabled && model.supportImage) {
-        latestCameraBitmap?.takeUnless { it.isRecycled }?.let { prepareFrameBitmap(it) }
+        capturedBitmap?.takeUnless { it.isRecycled } ?: captureCameraSnapshotBitmap()
       } else {
         null
       }
@@ -504,6 +551,14 @@ constructor(
       viewModelScope.launch(inferenceDispatcher) {
         prewarmToAwait?.join()
         ensureActive()
+
+        val snapshotBitmap =
+          if (_uiState.value.isCameraEnabled && supportImage) {
+            (initialCapturedFrame?.takeUnless { it.isRecycled } ?: awaitCameraSnapshotBitmap())
+              ?.let { prepareFrameBitmap(it) }
+          } else {
+            null
+          }
 
         val canReuseConversation =
           isConversationInitialized &&
@@ -886,3 +941,6 @@ constructor(
     }
   }
 }
+
+private fun Bitmap.frozenCopy(): Bitmap? =
+  takeUnless { it.isRecycled }?.copy(config ?: Bitmap.Config.ARGB_8888, false)

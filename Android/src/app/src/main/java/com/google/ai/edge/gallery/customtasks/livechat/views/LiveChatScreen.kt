@@ -121,6 +121,9 @@ import com.google.ai.edge.gallery.ui.common.RotationalLoader
 import com.google.ai.edge.gallery.ui.common.asr.AsrWaveformBars
 import com.google.ai.edge.gallery.ui.common.rememberOpenAppPermissionSettings
 import com.google.ai.edge.gallery.ui.common.rememberPermissionAccessState
+import java.util.concurrent.atomic.AtomicReference
+
+private const val CAMERA_FEED_PREFERRED_SIZE = 640
 
 /** Main full-duplex voice & optional camera screen for Live Chat. */
 @Composable
@@ -211,21 +214,27 @@ fun LiveChatScreen(
           } else {
             CameraSelector.DEFAULT_BACK_CAMERA
           }
-        var latestFrameRef by remember { mutableStateOf<Bitmap?>(null) }
-        DisposableEffect(Unit) {
+        val latestLiveBitmapRef = remember { AtomicReference<Bitmap?>(null) }
+        DisposableEffect(cameraSelector) {
           onDispose {
-            latestFrameRef = null
+            latestLiveBitmapRef.set(null)
             viewModel.updateLatestCameraBitmap(null)
           }
         }
         LiveCameraView(
           modifier = Modifier.fillMaxSize(),
+          preferredSize = CAMERA_FEED_PREFERRED_SIZE,
           cameraSelector = cameraSelector,
           isPaused = false,
           fallBackToAvailableCamera = true,
-          onBitmap = { bitmap, _ ->
-            latestFrameRef = bitmap
-            viewModel.updateLatestCameraBitmap(bitmap)
+          skipFramesWhilePaused = true,
+          onBitmap = { bitmap, imageProxy ->
+            try {
+              latestLiveBitmapRef.set(bitmap)
+              viewModel.updateLatestCameraBitmap(bitmap)
+            } finally {
+              imageProxy.close()
+            }
           },
           onPermissionDeniedChanged = { denied -> isCameraDeniedInView = denied },
           permissionDeniedContent = { CameraAccessDeniedOverlay(modifier = Modifier.fillMaxSize()) },
