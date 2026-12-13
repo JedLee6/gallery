@@ -371,18 +371,43 @@ internal constructor(
         )
         .build()
     runCatching { ttsInstance.setAudioAttributes(audioAttributes) }
-    config.languageCode?.let { langTag ->
-      val locale = Locale.forLanguageTag(langTag)
+    val targetLocale = config.languageCode?.let { Locale.forLanguageTag(it) }
+    targetLocale?.let { locale ->
       val result = ttsInstance.setLanguage(locale)
       if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-        Log.w(TAG, "Language $langTag is not supported or missing data")
+        Log.w(TAG, "Language ${config.languageCode} is not supported or missing data")
       }
     }
-    config.voiceId?.let { voiceName ->
-      if (voiceName != TtsSettingsRepository.DEFAULT_SYSTEM_VOICE) {
-        val voice = ttsInstance.voices?.find { it.name == voiceName && isSelectableSystemVoice(it) }
-        if (voice != null) {
-          ttsInstance.voice = voice
+    val requestedVoice = config.voiceId?.takeIf { it != TtsSettingsRepository.DEFAULT_SYSTEM_VOICE }
+    if (requestedVoice != null) {
+      val voice = ttsInstance.voices?.find { it.name == requestedVoice && isSelectableSystemVoice(it) }
+      if (voice != null) {
+        ttsInstance.voice = voice
+      }
+    } else if (targetLocale != null) {
+      val currentVoiceLang = ttsInstance.voice?.locale?.language.orEmpty()
+      if (!currentVoiceLang.equals(targetLocale.language, ignoreCase = true)) {
+        val matchingVoice =
+          ttsInstance.voices
+            ?.filter {
+              isSelectableSystemVoice(it) &&
+                it.locale?.language?.equals(targetLocale.language, ignoreCase = true) == true
+            }
+            ?.minByOrNull { voice ->
+              val countryPenalty =
+                if (
+                  targetLocale.country.isNotEmpty() &&
+                    voice.locale?.country?.equals(targetLocale.country, ignoreCase = true) == true
+                ) {
+                  0
+                } else {
+                  1
+                }
+              val networkPenalty = if (voice.isNetworkConnectionRequired) 2 else 0
+              countryPenalty + networkPenalty
+            }
+        if (matchingVoice != null) {
+          ttsInstance.voice = matchingVoice
         }
       }
     }

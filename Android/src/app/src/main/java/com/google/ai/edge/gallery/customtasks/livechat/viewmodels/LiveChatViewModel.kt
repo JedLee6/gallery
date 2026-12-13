@@ -594,6 +594,7 @@ constructor(
         val fullReplyBuilder = StringBuilder()
         var consumedTtsChars = 0
         var activeStreamingLangCode: String? = null
+        val conversationTargetLang = LiveChatLanguageFormatter.detectLanguageCue(userText)
 
         try {
           model.runtimeHelper.runInference(
@@ -633,6 +634,7 @@ constructor(
                       activeLangCode = activeStreamingLangCode,
                       maxUnpunctuatedChars = maxClauseChars,
                       isFinal = false,
+                      conversationTargetLang = conversationTargetLang,
                     )
                   for (segment in consumed.segments) {
                     enqueueTtsSegment(segment)
@@ -659,6 +661,7 @@ constructor(
                       maxUnpunctuatedChars =
                         TtsTextNormalizer.LIVE_STREAMING_CONTINUATION_CLAUSE_TRIGGER_CHARS,
                       isFinal = true,
+                      conversationTargetLang = conversationTargetLang,
                     )
                   for (segment in finalConsumed.segments) {
                     enqueueTtsSegment(segment)

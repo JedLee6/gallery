@@ -242,7 +242,7 @@ internal fun LiveChatViewModel.resolveLiveChatTtsConfig(
   val defaultLang =
     when {
       savedLang.isNotEmpty() -> savedLang
-      isSystemEngine -> null
+      isSystemEngine -> Locale.getDefault().toLanguageTag().ifBlank { DEFAULT_TTS_LANGUAGE_CODE }
       supportedTags.isNotEmpty() ->
         supportedTags.firstOrNull { it.equals(DEFAULT_TTS_LANGUAGE_CODE, ignoreCase = true) }
           ?: supportedTags.first()
@@ -474,44 +474,72 @@ private suspend fun LiveChatViewModel.prepareSegmentServiceOrFallback(
   segment: LiveChatTtsSegment,
   initialConfig: TtsConfig,
 ): Pair<TtsService, TtsConfig> {
-  val modelId = initialConfig.modelId.orEmpty()
-  val model =
-    if (TtsModelIdentifier.isSystemEngine(modelId)) {
-      null
-    } else {
-      speechSelectionUseCase.ttsModelFor(modelId)
-    }
-  val langTag = initialConfig.languageCode
-  val isRequestedOverrideUnavailable =
-    segment.languageCode != null &&
-      model != null &&
-      langTag != null &&
-      speechSelectionUseCase.installsLanguagePacksSeparately(model) &&
-      speechSelectionUseCase.resolveLanguageState(model, langTag).toSpeechEngineErrorCause() != null
+  val requestedLang = segment.languageCode?.trim()?.takeIf { it.isNotEmpty() }
+  val selectedModelSupportsRequested =
+    requestedLang == null ||
+      (initialConfig.languageCode != null &&
+        initialConfig.languageCode
+          .substringBefore('-')
+          .equals(requestedLang.substringBefore('-'), ignoreCase = true))
 
-  val candidateConfig =
-    if (isRequestedOverrideUnavailable) {
-      Log.d(
-        TAG,
-        "Language pack '$langTag' is not installed on '$modelId'; falling back to default TTS language",
-      )
-      resolveLiveChatTtsConfig(TtsQueueMode.FLUSH, requestedLanguageCode = null)
-    } else {
-      initialConfig
+  // If the user's selected on-device engine (e.g., Kokoro or Phonon) doesn't support the target
+  // language such as German (de-DE), try Android Native TTS for that foreign segment first.
+  if (requestedLang != null && !selectedModelSupportsRequested) {
+    val systemService = ttsServiceProvider.serviceOrNull(forModelId = TtsModelIdentifier.ANDROID_NATIVE)
+    val systemSupported = systemService?.availableModels?.firstOrNull()?.supportedLanguages.orEmpty()
+    val systemHasRequestedLang =
+      systemSupported.isEmpty() ||
+        systemSupported.any {
+          it.substringBefore('-').equals(requestedLang.substringBefore('-'), ignoreCase = true)
+        }
+    if (systemService != null && systemHasRequestedLang) {
+      val systemLangConfig =
+        TtsConfig(
+          modelId = TtsModelIdentifier.ANDROID_NATIVE,
+          languageCode = requestedLang,
+          voiceId = null,
+          queueMode = initialConfig.queueMode,
+          useVoiceCommunication = true,
+        )
+      try {
+        val preparedSystem = prepareTtsServiceForConfig(systemLangConfig)
+        Log.d(TAG, "Routing unsupported segment lang '$requestedLang' via Android Native TTS")
+        return preparedSystem to systemLangConfig
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.w(TAG, "Android Native TTS unavailable for '$requestedLang', falling back to default", e)
+      }
     }
+  }
 
   return try {
-    prepareTtsServiceForConfig(candidateConfig) to candidateConfig
+    prepareTtsServiceForConfig(initialConfig) to initialConfig
   } catch (e: CancellationException) {
     throw e
   } catch (e: Exception) {
     if (e is TtsServiceError.ModelNotFound) throw e
-    if (candidateConfig.languageCode != initialConfig.languageCode || segment.languageCode == null) {
-      prepareTtsServiceForConfig(candidateConfig, forceReprepare = true) to candidateConfig
+    if (requestedLang != null && !TtsModelIdentifier.isSystemEngine(initialConfig.modelId)) {
+      val systemService = ttsServiceProvider.serviceOrNull(forModelId = TtsModelIdentifier.ANDROID_NATIVE)
+      if (systemService != null) {
+        val systemLangConfig =
+          TtsConfig(
+            modelId = TtsModelIdentifier.ANDROID_NATIVE,
+            languageCode = requestedLang,
+            voiceId = null,
+            queueMode = initialConfig.queueMode,
+            useVoiceCommunication = true,
+          )
+        runCatching { prepareTtsServiceForConfig(systemLangConfig) }
+          .onSuccess { return it to systemLangConfig }
+      }
+    }
+    if (requestedLang == null) {
+      prepareTtsServiceForConfig(initialConfig, forceReprepare = true) to initialConfig
     } else {
       Log.w(
         TAG,
-        "Failed preparing TTS for language '${candidateConfig.languageCode}'; falling back to default TTS language",
+        "Failed preparing TTS for language '${initialConfig.languageCode}'; falling back to default TTS language",
         e,
       )
       val fallbackConfig = resolveLiveChatTtsConfig(TtsQueueMode.FLUSH, requestedLanguageCode = null)
@@ -616,6 +644,10 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
             }
           }
           previousSegmentModelId = config.modelId
+          Log.d(
+            TAG,
+            "Synthesizing Live Chat segment model=${config.modelId} lang=${config.languageCode} voice=${config.voiceId} chars=${sentence.length}",
+          )
           val retries = SegmentRetries()
           val initialOutput =
             try {

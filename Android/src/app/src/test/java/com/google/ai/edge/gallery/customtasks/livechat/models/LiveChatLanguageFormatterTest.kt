@@ -156,4 +156,90 @@ class LiveChatLanguageFormatterTest {
       res.segments,
     )
   }
+
+  @Test
+  fun consumeStreamingSegments_untaggedScreenshotGermanQuoteCase_routesQuoteToGerman() {
+    val tokens = listOf("You would say ", "\"Nest, treffen ", "Sie sich\" in ", "German.")
+    val emitted = mutableListOf<LiveChatTtsSegment>()
+    val buffer = StringBuilder()
+    var consumedChars = 0
+    var activeLang: String? = null
+    val userHint = LiveChatLanguageFormatter.detectLanguageCue("How do you say Nest to meet you in German?")
+
+    for (token in tokens) {
+      buffer.append(token)
+      val accumulated = buffer.toString()
+      if (accumulated.length > consumedChars) {
+        val res =
+          LiveChatLanguageFormatter.consumeStreamingSegments(
+            unconsumedRaw = accumulated.substring(consumedChars),
+            activeLangCode = activeLang,
+            maxUnpunctuatedChars = 40,
+            isFinal = false,
+            conversationTargetLang = userHint,
+          )
+        emitted.addAll(res.segments)
+        consumedChars += res.consumedCharsDelta
+        activeLang = res.nextActiveLangCode
+      }
+    }
+
+    if (buffer.length > consumedChars) {
+      val finalRes =
+        LiveChatLanguageFormatter.consumeStreamingSegments(
+          unconsumedRaw = buffer.substring(consumedChars),
+          activeLangCode = activeLang,
+          maxUnpunctuatedChars = 40,
+          isFinal = true,
+          conversationTargetLang = userHint,
+        )
+      emitted.addAll(finalRes.segments)
+    }
+
+    assertEquals(
+      listOf(
+        LiveChatTtsSegment("You would say", null),
+        LiveChatTtsSegment("Nest, treffen Sie sich", "de-DE"),
+        LiveChatTtsSegment("in German.", null),
+      ),
+      emitted,
+    )
+  }
+
+  @Test
+  fun splitUntaggedMultiLanguageText_handlesEnglishSourceQuoteAndUnquotedGermanAndJapanese() {
+    val twoQuotes =
+      LiveChatLanguageFormatter.splitUntaggedMultiLanguageText(
+        "To say \"nice to meet you\" in German, say \"Freut mich.\"",
+        conversationTargetLang = "de-DE",
+      )
+    assertEquals(
+      listOf(
+        LiveChatTtsSegment("To say \"nice to meet you\" in German, say", null),
+        LiveChatTtsSegment("Freut mich.", "de-DE"),
+      ),
+      twoQuotes,
+    )
+
+    val unquotedGerman =
+      LiveChatLanguageFormatter.splitUntaggedMultiLanguageText(
+        "Guten Morgen! Wie geht es Ihnen heute?",
+      )
+    assertEquals(
+      listOf(LiveChatTtsSegment("Guten Morgen! Wie geht es Ihnen heute?", "de-DE")),
+      unquotedGerman,
+    )
+
+    val mixedJapanese =
+      LiveChatLanguageFormatter.splitUntaggedMultiLanguageText(
+        "In Japanese you say おはようございます.",
+      )
+    assertEquals(
+      listOf(
+        LiveChatTtsSegment("In Japanese you say", null),
+        LiveChatTtsSegment("おはようございます.", "ja-JP"),
+      ),
+      mixedJapanese,
+    )
+  }
 }
