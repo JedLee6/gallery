@@ -170,4 +170,60 @@ class LiveChatSpokenHighlightMatcherTest {
     assertNotNull(span!!.wordRange)
     assertEquals("に", displayText.substring(span.wordRange!!))
   }
+
+  @Test
+  fun computeHighlightScrollDeltaPx_scrollsDownWhenLineBelowViewportAndLeavesRoomBelow() {
+    // Viewport [100f .. 900f] (height = 800f), target top at 100 + 800*0.30 = 340f.
+    // Highlighted line at [910f .. 960f] is below visible bottom -> scrolls down by 910 - 340 = 570f.
+    val scrollDownDelta =
+      LiveChatSpokenHighlightMatcher.computeHighlightScrollDeltaPx(
+        lineTopY = 910f,
+        lineBottomY = 960f,
+        viewportTopY = 100f,
+        viewportBottomY = 900f,
+        bottomMarginPx = 16f,
+        topMarginPx = 8f,
+        targetTopFraction = 0.30f,
+      )
+    assertEquals(570f, scrollDownDelta, 0.01f)
+
+    // Line clipped within bottomMarginPx also triggers smooth scroll down.
+    val clippedBottomDelta =
+      LiveChatSpokenHighlightMatcher.computeHighlightScrollDeltaPx(
+        lineTopY = 850f,
+        lineBottomY = 895f,
+        viewportTopY = 100f,
+        viewportBottomY = 900f,
+        bottomMarginPx = 16f,
+        topMarginPx = 8f,
+        targetTopFraction = 0.30f,
+      )
+    assertEquals(510f, clippedBottomDelta, 0.01f)
+
+    // Already comfortably visible line requires no scroll.
+    val visibleDelta =
+      LiveChatSpokenHighlightMatcher.computeHighlightScrollDeltaPx(
+        lineTopY = 340f,
+        lineBottomY = 390f,
+        viewportTopY = 100f,
+        viewportBottomY = 900f,
+        bottomMarginPx = 16f,
+        topMarginPx = 8f,
+        targetTopFraction = 0.30f,
+      )
+    assertEquals(0f, visibleDelta, 0.01f)
+
+    // Highlighted line scrolled above top edge scrolls cleanly back into view.
+    val scrollUpDelta =
+      LiveChatSpokenHighlightMatcher.computeHighlightScrollDeltaPx(
+        lineTopY = 60f,
+        lineBottomY = 110f,
+        viewportTopY = 100f,
+        viewportBottomY = 900f,
+        bottomMarginPx = 16f,
+        topMarginPx = 8f,
+        targetTopFraction = 0.30f,
+      )
+    assertEquals(-48f, scrollUpDelta, 0.01f)
+  }
 }

@@ -20,6 +20,7 @@ import android.graphics.Bitmap
 import androidx.camera.core.CameraSelector
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -28,6 +29,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -84,19 +86,30 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -124,8 +137,16 @@ import com.google.ai.edge.gallery.ui.common.asr.AsrWaveformBars
 import com.google.ai.edge.gallery.ui.common.rememberOpenAppPermissionSettings
 import com.google.ai.edge.gallery.ui.common.rememberPermissionAccessState
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.receiveAsFlow
 
 private const val CAMERA_FEED_PREFERRED_SIZE = 640
+private const val HIGHLIGHT_SCROLL_ANIMATION_MS = 320
+private const val HIGHLIGHT_TARGET_TOP_FRACTION = 0.30f
 
 /** Main full-duplex voice & optional camera screen for Live Chat. */
 @Composable
@@ -180,9 +201,70 @@ fun LiveChatScreen(
   }
 
   val transcriptListState = rememberLazyListState()
+  var transcriptListCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+  var autoFollowSpokenLine by remember { mutableStateOf(true) }
+  val highlightScrollRequests = remember { Channel<Pair<Float, Float>>(Channel.CONFLATED) }
+  val density = LocalDensity.current
+  val highlightBottomMarginPx = remember(density) { with(density) { 16.dp.toPx() } }
+  val highlightTopMarginPx = remember(density) { with(density) { 8.dp.toPx() } }
+
+  val hasStreamingAssistant = uiState.assistantDialogue.isNotBlank() && uiState.isRunningInference
+  val activeSpokenTurnId =
+    if (uiState.isSpeakingTts && uiState.activeSpokenText.isNotBlank()) {
+      if (hasStreamingAssistant) {
+        "streaming_assistant"
+      } else {
+        uiState.turns.lastOrNull()?.takeIf { !it.isUser }?.id
+      }
+    } else {
+      null
+    }
+
+  LaunchedEffect(activeSpokenTurnId) {
+    autoFollowSpokenLine = true
+  }
+
+  val transcriptUserScrollConnection =
+    remember(transcriptListState) {
+      object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+          if (source == NestedScrollSource.UserInput && available.y != 0f) {
+            autoFollowSpokenLine = false
+          }
+          return Offset.Zero
+        }
+      }
+    }
+
+  LaunchedEffect(transcriptListState) {
+    highlightScrollRequests.receiveAsFlow().collectLatest { (lineTopInRootY, lineBottomInRootY) ->
+      if (!autoFollowSpokenLine) return@collectLatest
+      val listCoords = transcriptListCoordinates ?: return@collectLatest
+      if (!listCoords.isAttached) return@collectLatest
+      val viewportTopY = listCoords.positionInRoot().y
+      val viewportBottomY = viewportTopY + listCoords.size.height.toFloat()
+      val deltaPx =
+        LiveChatSpokenHighlightMatcher.computeHighlightScrollDeltaPx(
+          lineTopY = lineTopInRootY,
+          lineBottomY = lineBottomInRootY,
+          viewportTopY = viewportTopY,
+          viewportBottomY = viewportBottomY,
+          bottomMarginPx = highlightBottomMarginPx,
+          topMarginPx = highlightTopMarginPx,
+          targetTopFraction = HIGHLIGHT_TARGET_TOP_FRACTION,
+        )
+      if (abs(deltaPx) > 1f) {
+        transcriptListState.animateScrollBy(
+          value = deltaPx,
+          animationSpec = tween(durationMillis = HIGHLIGHT_SCROLL_ANIMATION_MS, easing = FastOutSlowInEasing),
+        )
+      }
+    }
+  }
+
   val displayTranscriptItemsCount =
     uiState.turns.size +
-      (if (uiState.assistantDialogue.isNotBlank() && uiState.isRunningInference) 1 else 0) +
+      (if (hasStreamingAssistant) 1 else 0) +
       (if (uiState.liveTranscript.isNotBlank()) 1 else 0)
 
   LaunchedEffect(displayTranscriptItemsCount) {
@@ -320,21 +402,13 @@ fun LiveChatScreen(
             )
           }
         } else {
-          val hasStreamingAssistant =
-            uiState.assistantDialogue.isNotBlank() && uiState.isRunningInference
-          val activeSpokenTurnId =
-            if (uiState.isSpeakingTts && uiState.activeSpokenText.isNotBlank()) {
-              if (hasStreamingAssistant) {
-                "streaming_assistant"
-              } else {
-                uiState.turns.lastOrNull()?.takeIf { !it.isUser }?.id
-              }
-            } else {
-              null
-            }
           LazyColumn(
             state = transcriptListState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier =
+              Modifier.weight(1f)
+                .fillMaxWidth()
+                .nestedScroll(transcriptUserScrollConnection)
+                .onGloballyPositioned { transcriptListCoordinates = it },
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
@@ -350,6 +424,9 @@ fun LiveChatScreen(
                   if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
                 activeSpokenOffsetHint =
                   if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
+                onActiveHighlightLineBounds = { topY, bottomY ->
+                  highlightScrollRequests.trySend(topY to bottomY)
+                },
               )
             }
             if (hasStreamingAssistant) {
@@ -371,6 +448,9 @@ fun LiveChatScreen(
                     if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
                   activeSpokenOffsetHint =
                     if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
+                  onActiveHighlightLineBounds = { topY, bottomY ->
+                    highlightScrollRequests.trySend(topY to bottomY)
+                  },
                 )
               }
             }
@@ -702,6 +782,7 @@ private fun LiveChatTranscriptBubble(
   activeSpokenWordIndex: Int? = null,
   activeSpokenWordCharRange: IntRange? = null,
   activeSpokenOffsetHint: Int = 0,
+  onActiveHighlightLineBounds: (Float, Float) -> Unit = { _, _ -> },
 ) {
   val isUser = turn.isUser
   Row(
@@ -767,7 +848,7 @@ private fun LiveChatTranscriptBubble(
           MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.34f else 0.24f)
         val wordHighlightBg = MaterialTheme.colorScheme.primaryContainer
         val wordHighlightColor = MaterialTheme.colorScheme.onPrimaryContainer
-        val displayAnnotated =
+        val highlightResult =
           remember(
             turn.text,
             activeSpokenText,
@@ -780,7 +861,7 @@ private fun LiveChatTranscriptBubble(
             wordHighlightColor,
           ) {
             if (!isUser && activeSpokenText.isNotBlank()) {
-              LiveChatSpokenHighlightMatcher.buildHighlightedText(
+              LiveChatSpokenHighlightMatcher.buildHighlightedTextWithSpan(
                 displayText = turn.text,
                 activeSpokenText = activeSpokenText,
                 activeWordIndex = activeSpokenWordIndex,
@@ -792,13 +873,58 @@ private fun LiveChatTranscriptBubble(
                 wordHighlightColor = wordHighlightColor,
               )
             } else {
-              AnnotatedString(turn.text)
+              null
             }
           }
+        val displayAnnotated = highlightResult?.annotatedText ?: AnnotatedString(turn.text)
+        var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+        var textCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        val activeTargetOffset =
+          highlightResult?.activeSpan?.let { span ->
+            span.wordRange?.last ?: span.sentenceRange.first
+          }
+        val activeLine =
+          activeTargetOffset?.let { offset ->
+            textLayoutResult?.let { layout ->
+              val textLength = layout.layoutInput.text.length
+              if (textLength > 0) {
+                layout.getLineForOffset(offset.coerceIn(0, textLength - 1))
+              } else {
+                null
+              }
+            }
+          }
+        val currentTargetOffset by rememberUpdatedState(activeTargetOffset)
+        val currentOnHighlightLineBounds by rememberUpdatedState(onActiveHighlightLineBounds)
+
+        LaunchedEffect(turn.id, activeLine, activeLine != null) {
+          val lineIndex = activeLine ?: return@LaunchedEffect
+          val targetOffset = currentTargetOffset ?: return@LaunchedEffect
+          val (layout, coords) =
+            snapshotFlow { textLayoutResult to textCoordinates }
+              .mapNotNull { (layout, nodeCoords) ->
+                if (layout != null && nodeCoords != null && nodeCoords.isAttached) {
+                  layout to nodeCoords
+                } else {
+                  null
+                }
+              }
+              .first()
+          val textLength = layout.layoutInput.text.length
+          if (textLength <= 0) return@LaunchedEffect
+          val resolvedLine =
+            layout.getLineForOffset(targetOffset.coerceIn(0, textLength - 1)).coerceAtLeast(lineIndex)
+          val lineTopInRootY = coords.positionInRoot().y + layout.getLineTop(resolvedLine)
+          val lineBottomInRootY = coords.positionInRoot().y + layout.getLineBottom(resolvedLine)
+          currentOnHighlightLineBounds(lineTopInRootY, lineBottomInRootY)
+        }
+
         Text(
           text = displayAnnotated,
           style = MaterialTheme.typography.bodyMedium,
           color = contentColor,
+          onTextLayout = { textLayoutResult = it },
+          modifier = Modifier.onGloballyPositioned { textCoordinates = it },
         )
       }
     }

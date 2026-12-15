@@ -36,6 +36,15 @@ internal data class LiveChatSpokenHighlightSpan(
   val wordRange: IntRange?,
 )
 
+/** Result of formatting [displayText] with an optional resolved [activeSpan]. */
+internal data class LiveChatHighlightedText(
+  val annotatedText: AnnotatedString,
+  val activeSpan: LiveChatSpokenHighlightSpan?,
+) {
+  val activeTargetRange: IntRange?
+    get() = activeSpan?.let { it.wordRange ?: it.sentenceRange }
+}
+
 /**
  * Computes active spoken word indices from [TtsWordTimestamp] frames and maps spoken TTS segments
  * and word positions back onto the rendered assistant transcript in Live Chat.
@@ -131,10 +140,47 @@ internal object LiveChatSpokenHighlightMatcher {
   }
 
   /**
-   * Formats [displayText] as an [AnnotatedString] with the active spoken sentence and word
-   * highlighted when a match is found.
+   * Computes the vertical scroll delta (in pixels) needed to keep an active highlighted line in
+   * view with room below it for subsequent text.
+   *
+   * Returns a positive delta (scroll down) when the highlighted line is below
+   * `[viewportBottomY] - [bottomMarginPx]`, positioning its top near [targetTopFraction] of the
+   * viewport height so the highlighted text and later lines have ample space; returns a negative
+   * delta if scrolled above [viewportTopY]; and returns `0f` when already visible.
    */
-  fun buildHighlightedText(
+  fun computeHighlightScrollDeltaPx(
+    lineTopY: Float,
+    lineBottomY: Float,
+    viewportTopY: Float,
+    viewportBottomY: Float,
+    bottomMarginPx: Float = 0f,
+    topMarginPx: Float = 0f,
+    targetTopFraction: Float = 0.32f,
+  ): Float {
+    val viewportHeight = viewportBottomY - viewportTopY
+    if (viewportHeight <= 0f) return 0f
+    val clampedBottomMargin = bottomMarginPx.coerceIn(0f, viewportHeight * 0.4f)
+    val clampedTopMargin = topMarginPx.coerceIn(0f, viewportHeight * 0.4f)
+    val visibleBottomLimit = viewportBottomY - clampedBottomMargin
+    val visibleTopLimit = viewportTopY + clampedTopMargin
+
+    if (lineBottomY > visibleBottomLimit) {
+      val desiredTopY = viewportTopY + viewportHeight * targetTopFraction.coerceIn(0f, 0.7f)
+      val roomDelta = lineTopY - desiredTopY
+      val minimumToReveal = lineBottomY - visibleBottomLimit
+      return maxOf(roomDelta, minimumToReveal)
+    }
+    if (lineTopY < visibleTopLimit) {
+      return lineTopY - visibleTopLimit
+    }
+    return 0f
+  }
+
+  /**
+   * Formats [displayText] as an [AnnotatedString] with the active spoken sentence and word
+   * highlighted when a match is found, returning both the styled text and resolved [LiveChatSpokenHighlightSpan].
+   */
+  fun buildHighlightedTextWithSpan(
     displayText: String,
     activeSpokenText: String,
     activeWordIndex: Int?,
@@ -144,7 +190,7 @@ internal object LiveChatSpokenHighlightMatcher {
     sentenceFallbackBg: Color,
     wordHighlightBg: Color,
     wordHighlightColor: Color,
-  ): AnnotatedString {
+  ): LiveChatHighlightedText {
     val span =
       resolveSpokenHighlightRanges(
         displayText = displayText,
@@ -152,9 +198,9 @@ internal object LiveChatSpokenHighlightMatcher {
         activeWordIndex = activeWordIndex,
         activeWordCharRange = activeWordCharRange,
         searchStartHint = searchStartHint,
-      ) ?: return AnnotatedString(displayText)
+      ) ?: return LiveChatHighlightedText(AnnotatedString(displayText), null)
 
-    return buildAnnotatedString {
+    val annotated = buildAnnotatedString {
       append(displayText)
       val sentenceStart = span.sentenceRange.first.coerceIn(0, displayText.length)
       val sentenceEnd = (span.sentenceRange.last + 1).coerceIn(sentenceStart, displayText.length)
@@ -184,7 +230,35 @@ internal object LiveChatSpokenHighlightMatcher {
         }
       }
     }
+    return LiveChatHighlightedText(annotatedText = annotated, activeSpan = span)
   }
+
+  /**
+   * Formats [displayText] as an [AnnotatedString] with the active spoken sentence and word
+   * highlighted when a match is found.
+   */
+  fun buildHighlightedText(
+    displayText: String,
+    activeSpokenText: String,
+    activeWordIndex: Int?,
+    activeWordCharRange: IntRange?,
+    searchStartHint: Int,
+    sentenceHighlightBg: Color,
+    sentenceFallbackBg: Color,
+    wordHighlightBg: Color,
+    wordHighlightColor: Color,
+  ): AnnotatedString =
+    buildHighlightedTextWithSpan(
+      displayText = displayText,
+      activeSpokenText = activeSpokenText,
+      activeWordIndex = activeWordIndex,
+      activeWordCharRange = activeWordCharRange,
+      searchStartHint = searchStartHint,
+      sentenceHighlightBg = sentenceHighlightBg,
+      sentenceFallbackBg = sentenceFallbackBg,
+      wordHighlightBg = wordHighlightBg,
+      wordHighlightColor = wordHighlightColor,
+    ).annotatedText
 
   private fun resolveWordRangeInSpokenText(
     activeSpokenText: String,
