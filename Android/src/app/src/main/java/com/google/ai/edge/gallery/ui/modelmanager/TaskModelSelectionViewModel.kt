@@ -254,9 +254,14 @@ fun candidatesFor(
   when (section.target) {
     ModelSelectionTarget.MAIN_MODEL ->
       task.models.filter { !it.downloadInfo.imported && section.modelFilter(it) }
-    ModelSelectionTarget.ASR_MODEL,
+    ModelSelectionTarget.ASR_MODEL ->
+      modelManagerUiState.supplementaryModels.filter {
+        it.modelType == ModelType.ASR && section.modelFilter(it)
+      }
     ModelSelectionTarget.TTS_MODEL ->
-      modelManagerUiState.supplementaryModels.filter(section.modelFilter)
+      modelManagerUiState.supplementaryModels.filter {
+        it.modelType == ModelType.TTS && section.modelFilter(it)
+      }
   }
 
 /**

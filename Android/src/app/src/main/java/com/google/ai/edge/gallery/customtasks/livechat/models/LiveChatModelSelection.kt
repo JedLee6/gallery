@@ -17,9 +17,11 @@
 package com.google.ai.edge.gallery.customtasks.livechat.models
 
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelSelectionConfig
 import com.google.ai.edge.gallery.data.ModelSelectionSection
 import com.google.ai.edge.gallery.data.ModelSelectionTarget
+import com.google.ai.edge.gallery.data.ModelType
 
 /** Section ID for the Live Chat main LLM model. */
 const val LIVE_CHAT_MAIN_MODEL_SECTION_ID = "live_chat_main"
@@ -29,6 +31,12 @@ const val LIVE_CHAT_ASR_MODEL_SECTION_ID = "live_chat_asr"
 
 /** Section ID for the Live Chat text-to-speech (TTS) model. */
 const val LIVE_CHAT_TTS_MODEL_SECTION_ID = "live_chat_tts"
+
+/** Whether [model] is a speech recognition model selectable in Live Chat's ASR section. */
+internal fun isLiveChatAsrModel(model: Model): Boolean = model.modelType == ModelType.ASR
+
+/** Whether [model] is a text-to-speech model selectable in Live Chat's TTS section. */
+internal fun isLiveChatTtsModel(model: Model): Boolean = model.modelType == ModelType.TTS
 
 /**
  * Model selection configuration for Live Chat: allows picking any LLM main model, any ASR model
@@ -57,6 +65,7 @@ val LIVE_CHAT_MODEL_SELECTION_CONFIG =
           emptyMessageResId = R.string.model_selection_no_asr_models,
           target = ModelSelectionTarget.ASR_MODEL,
           infoResId = R.string.livechat_model_selection_asr_info,
+          modelFilter = ::isLiveChatAsrModel,
         ),
         ModelSelectionSection(
           id = LIVE_CHAT_TTS_MODEL_SECTION_ID,
@@ -67,6 +76,7 @@ val LIVE_CHAT_MODEL_SELECTION_CONFIG =
           emptyMessageResId = R.string.model_selection_no_tts_models,
           target = ModelSelectionTarget.TTS_MODEL,
           infoResId = R.string.livechat_model_selection_tts_info,
+          modelFilter = ::isLiveChatTtsModel,
         ),
       ),
     hideSystemSpeechDefaults = false,
