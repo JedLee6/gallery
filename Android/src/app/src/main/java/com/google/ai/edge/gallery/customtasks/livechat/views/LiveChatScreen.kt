@@ -96,6 +96,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -107,6 +108,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepStatus
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
 import com.google.ai.edge.gallery.customtasks.livechat.models.liveChatInitSteps
@@ -318,6 +320,18 @@ fun LiveChatScreen(
             )
           }
         } else {
+          val hasStreamingAssistant =
+            uiState.assistantDialogue.isNotBlank() && uiState.isRunningInference
+          val activeSpokenTurnId =
+            if (uiState.isSpeakingTts && uiState.activeSpokenText.isNotBlank()) {
+              if (hasStreamingAssistant) {
+                "streaming_assistant"
+              } else {
+                uiState.turns.lastOrNull()?.takeIf { !it.isUser }?.id
+              }
+            } else {
+              null
+            }
           LazyColumn(
             state = transcriptListState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -325,12 +339,21 @@ fun LiveChatScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
             items(items = uiState.turns, key = { it.id }) { turn ->
+              val isActiveSpokenTurn = turn.id == activeSpokenTurnId
               LiveChatTranscriptBubble(
                 turn = turn,
                 overCamera = selectedModel.supportImage && uiState.isCameraEnabled,
+                activeSpokenText = if (isActiveSpokenTurn) uiState.activeSpokenText else "",
+                activeSpokenWordIndex =
+                  if (isActiveSpokenTurn) uiState.activeSpokenWordIndex else null,
+                activeSpokenWordCharRange =
+                  if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
+                activeSpokenOffsetHint =
+                  if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
               )
             }
-            if (uiState.assistantDialogue.isNotBlank() && uiState.isRunningInference) {
+            if (hasStreamingAssistant) {
+              val isActiveSpokenTurn = activeSpokenTurnId == "streaming_assistant"
               item(key = "streaming_assistant") {
                 LiveChatTranscriptBubble(
                   turn =
@@ -341,6 +364,13 @@ fun LiveChatScreen(
                     ),
                   overCamera = selectedModel.supportImage && uiState.isCameraEnabled,
                   isStreaming = true,
+                  activeSpokenText = if (isActiveSpokenTurn) uiState.activeSpokenText else "",
+                  activeSpokenWordIndex =
+                    if (isActiveSpokenTurn) uiState.activeSpokenWordIndex else null,
+                  activeSpokenWordCharRange =
+                    if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
+                  activeSpokenOffsetHint =
+                    if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
                 )
               }
             }
@@ -668,6 +698,10 @@ private fun LiveChatTranscriptBubble(
   turn: LiveChatTurn,
   overCamera: Boolean,
   isStreaming: Boolean = false,
+  activeSpokenText: String = "",
+  activeSpokenWordIndex: Int? = null,
+  activeSpokenWordCharRange: IntRange? = null,
+  activeSpokenOffsetHint: Int = 0,
 ) {
   val isUser = turn.isUser
   Row(
@@ -727,8 +761,42 @@ private fun LiveChatTranscriptBubble(
           }
         }
         Spacer(modifier = Modifier.height(2.dp))
+        val sentenceHighlightBg =
+          MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.24f else 0.14f)
+        val sentenceFallbackBg =
+          MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.34f else 0.24f)
+        val wordHighlightBg = MaterialTheme.colorScheme.primaryContainer
+        val wordHighlightColor = MaterialTheme.colorScheme.onPrimaryContainer
+        val displayAnnotated =
+          remember(
+            turn.text,
+            activeSpokenText,
+            activeSpokenWordIndex,
+            activeSpokenWordCharRange,
+            activeSpokenOffsetHint,
+            sentenceHighlightBg,
+            sentenceFallbackBg,
+            wordHighlightBg,
+            wordHighlightColor,
+          ) {
+            if (!isUser && activeSpokenText.isNotBlank()) {
+              LiveChatSpokenHighlightMatcher.buildHighlightedText(
+                displayText = turn.text,
+                activeSpokenText = activeSpokenText,
+                activeWordIndex = activeSpokenWordIndex,
+                activeWordCharRange = activeSpokenWordCharRange,
+                searchStartHint = activeSpokenOffsetHint,
+                sentenceHighlightBg = sentenceHighlightBg,
+                sentenceFallbackBg = sentenceFallbackBg,
+                wordHighlightBg = wordHighlightBg,
+                wordHighlightColor = wordHighlightColor,
+              )
+            } else {
+              AnnotatedString(turn.text)
+            }
+          }
         Text(
-          text = turn.text,
+          text = displayAnnotated,
           style = MaterialTheme.typography.bodyMedium,
           color = contentColor,
         )

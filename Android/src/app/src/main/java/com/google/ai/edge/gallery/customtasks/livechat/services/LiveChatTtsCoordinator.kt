@@ -21,6 +21,7 @@ import android.speech.tts.TextToSpeech
 import android.util.Log
 import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.TAG
@@ -44,9 +45,11 @@ import com.google.ai.edge.gallery.services.tts.TtsServiceError
 import com.google.ai.edge.gallery.services.tts.TtsServiceStatus
 import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
 import com.google.ai.edge.gallery.services.tts.TtsTextNormalizer
+import com.google.ai.edge.gallery.services.tts.TtsWordTimestamp
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -73,6 +76,7 @@ private const val MAX_DIRECT_PLAYBACK_START_WAIT_MS = 12_000L
 private const val DIRECT_PLAYBACK_MIN_TIMEOUT_MS = 15_000L
 private const val DIRECT_PLAYBACK_PER_CHAR_MS = 180L
 internal const val MAX_COALESCED_AUDIO_STREAM_CHARS = 320
+private const val SPOKEN_WORD_POLL_INTERVAL_MS = 20L
 
 internal fun LiveChatViewModel.prepareTtsEngine(keepReadyState: Boolean = false) {
   if (!keepReadyState || uiState.value.ttsReadiness != SpeechEngineReadiness.READY) {
@@ -373,6 +377,9 @@ internal fun LiveChatViewModel.startStreamingTts() {
               it.copy(
                 isSpeakingTts = false,
                 activeSpokenText = "",
+                activeSpokenWordIndex = null,
+                activeSpokenWordCharRange = null,
+                activeSpokenOffsetHint = 0,
               )
             }
             onTtsPlaybackFinished(playbackEpoch)
@@ -416,18 +423,32 @@ internal fun LiveChatViewModel.isTtsSpeakingOrInEchoTail(): Boolean {
 
 private sealed interface LivePreparedTtsSegment {
   val text: String
+  val displayOffsetHint: Int
 
   data class Stream(
     override val text: String,
+    override val displayOffsetHint: Int,
+    val wordTimestampsRef: AtomicReference<List<TtsWordTimestamp>>,
     val pcmChannel: Channel<ByteArray>,
     val playbackDone: CompletableDeferred<Unit> = CompletableDeferred(),
   ) : LivePreparedTtsSegment
 
   data class Direct(
     override val text: String,
+    override val displayOffsetHint: Int,
     val completionJob: Job,
   ) : LivePreparedTtsSegment
 }
+
+private class SpokenStreamEntry(
+  val text: String,
+  val displayOffsetHint: Int,
+  val wordTimestampsRef: AtomicReference<List<TtsWordTimestamp>>,
+  val startTrackFrame: Long,
+  @Volatile var endTrackFrame: Long,
+  @Volatile var trimmedLeadingFrames: Long = 0L,
+  @Volatile var highWaterWordIndex: Int = -1,
+)
 
 private fun shouldCoalesceAudioStream(modelId: String?, service: TtsService): Boolean =
   service is MediaPipeTtsEngine ||
@@ -557,8 +578,15 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
   val firstReplyFailure = AtomicReference<Exception?>(null)
   val reconnects = TtsServiceReconnects()
   val markedSpeaking = AtomicBoolean(false)
+  val scheduledStreamEntries = CopyOnWriteArrayList<SpokenStreamEntry>()
+  val activeStreamTrackGeneration = AtomicLong(-1L)
 
-  fun markSpeakingStarted(sentenceText: String) {
+  fun markSpeakingStarted(
+    sentenceText: String,
+    offsetHint: Int = 0,
+    wordIndex: Int? = null,
+    wordCharRange: IntRange? = null,
+  ) {
     if (ttsPlaybackEpoch.get() != playbackEpoch) return
     appendRecentSpokenTtsText(sentenceText)
     val firstStart = markedSpeaking.compareAndSet(false, true)
@@ -566,6 +594,9 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
       state.copy(
         isSpeakingTts = true,
         activeSpokenText = sentenceText,
+        activeSpokenWordIndex = wordIndex,
+        activeSpokenWordCharRange = wordCharRange,
+        activeSpokenOffsetHint = offsetHint,
         phase =
           if (firstStart && state.phase != LiveChatPhase.ERROR) {
             LiveChatPhase.SPEAKING
@@ -576,6 +607,50 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
     }
   }
 
+  val streamHighlightJob =
+    launch {
+      while (ttsPlaybackEpoch.get() == playbackEpoch) {
+        val entries = scheduledStreamEntries.toList()
+        val trackGen = activeStreamTrackGeneration.get()
+        if (entries.isNotEmpty() && trackGen >= 0L) {
+          val head = pcmAudioPlayer.currentPlaybackHeadFrames(trackGen)
+          val activeEntry = entries.lastOrNull { head >= it.startTrackFrame } ?: entries.first()
+          val elapsedFrames =
+            (head - activeEntry.startTrackFrame).coerceAtLeast(0L) +
+              activeEntry.trimmedLeadingFrames
+          val (wordIndex, nextHighWater) =
+            LiveChatSpokenHighlightMatcher.findActiveWordIndexForFrame(
+              wordTimestamps = activeEntry.wordTimestampsRef.get(),
+              elapsedSentenceFrames = elapsedFrames,
+              previousHighWaterIndex = activeEntry.highWaterWordIndex,
+            )
+          activeEntry.highWaterWordIndex = nextHighWater
+          if (ttsPlaybackEpoch.get() == playbackEpoch) {
+            updateUiState { state ->
+              if (!state.isSpeakingTts) {
+                state
+              } else if (
+                state.activeSpokenText == activeEntry.text &&
+                  state.activeSpokenWordIndex == wordIndex &&
+                  state.activeSpokenWordCharRange == null &&
+                  state.activeSpokenOffsetHint == activeEntry.displayOffsetHint
+              ) {
+                state
+              } else {
+                state.copy(
+                  activeSpokenText = activeEntry.text,
+                  activeSpokenWordIndex = wordIndex,
+                  activeSpokenWordCharRange = null,
+                  activeSpokenOffsetHint = activeEntry.displayOffsetHint,
+                )
+              }
+            }
+          }
+        }
+        delay(SPOKEN_WORD_POLL_INTERVAL_MS)
+      }
+    }
+
   val producerJob =
     launch(start = CoroutineStart.UNDISPATCHED) {
       try {
@@ -585,6 +660,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
         var previousDirectStarted: Deferred<Unit>? = null
         val activeEngineJobs = CopyOnWriteArrayList<Job>()
         var pendingOverflowSegment: LiveChatTtsSegment? = null
+        var cumulativeSpokenDisplayChars = 0
         while (true) {
           val rawSegment =
             pendingOverflowSegment?.also { pendingOverflowSegment = null }
@@ -651,6 +727,8 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
           }
           previousSegmentModelId = config.modelId
           previousSegmentLanguageCode = config.languageCode
+          val segmentOffsetHint = cumulativeSpokenDisplayChars
+          cumulativeSpokenDisplayChars += sentence.length + 1
           Log.d(
             TAG,
             "Synthesizing Live Chat segment model=${config.modelId} lang=${config.languageCode} voice=${config.voiceId} chars=${sentence.length}",
@@ -688,9 +766,12 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               previousDirectStarted = null
               val pcmChannel = Channel<ByteArray>(capacity = Channel.UNLIMITED)
               val playbackDone = CompletableDeferred<Unit>()
+              val wordTimestampsRef = AtomicReference(initialOutput.wordTimestamps)
               preparedQueue.trySend(
                 LivePreparedTtsSegment.Stream(
                   text = sentence,
+                  displayOffsetHint = segmentOffsetHint,
+                  wordTimestampsRef = wordTimestampsRef,
                   pcmChannel = pcmChannel,
                   playbackDone = playbackDone,
                 )
@@ -701,6 +782,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
                   try {
                     while (true) {
                       val stream = output as? TtsOutput.AudioStream ?: break
+                      wordTimestampsRef.set(stream.wordTimestamps)
                       var emittedAudio = false
                       try {
                         stream.flow.collect { chunk ->
@@ -762,15 +844,40 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
                             .coerceAtLeast(DIRECT_PLAYBACK_MIN_TIMEOUT_MS)
                         val completed =
                           withTimeoutOrNull(utteranceTimeoutMs) {
-                            collectDirectPlayback(
-                              output = direct,
-                              onStarted = {
-                                playbackStarted = true
-                                LiveChatEchoCancellationBridge.setDirectPlaybackActive(true)
-                                started.complete(Unit)
-                                markSpeakingStarted(sentence)
-                              },
-                            )
+                            coroutineScope {
+                              val rangeMonitorJob =
+                                launch {
+                                  direct.wordRangeFlow.collect { wordRange ->
+                                    if (playbackStarted && ttsPlaybackEpoch.get() == playbackEpoch) {
+                                      updateUiState { state ->
+                                        if (!state.isSpeakingTts) {
+                                          state
+                                        } else {
+                                          state.copy(
+                                            activeSpokenText = sentence,
+                                            activeSpokenWordIndex = null,
+                                            activeSpokenWordCharRange = wordRange,
+                                            activeSpokenOffsetHint = segmentOffsetHint,
+                                          )
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                              try {
+                                collectDirectPlayback(
+                                  output = direct,
+                                  onStarted = {
+                                    playbackStarted = true
+                                    LiveChatEchoCancellationBridge.setDirectPlaybackActive(true)
+                                    started.complete(Unit)
+                                    markSpeakingStarted(sentence, offsetHint = segmentOffsetHint)
+                                  },
+                                )
+                              } finally {
+                                rangeMonitorJob.cancel()
+                              }
+                            }
                             true
                           } != null
                         if (!completed) {
@@ -813,7 +920,11 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               activeEngineJobs.add(completionJob)
               completionJob.invokeOnCompletion { activeEngineJobs.remove(completionJob) }
               preparedQueue.trySend(
-                LivePreparedTtsSegment.Direct(text = sentence, completionJob = completionJob)
+                LivePreparedTtsSegment.Direct(
+                  text = sentence,
+                  displayOffsetHint = segmentOffsetHint,
+                  completionJob = completionJob,
+                )
               )
             }
           }
@@ -823,53 +934,97 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
       }
     }
 
-  var usedStreamingTrack = false
-  var peekedPrepared: LivePreparedTtsSegment? = null
-  while (true) {
-    val prepared =
-      peekedPrepared?.also { peekedPrepared = null }
-        ?: preparedQueue.receiveCatching().getOrNull()
-        ?: break
-    when (prepared) {
-      is LivePreparedTtsSegment.Stream -> {
-        markSpeakingStarted(prepared.text)
-        try {
-          val wroteAudio =
-            pcmAudioPlayer.playStream(
-              pcmFlow = prepared.pcmChannel.receiveAsFlow(),
-              shouldFlushOnEnd = {
-                val next = peekedPrepared ?: preparedQueue.tryReceive().getOrNull().also { peekedPrepared = it }
-                next !is LivePreparedTtsSegment.Stream
-              },
+  try {
+    var usedStreamingTrack = false
+    var peekedPrepared: LivePreparedTtsSegment? = null
+    while (true) {
+      val prepared =
+        peekedPrepared?.also { peekedPrepared = null }
+          ?: preparedQueue.receiveCatching().getOrNull()
+          ?: break
+      when (prepared) {
+        is LivePreparedTtsSegment.Stream -> {
+          val initialStart = scheduledStreamEntries.isEmpty()
+          if (initialStart) {
+            markSpeakingStarted(
+              sentenceText = prepared.text,
+              offsetHint = prepared.displayOffsetHint,
+              wordIndex = null,
             )
-          if (wroteAudio) {
-            usedStreamingTrack = true
-            replyPlayedAudio.set(true)
+          } else {
+            appendRecentSpokenTtsText(prepared.text)
           }
-        } catch (e: CancellationException) {
-          throw e
-        } catch (e: Exception) {
-          Log.w(TAG, "Live Chat PCM playback segment failed", e)
-          prepared.pcmChannel.cancel()
-          firstReplyFailure.compareAndSet(null, e)
-        } finally {
-          prepared.playbackDone.complete(Unit)
+          var entryRef: SpokenStreamEntry? = null
+          try {
+            val wroteAudio =
+              pcmAudioPlayer.playStream(
+                pcmFlow = prepared.pcmChannel.receiveAsFlow(),
+                shouldFlushOnEnd = {
+                  val next =
+                    peekedPrepared
+                      ?: preparedQueue.tryReceive().getOrNull().also { peekedPrepared = it }
+                  next !is LivePreparedTtsSegment.Stream
+                },
+                onSegmentAnchor = { generation, startTrackFrame ->
+                  if (activeStreamTrackGeneration.getAndSet(generation) != generation) {
+                    scheduledStreamEntries.clear()
+                  }
+                  val entry =
+                    SpokenStreamEntry(
+                      text = prepared.text,
+                      displayOffsetHint = prepared.displayOffsetHint,
+                      wordTimestampsRef = prepared.wordTimestampsRef,
+                      startTrackFrame = startTrackFrame,
+                      endTrackFrame = startTrackFrame,
+                    )
+                  entryRef = entry
+                  scheduledStreamEntries.add(entry)
+                },
+                onSegmentUpdated = { generation, endTrackFrame, trimmedLeadingFrames ->
+                  val entry = entryRef
+                  if (entry != null && activeStreamTrackGeneration.get() == generation) {
+                    entry.trimmedLeadingFrames = trimmedLeadingFrames
+                    entry.endTrackFrame = maxOf(entry.startTrackFrame, endTrackFrame)
+                  }
+                },
+              )
+            if (wroteAudio) {
+              usedStreamingTrack = true
+              replyPlayedAudio.set(true)
+            }
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            Log.w(TAG, "Live Chat PCM playback segment failed", e)
+            prepared.pcmChannel.cancel()
+            firstReplyFailure.compareAndSet(null, e)
+          } finally {
+            prepared.playbackDone.complete(Unit)
+          }
         }
-      }
-      is LivePreparedTtsSegment.Direct -> {
-        if (usedStreamingTrack) {
-          pcmAudioPlayer.finishStream()
-          usedStreamingTrack = false
+        is LivePreparedTtsSegment.Direct -> {
+          if (usedStreamingTrack) {
+            pcmAudioPlayer.finishStream()
+            usedStreamingTrack = false
+          }
+          scheduledStreamEntries.clear()
+          activeStreamTrackGeneration.set(-1L)
+          pcmAudioPlayer.stopAndFlush()
+          prepared.completionJob.join()
+          LiveChatEchoCancellationBridge.setDirectPlaybackActive(false)
         }
-        pcmAudioPlayer.stopAndFlush()
-        prepared.completionJob.join()
-        LiveChatEchoCancellationBridge.setDirectPlaybackActive(false)
       }
     }
-  }
-  producerJob.join()
-  if (usedStreamingTrack) {
-    pcmAudioPlayer.finishStream()
+    producerJob.join()
+    if (usedStreamingTrack) {
+      pcmAudioPlayer.finishStream()
+    }
+    scheduledStreamEntries.clear()
+    activeStreamTrackGeneration.set(-1L)
+  } finally {
+    streamHighlightJob.cancel()
+    scheduledStreamEntries.clear()
+    activeStreamTrackGeneration.set(-1L)
   }
   if (!replyPlayedAudio.get()) {
     firstReplyFailure.get()?.let { throw it }
@@ -956,6 +1111,9 @@ internal fun LiveChatViewModel.resetTtsPlaybackState() {
     it.copy(
       isSpeakingTts = false,
       activeSpokenText = "",
+      activeSpokenWordIndex = null,
+      activeSpokenWordCharRange = null,
+      activeSpokenOffsetHint = 0,
     )
   }
 }

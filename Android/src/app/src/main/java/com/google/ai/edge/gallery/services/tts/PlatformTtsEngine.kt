@@ -32,8 +32,10 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -176,6 +178,7 @@ internal constructor(
   private val initDeferred = CompletableDeferred<Boolean>()
 
   private val activeCallbacks = ConcurrentHashMap<String, (TtsPlaybackEvent) -> Unit>()
+  private val activeWordRanges = ConcurrentHashMap<String, (IntRange) -> Unit>()
   private val activeErrors = ConcurrentHashMap<String, (Throwable) -> Unit>()
   private val activeCompletions = ConcurrentHashMap<String, () -> Unit>()
 
@@ -187,6 +190,11 @@ internal constructor(
     object : UtteranceProgressListener() {
       override fun onStart(utteranceId: String?) {
         utteranceId?.let { activeCallbacks[it]?.invoke(TtsPlaybackEvent.PLAYBACK_STARTED) }
+      }
+
+      override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+        if (start < 0 || end <= start) return
+        utteranceId?.let { activeWordRanges[it]?.invoke(start until end) }
       }
 
       override fun onDone(utteranceId: String?) {
@@ -266,6 +274,7 @@ internal constructor(
    */
   private fun cleanUp(utteranceId: String) {
     activeCallbacks.remove(utteranceId)
+    activeWordRanges.remove(utteranceId)
     activeErrors.remove(utteranceId)
     activeCompletions.remove(utteranceId)
     if (activeCallbacks.isEmpty()) {
@@ -438,6 +447,12 @@ internal constructor(
         TtsQueueMode.ADD -> TextToSpeech.QUEUE_ADD
       }
 
+    val wordRangeFlow =
+      MutableSharedFlow<IntRange>(
+        replay = 1,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+      )
     val flow = callbackFlow {
       _status.value = TtsServiceStatus.Synthesizing
       currentText = text
@@ -457,6 +472,9 @@ internal constructor(
       var finishedOrStopped = false
       activeCallbacks[utteranceId] = { event ->
         val unused = trySend(event)
+      }
+      activeWordRanges[utteranceId] = { range ->
+        wordRangeFlow.tryEmit(range)
       }
       activeErrors[utteranceId] = { error ->
         finishedOrStopped = true
@@ -499,7 +517,7 @@ internal constructor(
       }
     }
 
-    return TtsOutput.DirectPlayback(flow)
+    return TtsOutput.DirectPlayback(statusFlow = flow, wordRangeFlow = wordRangeFlow)
   }
 
   override fun pause() {
@@ -521,6 +539,7 @@ internal constructor(
 
     if (oldId != null) {
       activeCallbacks.remove(oldId)?.let { activeCallbacks[newId] = it }
+      activeWordRanges.remove(oldId)?.let { activeWordRanges[newId] = it }
       activeErrors.remove(oldId)?.let { activeErrors[newId] = it }
       activeCompletions.remove(oldId)?.let { activeCompletions[newId] = it }
     }
@@ -542,6 +561,7 @@ internal constructor(
     tts?.stop()
     val pendingCompletions = activeCompletions.values.toList()
     activeCallbacks.clear()
+    activeWordRanges.clear()
     activeErrors.clear()
     activeCompletions.clear()
     for (completion in pendingCompletions) {

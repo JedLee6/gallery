@@ -203,6 +203,16 @@ internal constructor(
     recoveryTargetBytes = recoveryPrebufferBytes
   }
 
+  /** Returns the current hardware playback head frame count if initialized for [expectedGeneration]. */
+  fun currentPlaybackHeadFrames(expectedGeneration: Long? = null): Long {
+    val sink =
+      synchronized(stateLock) {
+        if (expectedGeneration != null && playbackGeneration != expectedGeneration) return 0L
+        activeSink
+      } ?: return 0L
+    return if (sink.isInitialized) sink.playbackHeadFrames else 0L
+  }
+
   /**
    * Streams 16-bit mono PCM chunks from [pcmFlow] into the active sink without draining to zero
    * between consecutive segments, keeping audio continuous across sentences.
@@ -215,13 +225,37 @@ internal constructor(
   suspend fun playStream(
     pcmFlow: Flow<ByteArray>,
     shouldFlushOnEnd: () -> Boolean = { true },
+    onSegmentAnchor: (generation: Long, startTrackFrame: Long) -> Unit = { _, _ -> },
+    onSegmentUpdated: (generation: Long, endTrackFrame: Long, trimmedLeadingFrames: Long) -> Unit =
+      { _, _, _ -> },
   ): Boolean {
     val session = acquireOrCreateTrackSession()
     val sink = session.sink
     val expectedGeneration = session.generation
+    val segmentStartFrame =
+      synchronized(stateLock) {
+        if (playbackGeneration == expectedGeneration && activeSink === sink) {
+          cumulativeFramesWritten + (pendingPrebufferBytes.toLong() / LIVE_TTS_BYTES_PER_FRAME)
+        } else {
+          0L
+        }
+      }
+    onSegmentAnchor(expectedGeneration, segmentStartFrame)
     var trimmedSegmentHead = !session.isContinuationSegment
     var skippedLeadingSilentFrames = 0
     var totalBytesAccepted = 0L
+
+    fun notifySegmentUpdated() {
+      val queuedEndFrame =
+        synchronized(stateLock) {
+          if (playbackGeneration == expectedGeneration && activeSink === sink) {
+            cumulativeFramesWritten + (pendingPrebufferBytes.toLong() / LIVE_TTS_BYTES_PER_FRAME)
+          } else {
+            segmentStartFrame
+          }
+        }
+      onSegmentUpdated(expectedGeneration, queuedEndFrame, skippedLeadingSilentFrames.toLong())
+    }
 
     pcmFlow.collect { rawChunk ->
       currentCoroutineContext().ensureActive()
@@ -248,7 +282,10 @@ internal constructor(
             }
           }
         }
-      if (preparedChunk.isEmpty()) return@collect
+      if (preparedChunk.isEmpty()) {
+        notifySegmentUpdated()
+        return@collect
+      }
 
       val batch = queueOrFlushChunk(sink, expectedGeneration, preparedChunk) ?: return@collect
       if (batch.chunks.isNotEmpty()) {
@@ -261,6 +298,7 @@ internal constructor(
           )
         totalBytesAccepted += written
       }
+      notifySegmentUpdated()
     }
 
     // Flush remaining short/recovery audio at segment end unless a follow-up segment is already
@@ -268,6 +306,7 @@ internal constructor(
     if (shouldFlushOnEnd()) {
       val flushedTail = flushPendingPrebuffer(sink, expectedGeneration, startTrackIfNeeded = true)
       totalBytesAccepted += flushedTail
+      notifySegmentUpdated()
     }
 
     if (totalBytesAccepted > 0L) {

@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.services.tts
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Word-level timestamp span within a synthesized sentence, measured in 24 kHz mono PCM frames
@@ -50,6 +51,11 @@ sealed class TtsOutput {
    * The engine plays the audio itself and only reports progress.
    *
    * @property statusFlow Emits [TtsPlaybackEvent]s, then completes once playback has finished.
+   * @property wordRangeFlow Optional stream of active spoken character ranges within the utterance
+   *   text (e.g., from Android `UtteranceProgressListener.onRangeStart`), empty when unavailable.
    */
-  data class DirectPlayback(val statusFlow: Flow<TtsPlaybackEvent>) : TtsOutput()
+  data class DirectPlayback(
+    val statusFlow: Flow<TtsPlaybackEvent>,
+    val wordRangeFlow: Flow<IntRange> = emptyFlow(),
+  ) : TtsOutput()
 }
