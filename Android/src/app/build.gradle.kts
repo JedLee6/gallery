@@ -33,7 +33,7 @@ android {
   compileSdk { this.version = release(37) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.google.aiedge.gallery"
+    applicationId = "com.google.ai.edge.gallery.jedlee"
     minSdk = 31
     targetSdk = 37
     versionCode = 60
