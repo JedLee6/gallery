@@ -226,4 +226,30 @@ class LiveChatSpokenHighlightMatcherTest {
       )
     assertEquals(-48f, scrollUpDelta, 0.01f)
   }
+
+  @Test
+  fun resolveSafeLineIndex_clampsOutOfBoundsLineAndHandlesEmptyLayout() {
+    assertNull(
+      LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+        textLength = 0,
+        lineCount = 2,
+        targetOffset = 0,
+      ) { 0 }
+    )
+    assertNull(
+      LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+        textLength = 10,
+        lineCount = 0,
+        targetOffset = 5,
+      ) { 0 }
+    )
+    // Out-of-bounds line index (e.g. stale lineIndex=2 when layout only has [0, 2)) clamps cleanly.
+    val clamped =
+      LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+        textLength = 20,
+        lineCount = 2,
+        targetOffset = 25,
+      ) { 2 }
+    assertEquals(1, clamped)
+  }
 }

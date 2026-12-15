@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.services.asr
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,5 +50,30 @@ class EchoCancelledAudioCaptureTest {
     assertTrue(moderateLevel > veryQuietLevel)
     assertTrue(moderateLevel <= fullScaleLevel)
     assertTrue(fullScaleLevel <= 1f)
+  }
+
+  @Test
+  fun voiceCommunicationAudioEffects_afterReleaseOrIllegalState_returnsFalseSafely() {
+    var shouldThrow = false
+    val effects =
+      VoiceCommunicationAudioEffects(
+        acousticEchoCanceler = null,
+        noiseSuppressor = null,
+        readAecEnabled = {
+          if (shouldThrow) throw IllegalStateException("getEnabled() called on uninitialized AudioEffect")
+          true
+        },
+      )
+
+    assertTrue(effects.isHardwareAecEnabled)
+
+    // Uninitialized / broken AudioEffect state must not propagate IllegalStateException.
+    shouldThrow = true
+    assertFalse(effects.isHardwareAecEnabled)
+
+    // Releasing must short-circuit isHardwareAecEnabled to false even if native getter would succeed.
+    shouldThrow = false
+    effects.release()
+    assertFalse(effects.isHardwareAecEnabled)
   }
 }

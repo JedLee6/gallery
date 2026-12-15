@@ -140,6 +140,21 @@ internal object LiveChatSpokenHighlightMatcher {
   }
 
   /**
+   * Resolves a safe line index within `[0, lineCount)` for [targetOffset] in text of length
+   * [textLength], or returns `null` when text/layout has no lines.
+   */
+  fun resolveSafeLineIndex(
+    textLength: Int,
+    lineCount: Int,
+    targetOffset: Int,
+    lineForOffset: (Int) -> Int,
+  ): Int? {
+    if (textLength <= 0 || lineCount <= 0) return null
+    val safeOffset = targetOffset.coerceIn(0, textLength - 1)
+    return lineForOffset(safeOffset).coerceIn(0, lineCount - 1)
+  }
+
+  /**
    * Computes the vertical scroll delta (in pixels) needed to keep an active highlighted line in
    * view with room below it for subsequent text.
    *

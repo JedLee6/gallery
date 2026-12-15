@@ -886,19 +886,19 @@ private fun LiveChatTranscriptBubble(
         val activeLine =
           activeTargetOffset?.let { offset ->
             textLayoutResult?.let { layout ->
-              val textLength = layout.layoutInput.text.length
-              if (textLength > 0) {
-                layout.getLineForOffset(offset.coerceIn(0, textLength - 1))
-              } else {
-                null
-              }
+              LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+                textLength = layout.layoutInput.text.length,
+                lineCount = layout.lineCount,
+                targetOffset = offset,
+                lineForOffset = layout::getLineForOffset,
+              )
             }
           }
         val currentTargetOffset by rememberUpdatedState(activeTargetOffset)
         val currentOnHighlightLineBounds by rememberUpdatedState(onActiveHighlightLineBounds)
 
         LaunchedEffect(turn.id, activeLine, activeLine != null) {
-          val lineIndex = activeLine ?: return@LaunchedEffect
+          if (activeLine == null) return@LaunchedEffect
           val targetOffset = currentTargetOffset ?: return@LaunchedEffect
           val (layout, coords) =
             snapshotFlow { textLayoutResult to textCoordinates }
@@ -910,10 +910,13 @@ private fun LiveChatTranscriptBubble(
                 }
               }
               .first()
-          val textLength = layout.layoutInput.text.length
-          if (textLength <= 0) return@LaunchedEffect
           val resolvedLine =
-            layout.getLineForOffset(targetOffset.coerceIn(0, textLength - 1)).coerceAtLeast(lineIndex)
+            LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+              textLength = layout.layoutInput.text.length,
+              lineCount = layout.lineCount,
+              targetOffset = targetOffset,
+              lineForOffset = layout::getLineForOffset,
+            ) ?: return@LaunchedEffect
           val lineTopInRootY = coords.positionInRoot().y + layout.getLineTop(resolvedLine)
           val lineBottomInRootY = coords.positionInRoot().y + layout.getLineBottom(resolvedLine)
           currentOnHighlightLineBounds(lineTopInRootY, lineBottomInRootY)

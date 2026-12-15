@@ -47,11 +47,20 @@ private const val SHORT_NORMALIZATION_DIVISOR = 32768.0f
 internal class VoiceCommunicationAudioEffects(
   val acousticEchoCanceler: AcousticEchoCanceler?,
   val noiseSuppressor: NoiseSuppressor?,
+  private val readAecEnabled: () -> Boolean = { acousticEchoCanceler?.enabled == true },
 ) {
+  @Volatile private var released: Boolean = false
+
   val isHardwareAecEnabled: Boolean
-    get() = acousticEchoCanceler?.enabled == true
+    get() =
+      if (released) {
+        false
+      } else {
+        runCatching { readAecEnabled() }.getOrDefault(false)
+      }
 
   fun release() {
+    released = true
     runCatching { acousticEchoCanceler?.release() }
     runCatching { noiseSuppressor?.release() }
   }
@@ -86,10 +95,12 @@ internal fun attachVoiceCommunicationEffects(audioSessionId: Int): VoiceCommunic
     } else {
       null
     }
+  val aecEnabled = runCatching { aec?.enabled }.getOrNull()
+  val nsEnabled = runCatching { ns?.enabled }.getOrNull()
   Log.d(
     TAG,
     "Attached voice-communication effects: aecAvailable=${AcousticEchoCanceler.isAvailable()}," +
-      " aecEnabled=${aec?.enabled}, nsEnabled=${ns?.enabled}",
+      " aecEnabled=$aecEnabled, nsEnabled=$nsEnabled",
   )
   return VoiceCommunicationAudioEffects(acousticEchoCanceler = aec, noiseSuppressor = ns)
 }
