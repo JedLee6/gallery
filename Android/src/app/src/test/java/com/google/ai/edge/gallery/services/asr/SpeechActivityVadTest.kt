@@ -89,7 +89,7 @@ class SpeechActivityVadTest {
     assertEquals(3, fed.size)
     assertTrue(vad.isActive)
 
-    // Hangover feeds trailing silence chunks (default 5), then emits EndSegment on the 6th.
+    // Hangover feeds trailing silence chunks (default 10), then emits EndSegment on the 11th.
     repeat(SpeechActivityVad.DEFAULT_HANGOVER_CHUNKS) {
       assertTrue(vad.processChunk(FloatArray(1_600)) is SpeechVadDecision.Feed)
       assertTrue(vad.isActive)
@@ -109,6 +109,30 @@ class SpeechActivityVadTest {
     assertEquals(SpeechVadDecision.Skip, vad.processChunk(briefDip))
     val openDecision = vad.processChunk(speech2)
     assertTrue(openDecision is SpeechVadDecision.Feed)
+    assertTrue(vad.isActive)
+  }
+
+  @Test
+  fun activeSpeechWithFricativesAndBriefPause_continuesWithoutSplittingSegment() {
+    val vad = SpeechActivityVad()
+    assertEquals(SpeechVadDecision.Skip, vad.processChunk(voicedSpeechChunk(amplitude = 0.07f)))
+    assertTrue(vad.processChunk(voicedSpeechChunk(amplitude = 0.07f)) is SpeechVadDecision.Feed)
+    assertTrue(vad.isActive)
+
+    // Unvoiced fricatives/sibilants (high frequency / ZCR > 0.42) mid-sentence must stay active
+    // even across more than 10 consecutive chunks without prematurely triggering EndSegment.
+    val fricativeChunk = voicedSpeechChunk(amplitude = 0.015f, freqHz = 4500.0)
+    repeat(15) {
+      val decision = vad.processChunk(fricativeChunk)
+      assertTrue(decision is SpeechVadDecision.Feed)
+      assertTrue(vad.isActive)
+    }
+
+    // Brief 700ms pause (below 1.0s hangover) followed by speech must stay in the same segment.
+    repeat(7) {
+      assertTrue(vad.processChunk(quietNoiseChunk()) is SpeechVadDecision.Feed)
+    }
+    assertTrue(vad.processChunk(voicedSpeechChunk(amplitude = 0.06f)) is SpeechVadDecision.Feed)
     assertTrue(vad.isActive)
   }
 }

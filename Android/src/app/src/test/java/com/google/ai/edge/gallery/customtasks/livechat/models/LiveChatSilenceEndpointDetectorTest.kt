@@ -103,4 +103,33 @@ class LiveChatSilenceEndpointDetectorTest {
     // Past maxAmplitudeExtensionAfterTranscriptMs (1000 + 1500 = 2500), amplitude can no longer hold turn.
     assertFalse(detector.onAudioAmplitude(level = 0.75f, hasPendingTranscript = true, nowMs = 2_600L))
   }
+
+  @Test
+  fun continuousConversationalSpeechBeyondShortGap_keepsExtendingAcrossStatefulAsrWindows() {
+    val detector = LiveChatSilenceEndpointDetector()
+
+    // Initial transcript arrives at t=1_000ms (e.g., first decoded chunk of a 5s stateful Parakeet window).
+    assertTrue(detector.onUserTranscriptUpdated("i would like to explain", nowMs = 1_000L))
+
+    // User keeps speaking continuously for 5 seconds at conversational VOICE_COMMUNICATION level
+    // (0.24f..0.38f) before Parakeet emits the next transcript update.
+    var extendedCount = 0
+    for (step in 1..50) {
+      val nowMs = 1_000L + step * 100L
+      val level = if (step % 3 == 0) 0.24f else 0.34f
+      if (detector.onAudioAmplitude(level = level, hasPendingTranscript = true, nowMs = nowMs)) {
+        extendedCount++
+      }
+      assertTrue(
+        "Turn should not auto-submit while user speaks continuously at t=$nowMs",
+        detector.remainingDelayMs(nowMs) > 0L,
+      )
+    }
+    assertTrue(extendedCount > 0)
+    assertEquals(1_250L, detector.remainingDelayMs(nowMs = 6_000L))
+
+    // Once the user genuinely stops speaking (quiet frames), submit countdown expires after 1_250ms.
+    assertFalse(detector.onAudioAmplitude(level = 0.04f, hasPendingTranscript = true, nowMs = 6_200L))
+    assertEquals(0L, detector.remainingDelayMs(nowMs = 7_250L))
+  }
 }

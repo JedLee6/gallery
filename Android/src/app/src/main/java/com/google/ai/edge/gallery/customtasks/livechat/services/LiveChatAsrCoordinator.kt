@@ -45,7 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
-private const val ASR_FINALIZE_TIMEOUT_MS = 1_500L
+private const val ASR_FINALIZE_TIMEOUT_MS = 3_000L
 
 internal fun LiveChatViewModel.prepareAsrEngine() {
   updateUiState {

@@ -112,7 +112,15 @@ internal class SpeechActivityVad(
       }
 
       State.ACTIVE -> {
-        if (isSpeechLike) {
+        val activeEnergyThreshold =
+          maxOf(minSpeechRms * ACTIVE_CONTINUE_RMS_FACTOR, noiseFloorRms * ACTIVE_CONTINUE_SNR_FACTOR)
+        // Once speech has confirmed onset, allow unvoiced fricatives/consonants (higher ZCR or
+        // diffRatio) and softer continuous syllables to keep the segment open until true silence.
+        val continuesSpeech =
+          isSpeechLike ||
+            (features.rms >= activeEnergyThreshold &&
+              features.crestFactor <= MAX_ACTIVE_CREST_FACTOR)
+        if (continuesSpeech) {
           silenceChunks = 0
           SpeechVadDecision.Feed(listOf(samples))
         } else {
@@ -187,8 +195,14 @@ internal class SpeechActivityVad(
     // never open ASR while brief stop-consonant dips do not block real words.
     const val DEFAULT_REQUIRED_ONSET_CHUNKS = 2
     const val ONSET_WINDOW_CHUNKS = 3
-    const val DEFAULT_HANGOVER_CHUNKS = 6
+    // 1.0 s hangover prevents brief mid-utterance pauses or breaths from resetting stateful 5s
+    // ASR streams while still finalizing before Live Chat's 1.25 s end-of-turn auto-submit.
+    const val DEFAULT_HANGOVER_CHUNKS = 10
     const val DEFAULT_PRE_ROLL_CHUNKS = 3
+
+    private const val ACTIVE_CONTINUE_RMS_FACTOR = 0.70f
+    private const val ACTIVE_CONTINUE_SNR_FACTOR = 1.40f
+    private const val MAX_ACTIVE_CREST_FACTOR = 8.5f
 
     private const val INITIAL_NOISE_FLOOR_RMS = 0.003f
     private const val MIN_NOISE_FLOOR_RMS = 0.002f
