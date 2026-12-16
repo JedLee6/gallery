@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+import java.io.File
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -53,12 +55,47 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  val keystoreProperties = Properties()
+  val keystorePropertiesFile = rootProject.file("keystore.properties")
+  if (keystorePropertiesFile.isFile) {
+    keystorePropertiesFile.reader(Charsets.UTF_8).use { keystoreProperties.load(it) }
+  }
+
+  fun signingValue(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+      ?: keystoreProperties.getProperty(propKey)?.trim()?.takeIf { it.isNotBlank() }
+
+  val releaseStorePath = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")
+  val releaseStorePassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+  val releaseKeyAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
+  val releaseKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+  val releaseStoreFile =
+    releaseStorePath?.let { path -> File(path).takeIf { it.isAbsolute } ?: rootProject.file(path) }
+  val hasReleaseSigning =
+    releaseStoreFile?.isFile == true &&
+      releaseStorePassword != null &&
+      releaseKeyAlias != null &&
+      releaseKeyPassword != null
+
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = releaseStoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("debug")
+      signingConfig =
+        if (hasReleaseSigning) signingConfigs.getByName("release")
+        else signingConfigs.getByName("debug")
     }
   }
   compileOptions {
