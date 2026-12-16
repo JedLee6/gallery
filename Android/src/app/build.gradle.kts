@@ -48,12 +48,15 @@ android {
 
     buildConfigField("String", "FEEDBACK_API_KEY", "\"\"")
 
+    ndk { abiFilters += listOf("arm64-v8a") }
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
   buildTypes {
     release {
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("debug")
     }
