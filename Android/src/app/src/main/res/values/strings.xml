@@ -2352,6 +2352,8 @@
   <string name="livechat_cd_send_now" translatable="true" description="Content description for sending the spoken transcript immediately. [CHAR_LIMIT=30]">Send now</string>
   <string name="livechat_cd_interrupt" translatable="true" description="Content description for interrupting the speaking AI manually. [CHAR_LIMIT=30]">Interrupt assistant</string>
   <string name="livechat_cd_toggle_camera" translatable="true" description="Content description for toggling the live camera in Live Chat. [CHAR_LIMIT=30]">Toggle camera</string>
+  <string name="livechat_cd_show_subtitles" translatable="true" description="Content description for showing chat bubbles as subtitles in Live Chat. [CHAR_LIMIT=30]">Show subtitles</string>
+  <string name="livechat_cd_hide_subtitles" translatable="true" description="Content description for hiding chat bubbles in Live Chat. [CHAR_LIMIT=30]">Hide subtitles</string>
   <string name="livechat_cd_flip_camera" translatable="true" description="Content description for switching front/back camera in Live Chat. [CHAR_LIMIT=30]">Switch camera</string>
   <string name="livechat_cd_toggle_keyboard" translatable="true" description="Content description for toggling text input in Live Chat. [CHAR_LIMIT=30]">Type message</string>
   <string name="livechat_cd_new_session" translatable="true" description="Content description for starting a new Live Chat session. [CHAR_LIMIT=30]">New conversation</string>

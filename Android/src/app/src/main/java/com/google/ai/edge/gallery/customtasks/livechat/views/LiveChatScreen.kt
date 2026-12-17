@@ -56,6 +56,8 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SubtitlesOff
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Button
@@ -152,9 +154,18 @@ fun LiveChatScreen(
   val openMicPermissionSettings = rememberOpenAppPermissionSettings(PermissionAccessKind.MICROPHONE)
 
   var showTextInput by rememberSaveable { mutableStateOf(false) }
+  var showSubtitles by rememberSaveable { mutableStateOf(true) }
   var textDraft by rememberSaveable { mutableStateOf("") }
   var isCameraDeniedInView by remember { mutableStateOf(false) }
   var autoStartedForModel by remember { mutableStateOf(false) }
+  val isCameraActive = selectedModel.supportImage && uiState.isCameraEnabled
+  val showChatBubbles = !isCameraActive || showSubtitles
+
+  LaunchedEffect(uiState.isCameraEnabled) {
+    if (!uiState.isCameraEnabled) {
+      showSubtitles = true
+    }
+  }
 
   val snackbarHostState = remember { SnackbarHostState() }
 
@@ -265,8 +276,8 @@ fun LiveChatScreen(
       (if (hasStreamingAssistant) 1 else 0) +
       (if (uiState.liveTranscript.isNotBlank()) 1 else 0)
 
-  LaunchedEffect(displayTranscriptItemsCount) {
-    if (displayTranscriptItemsCount > 0) {
+  LaunchedEffect(showChatBubbles, displayTranscriptItemsCount) {
+    if (showChatBubbles && displayTranscriptItemsCount > 0) {
       transcriptListState.animateScrollToItem(displayTranscriptItemsCount - 1)
     }
   }
@@ -289,7 +300,7 @@ fun LiveChatScreen(
           )
     ) {
       // Optional live camera backdrop when vision-capable model is selected and enabled.
-      if (selectedModel.supportImage && uiState.isCameraEnabled) {
+      if (isCameraActive) {
         val cameraSelector =
           if (uiState.useFrontCamera) {
             CameraSelector.DEFAULT_FRONT_CAMERA
@@ -364,70 +375,78 @@ fun LiveChatScreen(
             )
           }
         } else {
-          LazyColumn(
-            state = transcriptListState,
-            modifier =
-              Modifier.weight(1f)
-                .fillMaxWidth()
-                .nestedScroll(transcriptUserScrollConnection)
-                .onGloballyPositioned { transcriptListCoordinates = it },
-            contentPadding = PaddingValues(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            items(items = uiState.turns, key = { it.id }) { turn ->
-              val isActiveSpokenTurn = turn.id == activeSpokenTurnId
-              LiveChatTranscriptBubble(
-                turn = turn,
-                overCamera = selectedModel.supportImage && uiState.isCameraEnabled,
-                activeSpokenText = if (isActiveSpokenTurn) uiState.activeSpokenText else "",
-                activeSpokenWordIndex =
-                  if (isActiveSpokenTurn) uiState.activeSpokenWordIndex else null,
-                activeSpokenWordCharRange =
-                  if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
-                activeSpokenOffsetHint =
-                  if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
-                onActiveHighlightLineBounds = { topY, bottomY ->
-                  highlightScrollRequests.trySend(topY to bottomY)
-                },
-              )
-            }
-            if (hasStreamingAssistant) {
-              val isActiveSpokenTurn = activeSpokenTurnId == "streaming_assistant"
-              item(key = "streaming_assistant") {
-                LiveChatTranscriptBubble(
-                  turn =
-                    LiveChatTurn(
-                      id = "streaming_assistant",
-                      isUser = false,
-                      text = uiState.assistantDialogue,
-                    ),
-                  overCamera = selectedModel.supportImage && uiState.isCameraEnabled,
-                  isStreaming = true,
-                  activeSpokenText = if (isActiveSpokenTurn) uiState.activeSpokenText else "",
-                  activeSpokenWordIndex =
-                    if (isActiveSpokenTurn) uiState.activeSpokenWordIndex else null,
-                  activeSpokenWordCharRange =
-                    if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
-                  activeSpokenOffsetHint =
-                    if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
-                  onActiveHighlightLineBounds = { topY, bottomY ->
-                    highlightScrollRequests.trySend(topY to bottomY)
-                  },
-                )
-              }
-            }
-            if (uiState.liveTranscript.isNotBlank()) {
-              item(key = "live_user_partial") {
-                LiveChatTranscriptBubble(
-                  turn =
-                    LiveChatTurn(
-                      id = "live_user_partial",
-                      isUser = true,
-                      text = uiState.liveTranscript,
-                    ),
-                  overCamera = selectedModel.supportImage && uiState.isCameraEnabled,
-                  isStreaming = true,
-                )
+          Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            androidx.compose.animation.AnimatedVisibility(
+              visible = showChatBubbles,
+              enter = fadeIn(),
+              exit = fadeOut(),
+              modifier = Modifier.fillMaxSize(),
+            ) {
+              LazyColumn(
+                state = transcriptListState,
+                modifier =
+                  Modifier.fillMaxSize()
+                    .nestedScroll(transcriptUserScrollConnection)
+                    .onGloballyPositioned { transcriptListCoordinates = it },
+                contentPadding = PaddingValues(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                items(items = uiState.turns, key = { it.id }) { turn ->
+                  val isActiveSpokenTurn = turn.id == activeSpokenTurnId
+                  LiveChatTranscriptBubble(
+                    turn = turn,
+                    overCamera = isCameraActive,
+                    activeSpokenText = if (isActiveSpokenTurn) uiState.activeSpokenText else "",
+                    activeSpokenWordIndex =
+                      if (isActiveSpokenTurn) uiState.activeSpokenWordIndex else null,
+                    activeSpokenWordCharRange =
+                      if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
+                    activeSpokenOffsetHint =
+                      if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
+                    onActiveHighlightLineBounds = { topY, bottomY ->
+                      highlightScrollRequests.trySend(topY to bottomY)
+                    },
+                  )
+                }
+                if (hasStreamingAssistant) {
+                  val isActiveSpokenTurn = activeSpokenTurnId == "streaming_assistant"
+                  item(key = "streaming_assistant") {
+                    LiveChatTranscriptBubble(
+                      turn =
+                        LiveChatTurn(
+                          id = "streaming_assistant",
+                          isUser = false,
+                          text = uiState.assistantDialogue,
+                        ),
+                      overCamera = isCameraActive,
+                      isStreaming = true,
+                      activeSpokenText = if (isActiveSpokenTurn) uiState.activeSpokenText else "",
+                      activeSpokenWordIndex =
+                        if (isActiveSpokenTurn) uiState.activeSpokenWordIndex else null,
+                      activeSpokenWordCharRange =
+                        if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
+                      activeSpokenOffsetHint =
+                        if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
+                      onActiveHighlightLineBounds = { topY, bottomY ->
+                        highlightScrollRequests.trySend(topY to bottomY)
+                      },
+                    )
+                  }
+                }
+                if (uiState.liveTranscript.isNotBlank()) {
+                  item(key = "live_user_partial") {
+                    LiveChatTranscriptBubble(
+                      turn =
+                        LiveChatTurn(
+                          id = "live_user_partial",
+                          isUser = true,
+                          text = uiState.liveTranscript,
+                        ),
+                      overCamera = isCameraActive,
+                      isStreaming = true,
+                    )
+                  }
+                }
               }
             }
           }
@@ -451,6 +470,7 @@ fun LiveChatScreen(
         LiveChatControlDock(
           uiState = uiState,
           supportsVision = selectedModel.supportImage,
+          showSubtitles = showSubtitles,
           cameraPermissionDenied = isCameraDeniedInView && cameraPermission.isDenied,
           onToggleMic = {
             if (!micPermission.isGranted) {
@@ -460,6 +480,7 @@ fun LiveChatScreen(
             }
           },
           onInterruptOrSendNow = { viewModel.interruptOrSendNow() },
+          onToggleSubtitles = { showSubtitles = !showSubtitles },
           onToggleCamera = {
             if (uiState.isCameraEnabled) {
               viewModel.setCameraEnabled(false)
@@ -733,13 +754,20 @@ private fun LiveChatTextComposer(
 private fun LiveChatControlDock(
   uiState: LiveChatUiState,
   supportsVision: Boolean,
+  showSubtitles: Boolean,
   cameraPermissionDenied: Boolean,
   onToggleMic: () -> Unit,
   onInterruptOrSendNow: () -> Unit,
+  onToggleSubtitles: () -> Unit,
   onToggleCamera: () -> Unit,
   onFlipCamera: () -> Unit,
   onToggleKeyboard: () -> Unit,
 ) {
+  val isCameraActive = supportsVision && uiState.isCameraEnabled
+  val dockHorizontalPadding = if (isCameraActive) 12.dp else 14.dp
+  val dockButtonSpacing = if (isCameraActive) 6.dp else 12.dp
+  val secondaryButtonModifier = if (isCameraActive) Modifier.size(40.dp) else Modifier
+
   Surface(
     shape = RoundedCornerShape(999.dp),
     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
@@ -747,12 +775,32 @@ private fun LiveChatControlDock(
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
   ) {
     Row(
-      modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+      modifier = Modifier.padding(horizontal = dockHorizontalPadding, vertical = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      horizontalArrangement = Arrangement.spacedBy(dockButtonSpacing),
     ) {
       if (supportsVision) {
-        IconButton(onClick = onToggleCamera) {
+        if (uiState.isCameraEnabled) {
+          IconButton(onClick = onToggleSubtitles, modifier = secondaryButtonModifier) {
+            Icon(
+              imageVector =
+                if (showSubtitles) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
+              contentDescription =
+                if (showSubtitles) {
+                  stringResource(R.string.livechat_cd_hide_subtitles)
+                } else {
+                  stringResource(R.string.livechat_cd_show_subtitles)
+                },
+              tint =
+                if (showSubtitles) {
+                  MaterialTheme.colorScheme.primary
+                } else {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+          }
+        }
+        IconButton(onClick = onToggleCamera, modifier = secondaryButtonModifier) {
           Icon(
             imageVector =
               if (uiState.isCameraEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
@@ -766,7 +814,7 @@ private fun LiveChatControlDock(
           )
         }
         if (uiState.isCameraEnabled) {
-          IconButton(onClick = onFlipCamera) {
+          IconButton(onClick = onFlipCamera, modifier = secondaryButtonModifier) {
             Icon(
               imageVector = Icons.Rounded.Cameraswitch,
               contentDescription = stringResource(R.string.livechat_cd_flip_camera),
@@ -845,6 +893,7 @@ private fun LiveChatControlDock(
       if (uiState.isSpeakingTts || uiState.isRunningInference) {
         FilledIconButton(
           onClick = onInterruptOrSendNow,
+          modifier = secondaryButtonModifier,
           colors =
             IconButtonDefaults.filledIconButtonColors(
               containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -857,7 +906,7 @@ private fun LiveChatControlDock(
           )
         }
       } else if (uiState.isRecordingAsr && uiState.liveTranscript.isNotBlank()) {
-        FilledIconButton(onClick = onInterruptOrSendNow) {
+        FilledIconButton(onClick = onInterruptOrSendNow, modifier = secondaryButtonModifier) {
           Icon(
             imageVector = Icons.AutoMirrored.Rounded.Send,
             contentDescription = stringResource(R.string.livechat_cd_send_now),
@@ -865,7 +914,7 @@ private fun LiveChatControlDock(
         }
       }
 
-      IconButton(onClick = onToggleKeyboard) {
+      IconButton(onClick = onToggleKeyboard, modifier = secondaryButtonModifier) {
         Icon(
           imageVector = Icons.Rounded.Keyboard,
           contentDescription = stringResource(R.string.livechat_cd_toggle_keyboard),
