@@ -2331,6 +2331,14 @@
   <string name="livechat_status_ready" translatable="true" description="Status label when Live Chat is ready to start. [CHAR_LIMIT=30]">Ready</string>
   <string name="livechat_status_error" translatable="true" description="Status label when Live Chat encountered a speech engine error. [CHAR_LIMIT=30]">Speech engine unavailable</string>
   <string name="livechat_listening_hint" translatable="true" description="Hint shown while Live Chat is listening and no words have been heard yet. [CHAR_LIMIT=60]">Start speaking naturally…</string>
+  <string name="livechat_greeting_1" translatable="true" description="Short spoken greeting when entering Live Chat (variant 1). [CHAR_LIMIT=60]">Hi, talk to me to start.</string>
+  <string name="livechat_greeting_2" translatable="true" description="Short spoken greeting when entering Live Chat (variant 2). [CHAR_LIMIT=60]">Hey there, I\'m listening.</string>
+  <string name="livechat_greeting_3" translatable="true" description="Short spoken greeting when entering Live Chat (variant 3). [CHAR_LIMIT=60]">Hi! What\'s on your mind?</string>
+  <string name="livechat_greeting_4" translatable="true" description="Short spoken greeting when entering Live Chat (variant 4). [CHAR_LIMIT=60]">Hello, I\'m all ears.</string>
+  <string name="livechat_greeting_5" translatable="true" description="Short spoken greeting when entering Live Chat (variant 5). [CHAR_LIMIT=60]">Hey, just start talking.</string>
+  <string name="livechat_greeting_6" translatable="true" description="Short spoken greeting when entering Live Chat (variant 6). [CHAR_LIMIT=60]">Hi there, ready when you are.</string>
+  <string name="livechat_greeting_7" translatable="true" description="Short spoken greeting when entering Live Chat (variant 7). [CHAR_LIMIT=60]">Hello! Say something to begin.</string>
+  <string name="livechat_greeting_8" translatable="true" description="Short spoken greeting when entering Live Chat (variant 8). [CHAR_LIMIT=60]">Hey, I\'m here. Let\'s chat.</string>
   <string name="livechat_speaking_interrupt_hint" translatable="true" description="Hint shown while the AI is speaking, explaining that the user can interrupt by speaking. [CHAR_LIMIT=65]">Speak anytime to interrupt</string>
   <string name="livechat_paused_hint" translatable="true" description="Hint shown while Live Chat is paused. [CHAR_LIMIT=55]">Tap mic to resume live chat</string>
   <string name="livechat_aec_badge" translatable="true" description="Badge indicating echo cancellation is active while AI speaks. [CHAR_LIMIT=40]">Echo cancellation on</string>

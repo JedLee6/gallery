@@ -181,6 +181,15 @@ fun LiveChatScreen(
     }
   }
 
+  // Greet the user aloud once the page is ready. Deferred until the TTS engine is warmed up so the
+  // greeting never competes with the initialization overlay; guarded in the ViewModel so returning
+  // from the background or re-warming an engine does not repeat it.
+  LaunchedEffect(isSubsystemsReady) {
+    if (isSubsystemsReady && !uiState.hasSpeechEngineError) {
+      viewModel.playEntryGreeting()
+    }
+  }
+
   LaunchedEffect(uiState.errorMessage) {
     val msg = uiState.errorMessage
     if (!msg.isNullOrBlank()) {

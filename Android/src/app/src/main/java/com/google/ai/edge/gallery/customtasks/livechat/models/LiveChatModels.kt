@@ -31,6 +31,7 @@ import javax.inject.Singleton
 
 private const val PREFS_NAME = "live_chat_prefs"
 private const val KEY_SYSTEM_PROMPT_OVERRIDE = "live_chat_system_prompt_override"
+private const val KEY_LAST_ENTRY_GREETING = "live_chat_last_entry_greeting"
 
 const val DEFAULT_LIVE_CHAT_SYSTEM_PROMPT =
   "You are a helpful, friendly, and natural voice assistant in a real-time live conversation. " +
@@ -221,5 +222,12 @@ constructor(@ApplicationContext private val context: Context) {
         putString(KEY_SYSTEM_PROMPT_OVERRIDE, prompt)
       }
     }
+  }
+
+  /** Last spoken entry greeting, used to avoid repeating the same line on consecutive entries. */
+  fun getLastEntryGreeting(): String? = prefs.getString(KEY_LAST_ENTRY_GREETING, null)
+
+  fun saveLastEntryGreeting(greeting: String) {
+    prefs.edit { putString(KEY_LAST_ENTRY_GREETING, greeting) }
   }
 }

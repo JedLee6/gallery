@@ -23,6 +23,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.DEFAULT_LIVE_CHAT_SYSTEM_PROMPT
+import com.google.ai.edge.gallery.customtasks.livechat.models.LIVE_CHAT_GREETING_RES_IDS
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatGreetingPicker
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatLanguageFormatter
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPreferencesStore
@@ -198,6 +200,7 @@ constructor(
   private val latestCameraBitmapRef = AtomicReference<Bitmap?>(null)
   private val pendingCameraFrameDeferred = AtomicReference<CompletableDeferred<Bitmap?>?>(null)
   private var onRunningStateChangedCallback: (Boolean) -> Unit = {}
+  @Volatile private var entryGreetingPlayed: Boolean = false
 
   init {
     viewModelScope.launch {
@@ -330,6 +333,47 @@ constructor(
     } else if (state.phase != LiveChatPhase.WARMING && !state.isLiveSessionActive) {
       _uiState.update { it.copy(phase = LiveChatPhase.WARMING) }
     }
+  }
+
+  /**
+   * Speaks a short random greeting when the user first enters the Live Chat page.
+   *
+   * The greeting goes through the same streaming TTS pipeline as a normal AI reply, so it is
+   * registered as spoken text for echo cancellation and highlighted word-by-word in the transcript.
+   * It only plays once per page entry (ViewModel lifetime) and only after the TTS engine is ready,
+   * so it never overlaps the warm-up overlay or an in-flight AI turn.
+   */
+  fun playEntryGreeting() {
+    if (entryGreetingPlayed) return
+    val state = _uiState.value
+    if (
+      state.ttsReadiness != SpeechEngineReadiness.READY ||
+        state.hasSpeechEngineError ||
+        state.isRunningInference ||
+        state.isSpeakingTts
+    ) {
+      return
+    }
+    val greetings = LIVE_CHAT_GREETING_RES_IDS.map { preferencesStore.getString(it) }
+    val greeting =
+      LiveChatGreetingPicker.pick(greetings, previous = preferencesStore.getLastEntryGreeting())
+        ?: return
+    entryGreetingPlayed = true
+    preferencesStore.saveLastEntryGreeting(greeting)
+
+    _uiState.update {
+      it.copy(
+        turns =
+          it.turns +
+            LiveChatTurn(id = UUID.randomUUID().toString(), isUser = false, text = greeting)
+      )
+    }
+    // Establish the communication audio route before playback so speaker routing and the AEC
+    // reference are ready even when microphone permission has not been granted yet.
+    audioSessionController.activate()
+    startStreamingTts()
+    enqueueTtsSegment(LiveChatTtsSegment(text = greeting))
+    finishStreamingTts()
   }
 
   /** Starts or unmutes the full-duplex Live Chat microphone with echo cancellation active. */
