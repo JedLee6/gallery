@@ -80,6 +80,15 @@ jobs:
           cp "Android/src/app/build/outputs/apk/release/app-release.apk" "dist/edge-gallery-${TAG_NAME}.apk"
           (cd dist && sha256sum "edge-gallery-${TAG_NAME}.apk" > "edge-gallery-${TAG_NAME}.apk.sha256")
 
+      - name: Verify release APK
+        shell: bash
+        run: |
+          APK="dist/edge-gallery-${RELEASE_TAG}.apk"
+          python3 -c "import zipfile, sys; bad = zipfile.ZipFile('${APK}').testzip(); sys.exit(1 if bad else 0)"
+          BUILD_TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)"
+          "${BUILD_TOOLS_DIR}/zipalign" -c -v 4 "${APK}" > /dev/null
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${APK}"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
