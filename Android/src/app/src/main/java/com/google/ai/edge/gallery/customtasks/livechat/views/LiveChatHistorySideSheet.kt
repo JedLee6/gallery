@@ -43,11 +43,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,6 +83,7 @@ import com.google.ai.edge.gallery.ui.common.SideSheetDialog
 @Composable
 fun LiveChatHistorySideSheet(
   sessions: List<LiveChatHistorySession>,
+  onNewChatClicked: () -> Unit,
   onDeleteSession: (String) -> Unit,
   onDeleteAllSessions: () -> Unit,
   onDismissRequest: () -> Unit,
@@ -89,6 +92,7 @@ fun LiveChatHistorySideSheet(
   SideSheetDialog(onDismissed = onDismissRequest) { requestDismiss ->
     LiveChatHistorySideSheetContent(
       sessions = sessions,
+      onNewChatClicked = onNewChatClicked,
       onDeleteSession = onDeleteSession,
       onDeleteAllSessions = onDeleteAllSessions,
       onDismissRequest = requestDismiss,
@@ -106,6 +110,7 @@ fun LiveChatHistorySideSheet(
 @Composable
 private fun LiveChatHistorySideSheetContent(
   sessions: List<LiveChatHistorySession>,
+  onNewChatClicked: () -> Unit,
   onDeleteSession: (String) -> Unit,
   onDeleteAllSessions: () -> Unit,
   onDismissRequest: () -> Unit,
@@ -139,6 +144,29 @@ private fun LiveChatHistorySideSheetContent(
           imageVector = Icons.Rounded.Close,
           contentDescription = stringResource(R.string.close),
         )
+      }
+    }
+
+    // "+ New chat" button matching ChatHistorySideSheet.
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 14.dp),
+      horizontalArrangement = Arrangement.Start,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Button(
+        onClick = {
+          onNewChatClicked()
+          onDismissRequest()
+        },
+        colors =
+          ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          ),
+      ) {
+        Icon(Icons.Rounded.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.size(8.dp))
+        Text(stringResource(R.string.new_chat))
       }
     }
 

@@ -19,21 +19,14 @@ package com.google.ai.edge.gallery.customtasks.livechat.views
 import android.graphics.Bitmap
 import androidx.camera.core.CameraSelector
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,12 +49,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -113,14 +103,12 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepStatus
-import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
@@ -147,6 +135,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 private const val CAMERA_FEED_PREFERRED_SIZE = 640
 private const val HIGHLIGHT_SCROLL_ANIMATION_MS = 320
 private const val HIGHLIGHT_TARGET_TOP_FRACTION = 0.30f
+private const val MIC_SOUND_DETECTION_THRESHOLD = 0.06f
 
 /** Main full-duplex voice & optional camera screen for Live Chat. */
 @Composable
@@ -348,42 +337,6 @@ fun LiveChatScreen(
             .padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
       ) {
-        // Top status pill + echo-cancellation badge + New conversation action.
-        LiveChatTopStatusBar(
-          phase = uiState.phase,
-          isEchoCancellationActive = uiState.isEchoCancellationActive,
-          isHardwareAecSupported = uiState.isHardwareAecSupported,
-          cameraBackdropActive = selectedModel.supportImage && uiState.isCameraEnabled,
-          onNewSession = { viewModel.resetLiveSession(selectedModel) },
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Main center orb & reactive waveform (ChatGPT-like live voice interface).
-        LiveChatVoiceOrb(
-          phase = uiState.phase,
-          audioLevel = uiState.audioLevel,
-          isSpeakingTts = uiState.isSpeakingTts,
-          isRunningInference = uiState.isRunningInference,
-          isEchoCancellationActive = uiState.isEchoCancellationActive,
-          modifier = Modifier.padding(vertical = 8.dp),
-          onClick = {
-            if (!micPermission.isGranted) {
-              micPermission.requestOrRun { viewModel.startOrResumeLiveSession() }
-            } else {
-              viewModel.toggleMicActive()
-            }
-          },
-        )
-
-        // Contextual instruction / live caption line below the orb.
-        LiveChatStatusCaption(
-          uiState = uiState,
-          cameraBackdropActive = selectedModel.supportImage && uiState.isCameraEnabled,
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
         // Microphone permission gate or live scrollable conversation transcript.
         if (!micPermission.isGranted && isSubsystemsReady) {
           Box(
@@ -526,250 +479,6 @@ fun LiveChatScreen(
         )
       }
     }
-  }
-}
-
-@Composable
-private fun LiveChatTopStatusBar(
-  phase: LiveChatPhase,
-  isEchoCancellationActive: Boolean,
-  isHardwareAecSupported: Boolean,
-  cameraBackdropActive: Boolean,
-  onNewSession: () -> Unit,
-) {
-  Row(
-    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.SpaceBetween,
-  ) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-      modifier = Modifier.weight(1f),
-    ) {
-      val phaseLabel =
-        when (phase) {
-          LiveChatPhase.WARMING -> stringResource(R.string.livechat_initializing_title)
-          LiveChatPhase.READY -> stringResource(R.string.livechat_status_ready)
-          LiveChatPhase.LISTENING -> stringResource(R.string.livechat_status_listening)
-          LiveChatPhase.THINKING -> stringResource(R.string.livechat_status_thinking)
-          LiveChatPhase.SPEAKING -> stringResource(R.string.livechat_status_speaking)
-          LiveChatPhase.PAUSED -> stringResource(R.string.livechat_status_paused)
-          LiveChatPhase.ERROR -> stringResource(R.string.livechat_status_error)
-        }
-      Surface(
-        shape = RoundedCornerShape(999.dp),
-        color =
-          if (cameraBackdropActive) {
-            Color.Black.copy(alpha = 0.55f)
-          } else {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-          },
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-      ) {
-        Text(
-          text = phaseLabel,
-          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-          color = if (cameraBackdropActive) Color.White else MaterialTheme.colorScheme.onSurface,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        )
-      }
-
-      if (isEchoCancellationActive) {
-        val aecCd =
-          if (isHardwareAecSupported) {
-            stringResource(R.string.livechat_hardware_aec_active)
-          } else {
-            stringResource(R.string.livechat_aec_badge)
-          }
-        Surface(
-          shape = RoundedCornerShape(999.dp),
-          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
-          modifier = Modifier.semantics { contentDescription = aecCd },
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Hearing,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.onSecondaryContainer,
-              modifier = Modifier.size(14.dp),
-            )
-            Text(
-              text = stringResource(R.string.livechat_aec_badge),
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSecondaryContainer,
-              maxLines = 1,
-            )
-          }
-        }
-      }
-    }
-
-    IconButton(onClick = onNewSession) {
-      Icon(
-        imageVector = Icons.Rounded.Add,
-        contentDescription = stringResource(R.string.livechat_cd_new_session),
-        tint = if (cameraBackdropActive) Color.White else MaterialTheme.colorScheme.onSurface,
-      )
-    }
-  }
-}
-
-@Composable
-private fun LiveChatVoiceOrb(
-  phase: LiveChatPhase,
-  audioLevel: Float,
-  isSpeakingTts: Boolean,
-  isRunningInference: Boolean,
-  isEchoCancellationActive: Boolean,
-  onClick: () -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  val infiniteTransition = rememberInfiniteTransition(label = "liveChatOrbPulse")
-  val idleBreathing by
-    infiniteTransition.animateFloat(
-      initialValue = 0.96f,
-      targetValue = 1.04f,
-      animationSpec =
-        infiniteRepeatable(animation = tween(durationMillis = 1500), repeatMode = RepeatMode.Reverse),
-      label = "idleBreathing",
-    )
-
-  val levelScale by
-    animateFloatAsState(
-      targetValue = 1f + (audioLevel.coerceIn(0f, 1f) * 0.22f),
-      animationSpec = tween(durationMillis = 90),
-      label = "audioLevelScale",
-    )
-
-  val orbColor by
-    animateColorAsState(
-      targetValue =
-        when (phase) {
-          LiveChatPhase.SPEAKING -> MaterialTheme.colorScheme.tertiary
-          LiveChatPhase.THINKING -> MaterialTheme.colorScheme.secondary
-          LiveChatPhase.LISTENING -> MaterialTheme.colorScheme.primary
-          LiveChatPhase.ERROR -> MaterialTheme.colorScheme.error
-          LiveChatPhase.PAUSED,
-          LiveChatPhase.READY,
-          LiveChatPhase.WARMING -> MaterialTheme.colorScheme.surfaceContainerHighest
-        },
-      animationSpec = tween(300),
-      label = "orbColor",
-    )
-
-  val iconTint =
-    when (phase) {
-      LiveChatPhase.PAUSED,
-      LiveChatPhase.READY,
-      LiveChatPhase.WARMING -> MaterialTheme.colorScheme.onSurfaceVariant
-      else -> Color.White
-    }
-
-  val scale =
-    when (phase) {
-      LiveChatPhase.LISTENING -> levelScale
-      LiveChatPhase.SPEAKING,
-      LiveChatPhase.THINKING -> idleBreathing
-      else -> 1f
-    }
-
-  Box(modifier = modifier.size(164.dp), contentAlignment = Alignment.Center) {
-    // Outer halo ring.
-    Box(
-      modifier =
-        Modifier.size(152.dp)
-          .scale(scale)
-          .clip(CircleShape)
-          .background(orbColor.copy(alpha = if (isEchoCancellationActive) 0.22f else 0.12f))
-    )
-    // Inner interactive orb.
-    Surface(
-      shape = CircleShape,
-      color = orbColor,
-      tonalElevation = 6.dp,
-      shadowElevation = 8.dp,
-      modifier =
-        Modifier.size(116.dp)
-          .scale(if (phase == LiveChatPhase.LISTENING) levelScale else 1f)
-          .clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onClick,
-          ),
-    ) {
-      Column(
-        modifier = Modifier.fillMaxSize().padding(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-      ) {
-        when {
-          phase == LiveChatPhase.THINKING && !isSpeakingTts -> {
-            RotationalLoader(size = 34.dp)
-          }
-          phase == LiveChatPhase.LISTENING || phase == LiveChatPhase.SPEAKING -> {
-            AsrWaveformBars(
-              audioLevel = if (isSpeakingTts) maxOf(audioLevel, 0.35f) else audioLevel,
-              modifier = Modifier.height(34.dp).fillMaxWidth(),
-              barCount = 9,
-              barColor = iconTint,
-            )
-          }
-          isRunningInference -> {
-            RotationalLoader(size = 34.dp)
-          }
-          else -> {
-            Icon(
-              imageVector =
-                if (phase == LiveChatPhase.PAUSED) Icons.Rounded.MicOff else Icons.Rounded.GraphicEq,
-              contentDescription = null,
-              tint = iconTint,
-              modifier = Modifier.size(36.dp),
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun LiveChatStatusCaption(
-  uiState: LiveChatUiState,
-  cameraBackdropActive: Boolean,
-) {
-  val captionText =
-    when {
-      uiState.isSpeakingTts && uiState.isLiveSessionActive ->
-        stringResource(R.string.livechat_speaking_interrupt_hint)
-      uiState.liveTranscript.isNotBlank() -> uiState.liveTranscript
-      uiState.phase == LiveChatPhase.LISTENING -> stringResource(R.string.livechat_listening_hint)
-      uiState.phase == LiveChatPhase.PAUSED ||
-        (!uiState.isLiveSessionActive && (uiState.isSpeakingTts || uiState.isRunningInference)) ->
-        stringResource(R.string.livechat_paused_hint)
-      else -> null
-    }
-  if (captionText != null) {
-    Text(
-      text = captionText,
-      style = MaterialTheme.typography.bodyMedium,
-      color =
-        if (cameraBackdropActive) {
-          Color.White.copy(alpha = 0.92f)
-        } else {
-          MaterialTheme.colorScheme.onSurfaceVariant
-        },
-      textAlign = TextAlign.Center,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-    )
   }
 }
 
@@ -1057,35 +766,70 @@ private fun LiveChatControlDock(
         }
       }
 
-      // Primary Microphone / Pause button.
-      FilledIconButton(
-        onClick = onToggleMic,
-        modifier = Modifier.size(56.dp),
-        colors =
-          IconButtonDefaults.filledIconButtonColors(
-            containerColor =
-              if (uiState.isLiveSessionActive) {
-                MaterialTheme.colorScheme.primary
-              } else {
-                MaterialTheme.colorScheme.surfaceContainerHighest
-              },
-            contentColor =
-              if (uiState.isLiveSessionActive) {
-                MaterialTheme.colorScheme.onPrimary
-              } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-              },
-          ),
-      ) {
-        Icon(
-          imageVector = if (uiState.isLiveSessionActive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-          contentDescription =
-            if (uiState.isLiveSessionActive) {
-              stringResource(R.string.livechat_cd_mute_mic)
-            } else {
-              stringResource(R.string.livechat_cd_resume_mic)
-            },
+      // Primary Microphone / Pause button with reactive waving bars & halo when sound is detected.
+      val isSoundDetected =
+        uiState.isLiveSessionActive && uiState.audioLevel > MIC_SOUND_DETECTION_THRESHOLD
+      val micContainerColor =
+        if (uiState.isLiveSessionActive) {
+          MaterialTheme.colorScheme.primary
+        } else {
+          MaterialTheme.colorScheme.surfaceContainerHighest
+        }
+      val micContentColor =
+        if (uiState.isLiveSessionActive) {
+          MaterialTheme.colorScheme.onPrimary
+        } else {
+          MaterialTheme.colorScheme.onSurfaceVariant
+        }
+      val micContentDescription =
+        if (uiState.isLiveSessionActive) {
+          stringResource(R.string.livechat_cd_mute_mic)
+        } else {
+          stringResource(R.string.livechat_cd_resume_mic)
+        }
+      val micHaloScale by
+        animateFloatAsState(
+          targetValue =
+            if (isSoundDetected) 1f + (uiState.audioLevel.coerceIn(0f, 1f) * 0.24f) else 1f,
+          animationSpec = tween(durationMillis = 90),
+          label = "liveChatMicHaloScale",
         )
+
+      Box(modifier = Modifier.size(62.dp), contentAlignment = Alignment.Center) {
+        if (isSoundDetected) {
+          Box(
+            modifier =
+              Modifier.size(56.dp)
+                .scale(micHaloScale)
+                .clip(CircleShape)
+                .background(micContainerColor.copy(alpha = 0.28f))
+          )
+        }
+        FilledIconButton(
+          onClick = onToggleMic,
+          modifier =
+            Modifier.size(56.dp).semantics { contentDescription = micContentDescription },
+          colors =
+            IconButtonDefaults.filledIconButtonColors(
+              containerColor = micContainerColor,
+              contentColor = micContentColor,
+            ),
+        ) {
+          if (isSoundDetected) {
+            AsrWaveformBars(
+              audioLevel = uiState.audioLevel,
+              modifier = Modifier.width(30.dp).height(24.dp),
+              barCount = 5,
+              barColor = micContentColor,
+            )
+          } else {
+            Icon(
+              imageVector =
+                if (uiState.isLiveSessionActive) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+              contentDescription = micContentDescription,
+            )
+          }
+        }
       }
 
       // Interrupt AI / Send current spoken transcript immediately.

@@ -161,6 +161,7 @@ class LiveChatTask @Inject constructor(@ApplicationContext private val context: 
         }
       LiveChatHistorySideSheet(
         sessions = displaySessions,
+        onNewChatClicked = { viewModel.resetLiveSession(selectedModel) },
         onDeleteSession = { sessionId -> viewModel.deleteHistorySession(sessionId) },
         onDeleteAllSessions = { viewModel.deleteAllHistorySessions() },
         onDismissRequest = { showHistorySheet = false },
