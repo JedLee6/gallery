@@ -109,11 +109,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepStatus
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
+import com.google.ai.edge.gallery.customtasks.livechat.models.isLiveChatAutoDetectAsrEngine
+import com.google.ai.edge.gallery.customtasks.livechat.models.liveChatAsrEngineLabelRes
 import com.google.ai.edge.gallery.customtasks.livechat.models.liveChatInitSteps
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
@@ -168,6 +171,7 @@ fun LiveChatScreen(
   }
 
   val snackbarHostState = remember { SnackbarHostState() }
+  val selectedAsrModelId by viewModel.selectedAsrModelID.collectAsStateWithLifecycle()
 
   val isSubsystemsReady =
     isModelReady &&
@@ -506,6 +510,7 @@ fun LiveChatScreen(
             if (isModelReady) LiveChatInitStepStatus.READY else LiveChatInitStepStatus.IN_PROGRESS,
           asrReadiness = uiState.asrReadiness,
           ttsReadiness = uiState.ttsReadiness,
+          selectedAsrModelId = selectedAsrModelId,
         )
       }
     }
@@ -929,6 +934,7 @@ private fun LiveChatInitializingOverlay(
   mainModelStatus: LiveChatInitStepStatus,
   asrReadiness: SpeechEngineReadiness,
   ttsReadiness: SpeechEngineReadiness,
+  selectedAsrModelId: String,
 ) {
   val steps = remember(mainModelStatus, asrReadiness, ttsReadiness) {
     liveChatInitSteps(
@@ -958,6 +964,22 @@ private fun LiveChatInitializingOverlay(
           style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
           color = MaterialTheme.colorScheme.onSurface,
         )
+        Text(
+          text =
+            stringResource(
+              R.string.livechat_init_asr_engine,
+              stringResource(liveChatAsrEngineLabelRes(selectedAsrModelId)),
+            ),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (isLiveChatAutoDetectAsrEngine(selectedAsrModelId)) {
+          Text(
+            text = stringResource(R.string.livechat_init_asr_auto_detect),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
         steps.forEach { step ->
           Row(
             verticalAlignment = Alignment.CenterVertically,

@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.customtasks.livechat.models
 
+import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Category
 import com.google.ai.edge.gallery.data.Model
@@ -23,6 +24,8 @@ import com.google.ai.edge.gallery.data.ModelDownloadInfo
 import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.data.TtsProfile
+import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerUiState
 import com.google.ai.edge.gallery.ui.modelmanager.candidatesFor
 import org.junit.Assert.assertEquals
@@ -118,5 +121,68 @@ class LiveChatModelSelectionTest {
     val ttsCandidates = candidatesFor(ttsSection, task, uiState)
     assertEquals(listOf(kokoroTts, pocketTts, phononTts), ttsCandidates)
     assertTrue(ttsCandidates.all { it.modelType == ModelType.TTS })
+  }
+
+  @Test
+  fun liveChatAsrSection_offersMlKitAdvancedAsAnOption() {
+    val mlKitBasic =
+      Model(
+        name = "ML Kit ASR (Basic)",
+        modelId = "mlkit_asr_basic",
+        declaredModelType = ModelType.ASR,
+      )
+    val mlKitAdvanced =
+      Model(
+        name = "ML Kit ASR (Advanced)",
+        modelId = "mlkit_asr_advanced",
+        declaredModelType = ModelType.ASR,
+      )
+    val task =
+      Task(
+        id = BuiltInTaskId.LLM_LIVE_CHAT,
+        label = "Live Chat",
+        category = Category.LLM,
+        description = "Live Chat",
+        models = mutableListOf(),
+      )
+    val uiState =
+      ModelManagerUiState(
+        tasks = listOf(task),
+        tasksByCategory = emptyMap(),
+        modelDownloadStatus = emptyMap(),
+        supplementaryModels = listOf(mlKitBasic, mlKitAdvanced),
+      )
+    val asrSection =
+      LIVE_CHAT_MODEL_SELECTION_CONFIG.sections.first { it.id == LIVE_CHAT_ASR_MODEL_SECTION_ID }
+
+    assertEquals(listOf(mlKitBasic, mlKitAdvanced), candidatesFor(asrSection, task, uiState))
+    assertTrue(isLiveChatAsrModel(mlKitAdvanced))
+  }
+
+  @Test
+  fun mlKitAdvanced_isAnAutoDetectEngineAndIsNamedInLiveChat() {
+    val advanced =
+      Model(
+        name = "ML Kit ASR (Advanced)",
+        modelId = "mlkit_asr_advanced",
+        declaredModelType = ModelType.ASR,
+      )
+    val basic =
+      Model(
+        name = "ML Kit ASR (Basic)",
+        modelId = "mlkit_asr_basic",
+        declaredModelType = ModelType.ASR,
+      )
+
+    assertEquals(
+      AsrEngineType.MLKIT_ADVANCED,
+      AsrModelRegistry.resolveEngineType(advanced.modelId),
+    )
+    assertTrue(AsrModelRegistry.metadataFor(AsrEngineType.MLKIT_ADVANCED).isLanguageAutoDetected)
+    assertTrue(isLiveChatAutoDetectAsrEngine(advanced.modelId))
+    assertEquals(false, isLiveChatAutoDetectAsrEngine(basic.modelId))
+    assertEquals(R.string.asr_engine_mlkit_advanced, liveChatAsrEngineLabelRes(advanced.modelId))
+    assertEquals(R.string.asr_engine_mlkit_basic, liveChatAsrEngineLabelRes(basic.modelId))
+    assertEquals(R.string.asr_engine_system_default, liveChatAsrEngineLabelRes(""))
   }
 }

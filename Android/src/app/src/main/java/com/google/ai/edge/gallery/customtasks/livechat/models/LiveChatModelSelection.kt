@@ -22,6 +22,8 @@ import com.google.ai.edge.gallery.data.ModelSelectionConfig
 import com.google.ai.edge.gallery.data.ModelSelectionSection
 import com.google.ai.edge.gallery.data.ModelSelectionTarget
 import com.google.ai.edge.gallery.data.ModelType
+import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 
 /** Section ID for the Live Chat main LLM model. */
 const val LIVE_CHAT_MAIN_MODEL_SECTION_ID = "live_chat_main"
@@ -32,8 +34,31 @@ const val LIVE_CHAT_ASR_MODEL_SECTION_ID = "live_chat_asr"
 /** Section ID for the Live Chat text-to-speech (TTS) model. */
 const val LIVE_CHAT_TTS_MODEL_SECTION_ID = "live_chat_tts"
 
-/** Whether [model] is a speech recognition model selectable in Live Chat's ASR section. */
+/**
+ * Whether [model] is a speech recognition model selectable in Live Chat's ASR section.
+ *
+ * Auto-detect engines (notably "ML Kit ASR (Advanced)", `mlkit_asr_advanced`) are deliberately
+ * included: unlike Basic's per-language packs they recognize several languages with one model, so
+ * a hands-free conversation can switch language without leaving the page to change settings.
+ * Device/SDK availability is decided by the model gate and `checkStatus()`, not by this filter.
+ */
 internal fun isLiveChatAsrModel(model: Model): Boolean = model.modelType == ModelType.ASR
+
+/** Whether the ASR engine behind [modelId] detects the spoken language automatically. */
+internal fun isLiveChatAutoDetectAsrEngine(modelId: String): Boolean =
+  AsrModelRegistry.resolveEngineType(modelId)?.let {
+    AsrModelRegistry.metadataFor(it).isLanguageAutoDetected
+  } ?: false
+
+/** String resource naming the ASR engine backing [modelId], for Live Chat status UI. */
+internal fun liveChatAsrEngineLabelRes(modelId: String): Int =
+  when (AsrModelRegistry.resolveEngineType(modelId)) {
+    AsrEngineType.MLKIT_ADVANCED -> R.string.asr_engine_mlkit_advanced
+    AsrEngineType.MLKIT_BASIC -> R.string.asr_engine_mlkit_basic
+    AsrEngineType.SPEECH_PROCESSOR -> R.string.asr_engine_speech_processor
+    AsrEngineType.SYSTEM_DEFAULT,
+    null -> R.string.asr_engine_system_default
+  }
 
 /** Whether [model] is a text-to-speech model selectable in Live Chat's TTS section. */
 internal fun isLiveChatTtsModel(model: Model): Boolean = model.modelType == ModelType.TTS

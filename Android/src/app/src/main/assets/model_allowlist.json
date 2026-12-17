@@ -668,6 +668,32 @@
             "Pixel 11 Pro XL",
             "Pixel 11 Pro Fold"
           ]
+        },
+        {
+          "groupName": "MlkitAsrAdvancedSnapdragon",
+          "description": "Qualcomm Snapdragon chipsets with Gemini Nano (official Advanced mode support)",
+          "socModels": ["SM8750", "SM8845", "SM8850", "SM8950", "SM8975"]
+        },
+        {
+          "groupName": "MlkitAsrAdvancedDimensity",
+          "description": "MediaTek Dimensity chipsets with Gemini Nano",
+          "socModels": ["MT6991", "MT6993", "MT6995"]
+        },
+        {
+          "groupName": "MlkitAsrAdvancedExynos",
+          "description": "Samsung Exynos chipset with Gemini Nano",
+          "socModels": ["Exynos 2600"]
+        },
+        {
+          "groupName": "MlkitAsrAdvancedGalaxyS26",
+          "description": "Samsung Galaxy S26 / Z Flip8 / Z Fold8 families",
+          "deviceModels": [
+            "Galaxy S26",
+            "Galaxy S26 Plus",
+            "Galaxy S26 Ultra",
+            "Galaxy Z Flip8",
+            "Galaxy Z Fold8"
+          ]
         }
       ]
     }
