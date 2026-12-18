@@ -44,6 +44,12 @@ interface DataStoreRepository {
 
   fun readTheme(): Theme
 
+  /** Persists the BCP-47 app UI language tag; an empty tag means system default. */
+  fun saveAppLanguageTag(tag: String)
+
+  /** Reads the persisted app UI language tag; an empty tag means system default. */
+  fun readAppLanguageTag(): String
+
   /**
    * Saves the user's preference for whether Firebase Analytics data collection is enabled (`true`)
    * or disabled (`false`).
@@ -217,6 +223,14 @@ class DefaultDataStoreRepository(
       // Use "auto" as the default theme.
       if (curTheme == Theme.THEME_UNSPECIFIED) Theme.THEME_AUTO else curTheme
     }
+  }
+
+  override fun saveAppLanguageTag(tag: String) {
+    runBlocking { dataStore.updateData { settings -> settings.toBuilder().setAppLanguageTag(tag).build() } }
+  }
+
+  override fun readAppLanguageTag(): String {
+    return runBlocking { dataStore.data.first().appLanguageTag }
   }
 
   /**
