@@ -1932,6 +1932,14 @@ constructor(
     dataStoreRepository.saveTheme(theme = theme)
   }
 
+  fun readAppLanguageTag(): String {
+    return dataStoreRepository.readAppLanguageTag()
+  }
+
+  fun saveAppLanguageTag(tag: String) {
+    dataStoreRepository.saveAppLanguageTag(tag)
+  }
+
   /**
    * Retrieves whether Firebase Analytics collection is currently enabled.
    *

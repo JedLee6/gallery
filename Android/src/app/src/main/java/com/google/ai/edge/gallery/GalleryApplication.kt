@@ -18,6 +18,8 @@ package com.google.ai.edge.gallery
 
 import android.app.Application
 import android.os.Process
+import com.google.ai.edge.gallery.common.AppLanguage
+import com.google.ai.edge.gallery.common.AppLanguageSettings
 import com.google.ai.edge.gallery.data.DataStoreRepository
 import com.google.ai.edge.gallery.notifications.NotificationScheduleManager
 import com.google.ai.edge.gallery.services.tts.TtsMemoryTrimCallbacks
@@ -48,6 +50,10 @@ class GalleryApplication : Application() {
 
     // Load saved theme.
     ThemeSettings.themeOverride.value = dataStoreRepository.readTheme()
+
+    // Load the app UI language so MainActivity.attachBaseContext can apply it before onCreate.
+    AppLanguageSettings.languageTag.value =
+      AppLanguage.resolve(this, dataStoreRepository.readAppLanguageTag())
 
     FirebaseApp.initializeApp(this)
     firebaseAnalytics?.setAnalyticsCollectionEnabled(dataStoreRepository.readFirebaseAnalytics())

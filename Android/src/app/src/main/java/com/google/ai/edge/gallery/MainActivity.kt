@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery
 
 import android.animation.ObjectAnimator
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -49,6 +50,8 @@ import androidx.core.net.toUri
 import androidx.core.os.bundleOf
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
+import com.google.ai.edge.gallery.common.AppLanguage
+import com.google.ai.edge.gallery.common.AppLanguageSettings
 import com.google.ai.edge.gallery.common.PermissionsResultListener
 import com.google.ai.edge.gallery.common.VirtualDevicePermissionsHost
 import com.google.ai.edge.gallery.ui.common.MobileDataDownloadConfirmationHost
@@ -77,6 +80,12 @@ class MainActivity : ComponentActivity(), VirtualDevicePermissionsHost {
 
   override fun unregisterPermissionsResultListener(listener: PermissionsResultListener) {
     permissionsResultListeners.remove(listener)
+  }
+
+  override fun attachBaseContext(newBase: Context) {
+    // Applies the in-app language selection on Android 12, where the platform has no per-app
+    // locale API. On Android 13+ LocaleManager handles it and this returns the base context.
+    super.attachBaseContext(AppLanguage.wrapContext(newBase, AppLanguageSettings.languageTag.value))
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {

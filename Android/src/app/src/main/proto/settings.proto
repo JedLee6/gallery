@@ -121,6 +121,9 @@ message Settings {
   // Name of the main model last launched from the model selection screen of
   // each task that has one, by task id.
   map<string, string> last_main_model_by_task = 18;
+  // BCP-47 tag of the language used for the app UI. Empty means "follow system
+  // language". Only tags listed in res/xml/locales_config.xml are supported.
+  string app_language_tag = 19;
 }
 
 message McpAuth {

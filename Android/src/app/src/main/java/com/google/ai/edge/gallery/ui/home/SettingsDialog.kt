@@ -83,6 +83,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.ai.edge.gallery.BuildConfig
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.common.AppLanguage
+import com.google.ai.edge.gallery.common.AppLanguageSettings
 import com.google.ai.edge.gallery.proto.Theme
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
 import com.google.ai.edge.gallery.ui.common.ClickableLink
@@ -99,6 +101,7 @@ import java.util.Locale
 import kotlin.math.min
 
 private val THEME_OPTIONS = listOf(Theme.THEME_AUTO, Theme.THEME_LIGHT, Theme.THEME_DARK)
+private val APP_LANGUAGE_OPTIONS = AppLanguage.OPTIONS
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,6 +112,7 @@ fun SettingsDialog(
   onDismissed: () -> Unit,
 ) {
   var selectedTheme by remember { mutableStateOf(curThemeOverride) }
+  var selectedLanguage by remember { mutableStateOf(AppLanguageSettings.languageTag.value) }
   var selectedFirebaseAnalytics by remember { mutableStateOf(curFirebaseAnalytics) }
   var hfToken by remember { mutableStateOf(modelManagerViewModel.getTokenStatusAndData().data) }
   val dateFormatter = remember {
@@ -204,6 +208,38 @@ fun SettingsDialog(
                   label = {
                     Text(
                       stringResource(themeLabelRes(theme)),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      softWrap = false,
+                    )
+                  },
+                )
+              }
+            }
+          }
+
+          // App language switcher.
+          Column(modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+            Text(
+              stringResource(R.string.settings_dialog_language_title),
+              style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+            )
+            MultiChoiceSegmentedButtonRow {
+              APP_LANGUAGE_OPTIONS.forEachIndexed { index, tag ->
+                SegmentedButton(
+                  shape =
+                    SegmentedButtonDefaults.itemShape(
+                      index = index,
+                      count = APP_LANGUAGE_OPTIONS.size,
+                    ),
+                  onCheckedChange = {
+                    selectedLanguage = tag
+                    AppLanguage.apply(context, tag) { modelManagerViewModel.saveAppLanguageTag(it) }
+                  },
+                  checked = tag == selectedLanguage,
+                  label = {
+                    Text(
+                      stringResource(appLanguageLabelRes(tag)),
                       maxLines = 1,
                       overflow = TextOverflow.Ellipsis,
                       softWrap = false,
@@ -456,6 +492,14 @@ private fun themeLabelRes(theme: Theme): Int =
     Theme.THEME_LIGHT -> R.string.theme_light
     Theme.THEME_DARK -> R.string.theme_dark
     else -> R.string.unknown
+  }
+
+@StringRes
+private fun appLanguageLabelRes(tag: String): Int =
+  when (tag) {
+    AppLanguage.ENGLISH -> R.string.settings_dialog_language_english
+    AppLanguage.GERMAN -> R.string.settings_dialog_language_german
+    else -> R.string.settings_dialog_language_system
   }
 
 @StringRes
