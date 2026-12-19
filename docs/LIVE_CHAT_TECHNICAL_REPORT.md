@@ -358,6 +358,31 @@ flowchart LR
 - ASR language selection is driven by `asrSettingsRepository.selectedLanguageCode` (defaulting to `"en-US"`). Changing `selectedModelId` or `selectedLanguageCode` automatically triggers `prepareAsrEngine()`.
 - Multi-language auto-detection on ASR depends on the selected engine (for example, Parakeet supports multi-language detection natively, whereas ML Kit Basic listens in the single configured language pack).
 
+### 8.3 Supported Languages Matrix (ASR & TTS)
+
+Configured in `services/asr/AsrModelRegistry.kt`, `services/tts/MediaPipeTtsModels.kt`, and `model_allowlists/1_0_24.json`:
+
+#### ASR (Understanding / Listening)
+
+| Model | Supported | Mode | Locales |
+| :--- | :--- | :--- | :--- |
+| **ML Kit ASR (Basic)** | **15 locales** (14 languages) | Single selected language per session (per-language pack download) | `en-US`, `fr-FR`, `it-IT`, `de-DE`, `es-ES`, `hi-IN`, `ja-JP`, `pt-BR`, `tr-TR`, `pl-PL`, `cmn-Hans-CN`, `ko-KR`, `cmn-Hant-TW`, `ru-RU`, `vi-VN` |
+| **ML Kit ASR (Advanced)** | **21 locales** (20 languages) | Auto-detects language | `en-US`, `ko-KR`, `es-ES`, `fr-FR`, `de-DE`, `it-IT`, `pt-PT`, `cmn-Hans-CN`, `cmn-Hant-TW`, `ja-JP`, `th-TH`, `ru-RU`, `nl-NL`, `da-DK`, `sv-SE`, `pl-PL`, `hi-IN`, `vi-VN`, `id-ID`, `ar-SA`, `tr-TR` |
+| **Parakeet TDT 0.6B ASR** | **25 locales** (25 European languages) | Auto-detects language | `bg-BG`, `hr-HR`, `cs-CZ`, `da-DK`, `nl-NL`, `en-US`, `et-EE`, `fi-FI`, `fr-FR`, `de-DE`, `el-GR`, `hu-HU`, `it-IT`, `lv-LV`, `lt-LT`, `mt-MT`, `pl-PL`, `pt-PT`, `ro-RO`, `ru-RU`, `sk-SK`, `sl-SI`, `es-ES`, `sv-SE`, `uk-UA` |
+| **Android Speech Recognition (Built-in)** | **Device-dependent** | Single selected language | Uses the phone's built-in recognizer; the UI picker lists the `21` locales from `MLKIT_ADVANCED_SUPPORTED_LOCALES` |
+
+#### TTS (Speaking)
+
+| Model | Supported | Locales |
+| :--- | :--- | :--- |
+| **ML Kit TTS** | **20 locales** (17 languages) | `da-DK`, `de-DE`, `en-GB`, `en-US`, `es-ES`, `es-US`, `fr-CA`, `fr-FR`, `hi-IN`, `id-ID`, `it-IT`, `ja-JP`, `ko-KR`, `nb-NO`, `nl-NL`, `pl-PL`, `pt-BR`, `ru-RU`, `sv-SE`, `tr-TR` |
+| **Kokoro 82M (TTS)** | **9 locales** (8 languages) | `en-US`, `en-GB`, `es-ES`, `fr-FR`, `hi-IN`, `it-IT`, `pt-BR`, `ja-JP`, `zh-CN` |
+| **PocketTTS 100M (TTS)** | **7 locales** (7 languages) | `en-US`, `fr-FR`, `de-DE`, `es-ES`, `it-IT`, `pt-BR`, `nl-NL` |
+| **Phonon 31M (TTS)** | **1 locale** (1 language) | `en-US` |
+| **Android System (Built-in)** | **Device-dependent** | Whatever languages/voices are installed on the device's Android TTS engine |
+
+> **Routing note:** If the selected on-device TTS model does not support the language detected by ML Kit Language Identification for a chunk (for example, German on `Kokoro 82M` or any non-English chunk on `Phonon 31M`), Live Chat automatically routes that segment to **Android System (Built-in) TTS** when available.
+
 ---
 
 ## 9. Streaming PCM Audio Player & Dual Playback Pipelines
