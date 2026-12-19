@@ -467,22 +467,44 @@ internal fun LiveChatViewModel.isTtsSpeakingOrInEchoTail(): Boolean {
 }
 
 private sealed interface LivePreparedTtsSegment {
-  val text: String
-  val displayOffsetHint: Int
-
   data class Stream(
-    override val text: String,
-    override val displayOffsetHint: Int,
+    val text: String,
+    val displayOffsetHint: Int,
     val wordTimestampsRef: AtomicReference<List<TtsWordTimestamp>>,
     val pcmChannel: Channel<ByteArray>,
     val playbackDone: CompletableDeferred<Unit> = CompletableDeferred(),
   ) : LivePreparedTtsSegment
 
   data class Direct(
-    override val text: String,
-    override val displayOffsetHint: Int,
+    val text: String,
+    val displayOffsetHint: Int,
     val completionJob: Job,
   ) : LivePreparedTtsSegment
+
+  /**
+   * Synchronization barrier queued before switching TTS engines or languages so the consumer
+   * drains all buffered PCM frames on [LiveChatPcmAudioPlayer] before the next engine speaks.
+   */
+  data class Drain(
+    val done: CompletableDeferred<Unit> = CompletableDeferred(),
+  ) : LivePreparedTtsSegment
+}
+
+/**
+ * Whether the producer must wait for any in-flight playback (and drain buffered PCM audio) before
+ * synthesizing and playing the next segment.
+ */
+internal fun shouldWaitForPriorPlaybackBeforeSegment(
+  previousModelId: String?,
+  nextModelId: String?,
+  previousLanguageCode: String?,
+  nextLanguageCode: String?,
+): Boolean {
+  val switchedModel = previousModelId != null && previousModelId != nextModelId
+  val switchedLanguage =
+    previousLanguageCode != null &&
+      !previousLanguageCode.equals(nextLanguageCode, ignoreCase = true)
+  return switchedModel || switchedLanguage
 }
 
 private class SpokenStreamEntry(
@@ -764,9 +786,18 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
         var previousSegmentLanguageCode: String? = null
         var previousDirectModelId: String? = null
         var previousDirectStarted: Deferred<Unit>? = null
+        var hasUnfinishedAudioStream = false
         val activeEngineJobs = CopyOnWriteArrayList<Job>()
         var pendingOverflowSegment: LiveChatTtsSegment? = null
         var cumulativeSpokenDisplayChars = 0
+
+        suspend fun awaitActiveStreamDrain() {
+          if (!hasUnfinishedAudioStream) return
+          val drainDone = CompletableDeferred<Unit>()
+          preparedQueue.send(LivePreparedTtsSegment.Drain(drainDone))
+          drainDone.await()
+          hasUnfinishedAudioStream = false
+        }
         while (true) {
           val dequeuedSegment =
             pendingOverflowSegment?.also { pendingOverflowSegment = null }
@@ -795,13 +826,15 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               firstReplyFailure.compareAndSet(null, e)
               continue
             }
-          val switchedModel =
-            previousSegmentModelId != null && previousSegmentModelId != baseConfig.modelId
-          val switchedLanguage =
-            previousSegmentLanguageCode != null &&
-              !previousSegmentLanguageCode.equals(baseConfig.languageCode, ignoreCase = true)
+          val mustWaitForPriorPlayback =
+            shouldWaitForPriorPlaybackBeforeSegment(
+              previousModelId = previousSegmentModelId,
+              nextModelId = baseConfig.modelId,
+              previousLanguageCode = previousSegmentLanguageCode,
+              nextLanguageCode = baseConfig.languageCode,
+            )
           val canPipelineDirect =
-            !switchedLanguage &&
+            !mustWaitForPriorPlayback &&
               previousDirectModelId != null &&
               previousDirectModelId == baseConfig.modelId
           val config =
@@ -829,11 +862,14 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               rawSegment.text
             }
           when {
-            (switchedModel || switchedLanguage) && activeEngineJobs.isNotEmpty() -> {
-              for (priorJob in activeEngineJobs.toList()) {
-                priorJob.join()
+            mustWaitForPriorPlayback -> {
+              if (activeEngineJobs.isNotEmpty()) {
+                for (priorJob in activeEngineJobs.toList()) {
+                  priorJob.join()
+                }
+                activeEngineJobs.clear()
               }
-              activeEngineJobs.clear()
+              awaitActiveStreamDrain()
             }
             canPipelineDirect -> {
               withTimeoutOrNull(MAX_DIRECT_PLAYBACK_START_WAIT_MS) {
@@ -892,6 +928,7 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
                   playbackDone = playbackDone,
                 )
               )
+              hasUnfinishedAudioStream = true
               val streamJob =
                 launch(start = CoroutineStart.UNDISPATCHED) {
                   var output: TtsOutput = initialOutput
@@ -944,6 +981,9 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
               streamJob.join()
             }
             is TtsOutput.DirectPlayback -> {
+              // Ensure any buffered PCM AudioTrack stream finishes playing before DirectPlayback
+              // starts speaking on a separate engine.
+              awaitActiveStreamDrain()
               previousDirectModelId = config.modelId
               val started = CompletableDeferred<Unit>()
               previousDirectStarted = started
@@ -1128,6 +1168,19 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
           pcmAudioPlayer.stopAndFlush()
           prepared.completionJob.join()
           LiveChatEchoCancellationBridge.setDirectPlaybackActive(false)
+        }
+        is LivePreparedTtsSegment.Drain -> {
+          try {
+            if (usedStreamingTrack) {
+              pcmAudioPlayer.finishStream()
+              usedStreamingTrack = false
+            }
+            scheduledStreamEntries.clear()
+            activeStreamTrackGeneration.set(-1L)
+            pcmAudioPlayer.stopAndFlush()
+          } finally {
+            prepared.done.complete(Unit)
+          }
         }
       }
     }

@@ -17,9 +17,12 @@
 package com.google.ai.edge.gallery.customtasks.livechat.services
 
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
+import com.google.ai.edge.gallery.services.tts.TtsModelIdentifier
 import kotlinx.coroutines.channels.Channel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiveChatTtsCoalescingTest {
@@ -184,5 +187,48 @@ class LiveChatTtsCoalescingTest {
       assertEquals("In German, you say:", coalesced)
       assertEquals(LiveChatTtsSegment("Guten Morgen!", languageCode = "de-DE"), overflow)
     }
+  }
+
+  @Test
+  fun shouldWaitForPriorPlaybackBeforeSegment_requiresDrainOnEngineOrLanguageSwitch() {
+    // First segment has no prior playback to wait for.
+    assertFalse(
+      shouldWaitForPriorPlaybackBeforeSegment(
+        previousModelId = null,
+        nextModelId = TtsModelIdentifier.MEDIAPIPE_KOKORO_82M,
+        previousLanguageCode = null,
+        nextLanguageCode = "en-US",
+      )
+    )
+
+    // Same engine and same language stream continuously without draining.
+    assertFalse(
+      shouldWaitForPriorPlaybackBeforeSegment(
+        previousModelId = TtsModelIdentifier.MEDIAPIPE_KOKORO_82M,
+        nextModelId = TtsModelIdentifier.MEDIAPIPE_KOKORO_82M,
+        previousLanguageCode = "en-US",
+        nextLanguageCode = "en-us",
+      )
+    )
+
+    // Switching from Kokoro (en-US) to Android System TTS (de-DE) must wait and drain AudioTrack.
+    assertTrue(
+      shouldWaitForPriorPlaybackBeforeSegment(
+        previousModelId = TtsModelIdentifier.MEDIAPIPE_KOKORO_82M,
+        nextModelId = TtsModelIdentifier.ANDROID_NATIVE,
+        previousLanguageCode = "en-US",
+        nextLanguageCode = "de-DE",
+      )
+    )
+
+    // Switching language on the same engine also waits for prior playback.
+    assertTrue(
+      shouldWaitForPriorPlaybackBeforeSegment(
+        previousModelId = TtsModelIdentifier.ANDROID_NATIVE,
+        nextModelId = TtsModelIdentifier.ANDROID_NATIVE,
+        previousLanguageCode = "en-US",
+        nextLanguageCode = "de-DE",
+      )
+    )
   }
 }
