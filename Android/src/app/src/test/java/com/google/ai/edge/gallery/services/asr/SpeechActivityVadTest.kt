@@ -89,7 +89,7 @@ class SpeechActivityVadTest {
     assertEquals(3, fed.size)
     assertTrue(vad.isActive)
 
-    // Hangover feeds trailing silence chunks (default 10), then emits EndSegment on the 11th.
+    // Hangover feeds trailing silence chunks (default 15), then emits EndSegment on the 16th.
     repeat(SpeechActivityVad.DEFAULT_HANGOVER_CHUNKS) {
       assertTrue(vad.processChunk(FloatArray(1_600)) is SpeechVadDecision.Feed)
       assertTrue(vad.isActive)
@@ -128,8 +128,8 @@ class SpeechActivityVadTest {
       assertTrue(vad.isActive)
     }
 
-    // Brief 700ms pause (below 1.0s hangover) followed by speech must stay in the same segment.
-    repeat(7) {
+    // Brief 1.2s pause (below 1.5s hangover) followed by speech must stay in the same segment.
+    repeat(12) {
       assertTrue(vad.processChunk(quietNoiseChunk()) is SpeechVadDecision.Feed)
     }
     assertTrue(vad.processChunk(voicedSpeechChunk(amplitude = 0.06f)) is SpeechVadDecision.Feed)

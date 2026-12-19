@@ -125,13 +125,13 @@ internal class LiveChatSilenceEndpointDetector(
 
   companion object {
     const val DEFAULT_SILENCE_SUBMIT_DELAY_MS = 1_250L
-    const val DEFAULT_MIN_VOICE_AMPLITUDE_THRESHOLD = 0.22f
-    const val DEFAULT_NOISE_FLOOR_MARGIN = 0.12f
+    const val DEFAULT_MIN_VOICE_AMPLITUDE_THRESHOLD = 0.18f
+    const val DEFAULT_NOISE_FLOOR_MARGIN = 0.10f
     const val DEFAULT_SUSTAINED_VOICE_FRAMES_REQUIRED = 2
-    // Stateful on-device ASR engines (such as 5-second windowed Parakeet) can go several seconds
-    // between transcript updates while the user is continuously speaking; allow sustained vocal
-    // energy above the noise floor to hold the turn open across decode windows.
-    const val DEFAULT_MAX_AMPLITUDE_EXTENSION_AFTER_TRANSCRIPT_MS = 8_000L
+    // Stateful on-device ASR engines (such as 5-second windowed Parakeet) can go many seconds
+    // between transcript updates during long continuous speech; allow sustained vocal energy above
+    // the adaptive noise floor to hold the turn open across multiple decode windows.
+    const val DEFAULT_MAX_AMPLITUDE_EXTENSION_AFTER_TRANSCRIPT_MS = 20_000L
 
     private const val IDLE_NOISE_EMA_KEEP = 0.90f
     private const val IDLE_NOISE_EMA_ALPHA = 0.10f

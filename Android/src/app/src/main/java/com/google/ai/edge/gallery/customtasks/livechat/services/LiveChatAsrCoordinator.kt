@@ -46,6 +46,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
 private const val ASR_FINALIZE_TIMEOUT_MS = 3_000L
+private const val SILENCE_AMPLITUDE_POLL_INTERVAL_MS = 100L
 
 internal fun LiveChatViewModel.prepareAsrEngine() {
   updateUiState {
@@ -401,9 +402,28 @@ internal fun LiveChatViewModel.scheduleSilenceAutoSubmit() {
   silenceSubmitJob?.cancel()
   silenceSubmitJob = viewModelScope.launch {
     while (true) {
-      val remaining = silenceEndpointDetector.remainingDelayMs(SystemClock.elapsedRealtime())
+      val nowMs = SystemClock.elapsedRealtime()
+      val state = uiState.value
+      // Sample currentAmplitude periodically as well because StateFlow conflates repeated identical
+      // values (e.g., loud speech saturating at 1.0f), which would otherwise stop extending the turn.
+      if (
+        state.isLiveSessionActive &&
+          state.isRecordingAsr &&
+          state.phase == LiveChatPhase.LISTENING &&
+          state.liveTranscript.isNotBlank() &&
+          !isStoppingAsr
+      ) {
+        activeAsrService?.currentAmplitude?.value?.let { level ->
+          silenceEndpointDetector.onAudioAmplitude(
+            level = level,
+            hasPendingTranscript = true,
+            nowMs = nowMs,
+          )
+        }
+      }
+      val remaining = silenceEndpointDetector.remainingDelayMs(nowMs)
       if (remaining <= 0L) break
-      delay(remaining)
+      delay(minOf(remaining, SILENCE_AMPLITUDE_POLL_INTERVAL_MS))
     }
     val state = uiState.value
     if (

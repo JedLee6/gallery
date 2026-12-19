@@ -195,9 +195,10 @@ internal class SpeechActivityVad(
     // never open ASR while brief stop-consonant dips do not block real words.
     const val DEFAULT_REQUIRED_ONSET_CHUNKS = 2
     const val ONSET_WINDOW_CHUNKS = 3
-    // 1.0 s hangover prevents brief mid-utterance pauses or breaths from resetting stateful 5s
-    // ASR streams while still finalizing before Live Chat's 1.25 s end-of-turn auto-submit.
-    const val DEFAULT_HANGOVER_CHUNKS = 10
+    // 1.5 s hangover prevents natural mid-utterance breaths or brief thinking pauses from
+    // resetting stateful 5s ASR streams (via finishStream + prewarm) before Live Chat's 1.25 s
+    // end-of-turn auto-submit fires.
+    const val DEFAULT_HANGOVER_CHUNKS = 15
     const val DEFAULT_PRE_ROLL_CHUNKS = 3
 
     private const val ACTIVE_CONTINUE_RMS_FACTOR = 0.70f

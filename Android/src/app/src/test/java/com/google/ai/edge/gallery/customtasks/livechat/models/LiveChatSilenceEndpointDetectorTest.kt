@@ -132,4 +132,33 @@ class LiveChatSilenceEndpointDetectorTest {
     assertFalse(detector.onAudioAmplitude(level = 0.04f, hasPendingTranscript = true, nowMs = 6_200L))
     assertEquals(0L, detector.remainingDelayMs(nowMs = 7_250L))
   }
+
+  @Test
+  fun longTwelveSecondContinuousSpeechIncludingSofterSyllablesAndSaturation_doesNotCutoffEarly() {
+    val detector = LiveChatSilenceEndpointDetector()
+    assertTrue(detector.onUserTranscriptUpdated("let me tell you a long story", nowMs = 1_000L))
+
+    // 12 seconds of continuous speech mixing softer syllables (0.19f) and saturated loud speech (1.0f)
+    // with no new transcript update yet from the windowed ASR engine.
+    for (step in 1..120) {
+      val nowMs = 1_000L + step * 100L
+      val level =
+        when (step % 4) {
+          0 -> 0.19f
+          1 -> 1.0f
+          2 -> 1.0f
+          else -> 0.30f
+        }
+      detector.onAudioAmplitude(level = level, hasPendingTranscript = true, nowMs = nowMs)
+      assertTrue(
+        "Turn should remain open during continuous speech at t=$nowMs",
+        detector.remainingDelayMs(nowMs) > 0L,
+      )
+    }
+    assertEquals(1_250L, detector.remainingDelayMs(nowMs = 13_000L))
+
+    // True silence after finishing submits after 1_250ms.
+    assertFalse(detector.onAudioAmplitude(level = 0.03f, hasPendingTranscript = true, nowMs = 13_200L))
+    assertEquals(0L, detector.remainingDelayMs(nowMs = 14_250L))
+  }
 }
