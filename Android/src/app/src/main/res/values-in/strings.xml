@@ -1852,8 +1852,6 @@
   <string name="livechat_init_step_main_model">model AI</string>
   <string name="livechat_init_step_asr">Pengenalan ucapan</string>
   <string name="livechat_init_step_tts">Suara</string>
-  <string name="livechat_init_asr_engine">Pengenalan ucapan: %1$s</string>
-  <string name="livechat_init_asr_auto_detect">Mendeteksi bahasa lisan secara otomatis</string>
   <string name="livechat_status_listening">Mendengarkan…</string>
   <string name="livechat_status_thinking">Pemikiran…</string>
   <string name="livechat_status_speaking">Berbicara…</string>

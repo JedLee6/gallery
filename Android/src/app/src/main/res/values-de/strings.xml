@@ -1841,8 +1841,6 @@
   <string name="livechat_init_step_main_model">KI-Modell</string>
   <string name="livechat_init_step_asr">Spracherkennung</string>
   <string name="livechat_init_step_tts">Stimme</string>
-  <string name="livechat_init_asr_engine">Spracherkennung: %1$s</string>
-  <string name="livechat_init_asr_auto_detect">Erkennt die gesprochene Sprache automatisch</string>
   <string name="livechat_status_listening">Hören…</string>
   <string name="livechat_status_thinking">Denken…</string>
   <string name="livechat_status_speaking">Apropos…</string>

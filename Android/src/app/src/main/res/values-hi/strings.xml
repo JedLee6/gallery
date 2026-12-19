@@ -1852,8 +1852,6 @@
   <string name="livechat_init_step_main_model">एआई मॉडल</string>
   <string name="livechat_init_step_asr">वाक् पहचान</string>
   <string name="livechat_init_step_tts">आवाज़</string>
-  <string name="livechat_init_asr_engine">वाक् पहचान: %1$s</string>
-  <string name="livechat_init_asr_auto_detect">बोली जाने वाली भाषा का स्वचालित रूप से पता लगाता है</string>
   <string name="livechat_status_listening">सुनना…</string>
   <string name="livechat_status_thinking">सोच…</string>
   <string name="livechat_status_speaking">बोला जा रहा है…</string>

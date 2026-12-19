@@ -1852,8 +1852,6 @@
   <string name="livechat_init_step_main_model">AIモデル</string>
   <string name="livechat_init_step_asr">音声認識</string>
   <string name="livechat_init_step_tts">声</string>
-  <string name="livechat_init_asr_engine">音声認識：%1$s</string>
-  <string name="livechat_init_asr_auto_detect">話された言語を自動的に検出します</string>
   <string name="livechat_status_listening">リスニング…</string>
   <string name="livechat_status_thinking">考え…</string>
   <string name="livechat_status_speaking">話し中…</string>

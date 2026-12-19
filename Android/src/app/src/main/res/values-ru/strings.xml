@@ -1852,8 +1852,6 @@
   <string name="livechat_init_step_main_model">Модель искусственного интеллекта</string>
   <string name="livechat_init_step_asr">Распознавание речи</string>
   <string name="livechat_init_step_tts">Голос</string>
-  <string name="livechat_init_asr_engine">Распознавание речи: %1$s</string>
-  <string name="livechat_init_asr_auto_detect">Автоматически определяет разговорный язык</string>
   <string name="livechat_status_listening">Слушаю…</string>
   <string name="livechat_status_thinking">Думая…</string>
   <string name="livechat_status_speaking">Говорящий…</string>

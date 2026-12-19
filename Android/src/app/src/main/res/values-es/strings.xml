@@ -1852,8 +1852,6 @@
   <string name="livechat_init_step_main_model">modelo de IA</string>
   <string name="livechat_init_step_asr">reconocimiento de voz</string>
   <string name="livechat_init_step_tts">Voz</string>
-  <string name="livechat_init_asr_engine">Reconocimiento de voz: %1$s</string>
-  <string name="livechat_init_asr_auto_detect">Detecta el idioma hablado automáticamente</string>
   <string name="livechat_status_listening">Escuchando…</string>
   <string name="livechat_status_thinking">Pensamiento…</string>
   <string name="livechat_status_speaking">Discurso…</string>

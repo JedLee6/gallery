@@ -1852,8 +1852,6 @@
   <string name="livechat_init_step_main_model">人工智能模型</string>
   <string name="livechat_init_step_asr">语音识别</string>
   <string name="livechat_init_step_tts">嗓音</string>
-  <string name="livechat_init_asr_engine">语音识别：%1$s</string>
-  <string name="livechat_init_asr_auto_detect">自动检测口语</string>
   <string name="livechat_status_listening">正在听……</string>
   <string name="livechat_status_thinking">思维…</string>
   <string name="livechat_status_speaking">请讲…</string>

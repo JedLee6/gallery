@@ -1852,8 +1852,6 @@
   <string name="livechat_init_step_main_model">نموذج الذكاء الاصطناعي</string>
   <string name="livechat_init_step_asr">التعرف على الكلام</string>
   <string name="livechat_init_step_tts">صوت</string>
-  <string name="livechat_init_asr_engine">التعرف على الكلام: %1$s</string>
-  <string name="livechat_init_asr_auto_detect">يكتشف اللغة المنطوقة تلقائيًا</string>
   <string name="livechat_status_listening">جاري الاستماع…</string>
   <string name="livechat_status_thinking">التفكير…</string>
   <string name="livechat_status_speaking">تكلم…</string>
