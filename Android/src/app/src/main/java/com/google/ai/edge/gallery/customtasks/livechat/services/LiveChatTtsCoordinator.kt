@@ -20,6 +20,7 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.util.Log
 import androidx.lifecycle.viewModelScope
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatLanguageFormatter
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
@@ -46,7 +47,9 @@ import com.google.ai.edge.gallery.services.tts.TtsServiceStatus
 import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
 import com.google.ai.edge.gallery.services.tts.TtsTextNormalizer
 import com.google.ai.edge.gallery.services.tts.TtsWordTimestamp
+import com.google.mlkit.nl.languageid.LanguageIdentifier
 import java.util.Locale
+import kotlin.coroutines.resume
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -65,6 +68,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -77,6 +81,7 @@ private const val DIRECT_PLAYBACK_MIN_TIMEOUT_MS = 15_000L
 private const val DIRECT_PLAYBACK_PER_CHAR_MS = 180L
 internal const val MAX_COALESCED_AUDIO_STREAM_CHARS = 320
 private const val SPOKEN_WORD_POLL_INTERVAL_MS = 20L
+private const val LANGUAGE_ID_TIMEOUT_MS = 500L
 
 internal fun LiveChatViewModel.prepareTtsEngine(keepReadyState: Boolean = false) {
   if (!keepReadyState || uiState.value.ttsReadiness != SpeechEngineReadiness.READY) {
@@ -187,6 +192,15 @@ internal suspend fun LiveChatViewModel.prepareSelectedTtsEngine(): SpeechEngineE
  * non-empty and does not cover [requestedLanguageCode], falls back cleanly to
  * `(defaultLanguageCode, defaultVoiceId)`.
  */
+private fun canonicalPrimaryLanguage(tag: String): String =
+  when (val p = tag.trim().replace('_', '-').substringBefore('-').lowercase(Locale.ROOT)) {
+    "cmn" -> "zh"
+    "in" -> "id"
+    "iw" -> "he"
+    "ji" -> "yi"
+    else -> p
+  }
+
 internal fun resolveSegmentLanguageAndVoice(
   requestedLanguageCode: String?,
   defaultLanguageCode: String?,
@@ -194,30 +208,31 @@ internal fun resolveSegmentLanguageAndVoice(
   isSystemEngine: Boolean,
   supportedLanguages: List<String>,
 ): Pair<String?, String?> {
-  val requested = requestedLanguageCode?.trim()?.replace('_', '-')?.takeIf { it.isNotEmpty() }
-    ?: return defaultLanguageCode to defaultVoiceId
+  val requested =
+    LiveChatLanguageFormatter.normalizeLanguageCode(requestedLanguageCode)
+      ?: return defaultLanguageCode to defaultVoiceId
 
+  val reqPrimary = canonicalPrimaryLanguage(requested)
   val resolvedLanguage =
-    if (isSystemEngine || supportedLanguages.isEmpty()) {
+    if (supportedLanguages.isEmpty()) {
       requested
     } else {
       val exactMatch = supportedLanguages.firstOrNull { it.equals(requested, ignoreCase = true) }
       if (exactMatch != null) {
         exactMatch
       } else {
-        val reqPrimary = requested.substringBefore('-').lowercase(Locale.ROOT)
         val primaryMatch =
-          supportedLanguages.firstOrNull {
-            it.substringBefore('-').lowercase(Locale.ROOT) == reqPrimary
-          }
-        primaryMatch ?: return defaultLanguageCode to defaultVoiceId
+          supportedLanguages.firstOrNull { canonicalPrimaryLanguage(it) == reqPrimary }
+        when {
+          primaryMatch != null -> primaryMatch
+          isSystemEngine -> requested
+          else -> return defaultLanguageCode to defaultVoiceId
+        }
       }
     }
 
-  val defaultPrimary =
-    defaultLanguageCode?.trim()?.replace('_', '-')?.substringBefore('-')?.lowercase(Locale.ROOT)
-  val resolvedPrimary =
-    resolvedLanguage.trim().replace('_', '-').substringBefore('-').lowercase(Locale.ROOT)
+  val defaultPrimary = defaultLanguageCode?.let(::canonicalPrimaryLanguage)
+  val resolvedPrimary = canonicalPrimaryLanguage(resolvedLanguage)
   val effectiveVoice =
     if (defaultPrimary != null && defaultPrimary == resolvedPrimary) {
       defaultVoiceId
@@ -390,9 +405,39 @@ internal fun LiveChatViewModel.startStreamingTts() {
 }
 
 internal fun LiveChatViewModel.enqueueTtsSegment(segment: LiveChatTtsSegment) {
-  val clean = TtsTextNormalizer.cleanMarkdownForSpeech(segment.text, stripEmojis = true)
-  if (clean.isBlank() || !TtsTextNormalizer.hasSpeakableContent(clean)) return
-  ttsChannel?.trySend(LiveChatTtsSegment(text = clean, languageCode = segment.languageCode))
+  val pieces = LiveChatLanguageFormatter.splitSentenceByCommonSymbols(segment.text)
+  for (piece in pieces) {
+    val clean = TtsTextNormalizer.cleanMarkdownForSpeech(piece, stripEmojis = true)
+    if (clean.isBlank() || !TtsTextNormalizer.hasSpeakableContent(clean)) continue
+    ttsChannel?.trySend(LiveChatTtsSegment(text = clean, languageCode = segment.languageCode))
+  }
+}
+
+/**
+ * Runs on-device ML Kit Language Identification on [text] and returns a normalized BCP-47 tag
+ * (e.g., `"de-DE"`, `"en-US"`), or `null` if undetermined/unsupported/timed out.
+ */
+internal suspend fun LiveChatViewModel.identifyLanguageTagForSegment(text: String): String? {
+  if (text.isBlank() || !TtsTextNormalizer.hasSpeakableContent(text)) return null
+  val identifier = runCatching { languageIdentifierLazy.value }.getOrNull() ?: return null
+  val rawTag =
+    withTimeoutOrNull(LANGUAGE_ID_TIMEOUT_MS) {
+      suspendCancellableCoroutine { cont ->
+        identifier
+          .identifyLanguage(text)
+          .addOnSuccessListener { langTag ->
+            if (cont.isActive) cont.resume(langTag)
+          }
+          .addOnFailureListener { error ->
+            Log.w(TAG, "ML Kit language identification failed", error)
+            if (cont.isActive) cont.resume(LanguageIdentifier.UNDETERMINED_LANGUAGE_TAG)
+          }
+          .addOnCanceledListener {
+            if (cont.isActive) cont.resume(LanguageIdentifier.UNDETERMINED_LANGUAGE_TAG)
+          }
+      }
+    }
+  return LiveChatLanguageFormatter.normalizeLanguageCode(rawTag)
 }
 
 internal fun LiveChatViewModel.finishStreamingTts() {
@@ -475,7 +520,7 @@ internal fun coalesceReadyAudioStreamSegments(
       when {
         activeLang == null && queued.languageCode == null -> true
         activeLang != null && queued.languageCode != null ->
-          activeLang.equals(queued.languageCode, ignoreCase = true)
+          canonicalPrimaryLanguage(activeLang) == canonicalPrimaryLanguage(queued.languageCode)
         else -> false
       }
     if (!sameLanguage) {
@@ -491,6 +536,78 @@ internal fun coalesceReadyAudioStreamSegments(
   }
 }
 
+/**
+ * Suspending variant of [coalesceReadyAudioStreamSegments] that resolves the effective language of
+ * each peeked segment via [resolveEffectiveLanguage] (e.g., ML Kit Language Identification +
+ * [resolveLiveChatTtsConfig]) so adjacent chunks of the same language coalesce while language
+ * boundaries remain intact and carry their already-identified [LiveChatTtsSegment.languageCode].
+ */
+internal suspend fun coalesceReadyAudioStreamSegmentsAsync(
+  firstSegment: LiveChatTtsSegment,
+  segmentChannel: ReceiveChannel<LiveChatTtsSegment>,
+  maxChars: Int = MAX_COALESCED_AUDIO_STREAM_CHARS,
+  resolveEffectiveLanguage: suspend (LiveChatTtsSegment) -> String?,
+): Pair<String, LiveChatTtsSegment?> {
+  val builder = StringBuilder(firstSegment.text.trim())
+  val activeLang = firstSegment.languageCode
+  while (true) {
+    val queued = segmentChannel.tryReceive().getOrNull() ?: return builder.toString() to null
+    val trimmed = queued.text.trim()
+    if (trimmed.isBlank() || !TtsTextNormalizer.hasSpeakableContent(trimmed)) continue
+    val queuedLang = queued.languageCode ?: resolveEffectiveLanguage(queued.copy(text = trimmed))
+    val resolvedQueued = queued.copy(text = trimmed, languageCode = queuedLang)
+    val sameLanguage =
+      when {
+        activeLang == null && queuedLang == null -> true
+        activeLang != null && queuedLang != null ->
+          canonicalPrimaryLanguage(activeLang) == canonicalPrimaryLanguage(queuedLang)
+        else -> false
+      }
+    if (!sameLanguage) {
+      return builder.toString() to resolvedQueued
+    }
+    if (builder.isEmpty()) {
+      builder.append(trimmed)
+    } else if (builder.length + 1 + trimmed.length <= maxChars) {
+      builder.append(' ').append(trimmed)
+    } else {
+      return builder.toString() to resolvedQueued
+    }
+  }
+}
+
+private suspend fun LiveChatViewModel.tryPrepareAndroidNativeForLanguage(
+  requestedLang: String,
+  queueMode: TtsQueueMode,
+): Pair<TtsService, TtsConfig>? {
+  val systemService = ttsServiceProvider.serviceOrNull(forModelId = TtsModelIdentifier.ANDROID_NATIVE)
+    ?: return null
+  val systemSupported = systemService.availableModels.firstOrNull()?.supportedLanguages.orEmpty()
+  val reqPrimary = canonicalPrimaryLanguage(requestedLang)
+  val matchedTag =
+    systemSupported.firstOrNull { it.equals(requestedLang, ignoreCase = true) }
+      ?: systemSupported.firstOrNull { canonicalPrimaryLanguage(it) == reqPrimary }
+      ?: if (systemSupported.isEmpty()) requestedLang else return null
+  val systemLangConfig =
+    TtsConfig(
+      modelId = TtsModelIdentifier.ANDROID_NATIVE,
+      languageCode = matchedTag,
+      voiceId = null,
+      queueMode = queueMode,
+      useVoiceCommunication = true,
+    )
+  return try {
+    val preparedSystem = prepareTtsServiceForConfig(systemLangConfig)
+    Log.d(TAG, "Routing segment lang '$matchedTag' via Android Native TTS")
+    preparedSystem to systemLangConfig
+  } catch (e: CancellationException) {
+    throw e
+  } catch (e: Exception) {
+    Log.w(TAG, "Android Native TTS unavailable for '$matchedTag', falling back to default", e)
+    null
+  }
+}
+
 private suspend fun LiveChatViewModel.prepareSegmentServiceOrFallback(
   segment: LiveChatTtsSegment,
   initialConfig: TtsConfig,
@@ -499,37 +616,38 @@ private suspend fun LiveChatViewModel.prepareSegmentServiceOrFallback(
   val selectedModelSupportsRequested =
     requestedLang == null ||
       (initialConfig.languageCode != null &&
-        initialConfig.languageCode
-          .substringBefore('-')
-          .equals(requestedLang.substringBefore('-'), ignoreCase = true))
+        canonicalPrimaryLanguage(initialConfig.languageCode) ==
+          canonicalPrimaryLanguage(requestedLang))
 
   // If the user's selected on-device engine (e.g., Kokoro or Phonon) doesn't support the target
   // language such as German (de-DE), try Android Native TTS for that foreign segment first.
   if (requestedLang != null && !selectedModelSupportsRequested) {
-    val systemService = ttsServiceProvider.serviceOrNull(forModelId = TtsModelIdentifier.ANDROID_NATIVE)
-    val systemSupported = systemService?.availableModels?.firstOrNull()?.supportedLanguages.orEmpty()
-    val systemHasRequestedLang =
-      systemSupported.isEmpty() ||
-        systemSupported.any {
-          it.substringBefore('-').equals(requestedLang.substringBefore('-'), ignoreCase = true)
-        }
-    if (systemService != null && systemHasRequestedLang) {
-      val systemLangConfig =
-        TtsConfig(
-          modelId = TtsModelIdentifier.ANDROID_NATIVE,
-          languageCode = requestedLang,
-          voiceId = null,
-          queueMode = initialConfig.queueMode,
-          useVoiceCommunication = true,
+    tryPrepareAndroidNativeForLanguage(requestedLang, initialConfig.queueMode)?.let { return it }
+  }
+
+  // For engines that install language packs separately (such as ML Kit GenAI TTS), verify that
+  // the resolved language pack is installed before attempting to warm/prepare it. If missing,
+  // route via Android Native TTS or fall back cleanly to the default TTS language.
+  val modelId = initialConfig.modelId
+  val resolvedLangTag = initialConfig.languageCode
+  if (modelId != null && !TtsModelIdentifier.isSystemEngine(modelId) && resolvedLangTag != null) {
+    val model = speechSelectionUseCase.ttsModelFor(modelId)
+    if (model != null && speechSelectionUseCase.installsLanguagePacksSeparately(model)) {
+      val langCause =
+        speechSelectionUseCase.resolveLanguageState(model, resolvedLangTag).toSpeechEngineErrorCause()
+      if (langCause != null) {
+        Log.w(
+          TAG,
+          "TTS language pack '$resolvedLangTag' not ready on '$modelId' ($langCause); falling back",
         )
-      try {
-        val preparedSystem = prepareTtsServiceForConfig(systemLangConfig)
-        Log.d(TAG, "Routing unsupported segment lang '$requestedLang' via Android Native TTS")
-        return preparedSystem to systemLangConfig
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: Exception) {
-        Log.w(TAG, "Android Native TTS unavailable for '$requestedLang', falling back to default", e)
+        if (requestedLang != null) {
+          tryPrepareAndroidNativeForLanguage(requestedLang, initialConfig.queueMode)?.let {
+            return it
+          }
+        }
+        val fallbackConfig =
+          resolveLiveChatTtsConfig(TtsQueueMode.FLUSH, requestedLanguageCode = null)
+        return prepareTtsServiceForConfig(fallbackConfig) to fallbackConfig
       }
     }
   }
@@ -541,19 +659,7 @@ private suspend fun LiveChatViewModel.prepareSegmentServiceOrFallback(
   } catch (e: Exception) {
     if (e is TtsServiceError.ModelNotFound) throw e
     if (requestedLang != null && !TtsModelIdentifier.isSystemEngine(initialConfig.modelId)) {
-      val systemService = ttsServiceProvider.serviceOrNull(forModelId = TtsModelIdentifier.ANDROID_NATIVE)
-      if (systemService != null) {
-        val systemLangConfig =
-          TtsConfig(
-            modelId = TtsModelIdentifier.ANDROID_NATIVE,
-            languageCode = requestedLang,
-            voiceId = null,
-            queueMode = initialConfig.queueMode,
-            useVoiceCommunication = true,
-          )
-        runCatching { prepareTtsServiceForConfig(systemLangConfig) }
-          .onSuccess { return it to systemLangConfig }
-      }
+      tryPrepareAndroidNativeForLanguage(requestedLang, initialConfig.queueMode)?.let { return it }
     }
     if (requestedLang == null) {
       prepareTtsServiceForConfig(initialConfig, forceReprepare = true) to initialConfig
@@ -662,13 +768,19 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
         var pendingOverflowSegment: LiveChatTtsSegment? = null
         var cumulativeSpokenDisplayChars = 0
         while (true) {
-          val rawSegment =
+          val dequeuedSegment =
             pendingOverflowSegment?.also { pendingOverflowSegment = null }
               ?: sentenceChannel.receiveCatching().getOrNull()
               ?: break
-          if (rawSegment.text.isBlank() || !TtsTextNormalizer.hasSpeakableContent(rawSegment.text)) {
+          if (
+            dequeuedSegment.text.isBlank() ||
+              !TtsTextNormalizer.hasSpeakableContent(dequeuedSegment.text)
+          ) {
             continue
           }
+          val identifiedLang =
+            dequeuedSegment.languageCode ?: identifyLanguageTagForSegment(dequeuedSegment.text)
+          val rawSegment = dequeuedSegment.copy(languageCode = identifiedLang)
           val initialConfig =
             resolveLiveChatTtsConfig(
               queueMode = TtsQueueMode.FLUSH,
@@ -698,14 +810,18 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
             } else {
               baseConfig
             }
-          val effectiveSegment = rawSegment.copy(languageCode = baseConfig.languageCode)
+          val effectiveSegment =
+            rawSegment.copy(languageCode = rawSegment.languageCode ?: baseConfig.languageCode)
           val sentence =
             if (shouldCoalesceAudioStream(baseConfig.modelId, service)) {
               val (coalesced, overflow) =
-                coalesceReadyAudioStreamSegments(
+                coalesceReadyAudioStreamSegmentsAsync(
                   firstSegment = effectiveSegment,
                   segmentChannel = sentenceChannel,
                   maxChars = MAX_COALESCED_AUDIO_STREAM_CHARS,
+                  resolveEffectiveLanguage = { queued ->
+                    identifyLanguageTagForSegment(queued.text)
+                  },
                 )
               pendingOverflowSegment = overflow
               coalesced

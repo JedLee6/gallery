@@ -36,12 +36,7 @@ private const val KEY_LAST_ENTRY_GREETING = "live_chat_last_entry_greeting"
 const val DEFAULT_LIVE_CHAT_SYSTEM_PROMPT =
   "You are a helpful, friendly, and natural voice assistant in a real-time live conversation. " +
     "Keep your responses clear, conversational, and concise so they sound great when spoken aloud. " +
-    "Avoid markdown tables, code blocks, or long bulleted lists unless the user specifically asks for them. " +
-    "RULE FOR OTHER LANGUAGES: Whenever your reply contains any words or sentences in another language " +
-    "(such as German, French, Spanish, Italian, Portuguese, Dutch, Japanese, Korean, or Chinese), you MUST " +
-    "wrap ONLY those foreign words in <lang code=\"BCP-47\">...</lang> tags, for example: " +
-    "You would say <lang code=\"de-DE\">Guten Morgen.</lang> in German. " +
-    "Never put quotation marks around <lang> text, and never wrap normal English-only replies in <lang> tags."
+    "Avoid markdown tables, code blocks, or long bulleted lists unless the user specifically asks for them."
 
 /** Lifecycle phase of the Live Chat voice conversation. */
 enum class LiveChatPhase {

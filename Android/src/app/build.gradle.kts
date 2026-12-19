@@ -188,6 +188,7 @@ dependencies {
   implementation(libs.mlkit.genai.schema)
   ksp(libs.mlkit.genai.schema.compiler)
   implementation(libs.mlkit.genai.decision)
+  implementation(libs.mlkit.language.id)
   implementation(libs.androidx.pdf.core)
   implementation(libs.androidx.pdf.document.service)
 }

@@ -122,12 +122,67 @@ class LiveChatTtsCoalescingTest {
     assertEquals(
       "de-DE" to null,
       resolveSegmentLanguageAndVoice(
-        requestedLanguageCode = "de-DE",
+        requestedLanguageCode = "de",
         defaultLanguageCode = null,
         defaultVoiceId = "en-us-x-sfg-local",
         isSystemEngine = true,
         supportedLanguages = emptyList(),
       ),
     )
+
+    // ML Kit ISO 2-letter codes map cleanly onto supported TTS locales (including legacy "in" -> "id").
+    val mlKitLanguages = listOf("en-US", "de-DE", "id-ID", "zh-CN", "ja-JP")
+    assertEquals(
+      "de-DE" to null,
+      resolveSegmentLanguageAndVoice(
+        requestedLanguageCode = "de",
+        defaultLanguageCode = "en-US",
+        defaultVoiceId = "en-voice",
+        isSystemEngine = false,
+        supportedLanguages = mlKitLanguages,
+      ),
+    )
+    assertEquals(
+      "id-ID" to null,
+      resolveSegmentLanguageAndVoice(
+        requestedLanguageCode = "in",
+        defaultLanguageCode = "en-US",
+        defaultVoiceId = "en-voice",
+        isSystemEngine = false,
+        supportedLanguages = mlKitLanguages,
+      ),
+    )
+    assertEquals(
+      "en-US" to "en-voice",
+      resolveSegmentLanguageAndVoice(
+        requestedLanguageCode = "und",
+        defaultLanguageCode = "en-US",
+        defaultVoiceId = "en-voice",
+        isSystemEngine = false,
+        supportedLanguages = mlKitLanguages,
+      ),
+    )
+  }
+
+  @Test
+  fun coalesceReadyAudioStreamSegmentsAsync_stopsAtDetectedLanguageBoundaryAndPreservesTag() {
+    kotlinx.coroutines.runBlocking {
+      val channel = Channel<LiveChatTtsSegment>(capacity = Channel.UNLIMITED)
+      channel.trySend(LiveChatTtsSegment("you say:"))
+      channel.trySend(LiveChatTtsSegment("Guten Morgen!"))
+
+      val (coalesced, overflow) =
+        coalesceReadyAudioStreamSegmentsAsync(
+          firstSegment = LiveChatTtsSegment("In German,", languageCode = "en-US"),
+          segmentChannel = channel,
+          maxChars = 240,
+          resolveEffectiveLanguage = { seg ->
+            if (seg.text.contains("Guten")) "de-DE" else "en-US"
+          },
+        )
+
+      assertEquals("In German, you say:", coalesced)
+      assertEquals(LiveChatTtsSegment("Guten Morgen!", languageCode = "de-DE"), overflow)
+    }
   }
 }

@@ -74,6 +74,9 @@ import com.google.ai.edge.gallery.services.tts.TtsServiceProvider
 import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
 import com.google.ai.edge.gallery.services.tts.TtsTextNormalizer
 import com.google.ai.edge.litertlm.Contents
+import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
+import com.google.mlkit.nl.languageid.LanguageIdentifier
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -196,6 +199,11 @@ constructor(
   @Volatile internal var lastTtsEndedAtMs: Long = 0L
   internal val recentSpokenTtsLock = Any()
   internal val recentSpokenTtsBuilder = StringBuilder()
+  internal val languageIdentifierLazy: Lazy<LanguageIdentifier> = lazy {
+    LanguageIdentification.getClient(
+      LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.5f).build()
+    )
+  }
 
   private val latestCameraBitmapRef = AtomicReference<Bitmap?>(null)
   private val pendingCameraFrameDeferred = AtomicReference<CompletableDeferred<Bitmap?>?>(null)
@@ -637,9 +645,6 @@ constructor(
 
         val fullReplyBuilder = StringBuilder()
         var consumedTtsChars = 0
-        var activeStreamingLangCode: String? = null
-        var activeSectionCueLang: String? = null
-        val conversationTargetLang = LiveChatLanguageFormatter.detectLanguageCue(userText)
 
         try {
           model.runtimeHelper.runInference(
@@ -657,8 +662,7 @@ constructor(
               if (partialResult.isNotEmpty()) {
                 fullReplyBuilder.append(partialResult)
                 val accumulated = fullReplyBuilder.toString()
-                val displayDialogue =
-                  LiveChatLanguageFormatter.formatDisplayText(accumulated, isComplete = false)
+                val displayDialogue = accumulated.trimStart()
                 _uiState.update {
                   it.copy(
                     isWaitingForFirstToken = false,
@@ -676,25 +680,19 @@ constructor(
                   val consumed =
                     LiveChatLanguageFormatter.consumeStreamingSegments(
                       unconsumedRaw = unconsumed,
-                      activeLangCode = activeStreamingLangCode,
                       maxUnpunctuatedChars = maxClauseChars,
                       isFinal = false,
-                      conversationTargetLang = conversationTargetLang,
-                      sectionCueLang = activeSectionCueLang,
                     )
                   for (segment in consumed.segments) {
                     enqueueTtsSegment(segment)
                   }
                   consumedTtsChars += consumed.consumedCharsDelta
-                  activeStreamingLangCode = consumed.nextActiveLangCode
-                  activeSectionCueLang = consumed.nextSectionCueLang
                 }
               }
               if (done) {
                 activeInferenceModel = null
                 val rawUntrimmed = fullReplyBuilder.toString()
-                val rawResponse =
-                  LiveChatLanguageFormatter.formatDisplayText(rawUntrimmed, isComplete = true)
+                val rawResponse = rawUntrimmed.trim()
                 if (rawResponse.isEmpty()) {
                   // Defensive: an unexpected native cancellation returns done=true with empty text.
                   // Force a fresh conversation reset on the next turn so the session cannot wedge.
@@ -704,19 +702,14 @@ constructor(
                   val finalConsumed =
                     LiveChatLanguageFormatter.consumeStreamingSegments(
                       unconsumedRaw = rawUntrimmed.substring(consumedTtsChars),
-                      activeLangCode = activeStreamingLangCode,
                       maxUnpunctuatedChars =
                         TtsTextNormalizer.LIVE_STREAMING_CONTINUATION_CLAUSE_TRIGGER_CHARS,
                       isFinal = true,
-                      conversationTargetLang = conversationTargetLang,
-                      sectionCueLang = activeSectionCueLang,
                     )
                   for (segment in finalConsumed.segments) {
                     enqueueTtsSegment(segment)
                   }
                   consumedTtsChars = rawUntrimmed.length
-                  activeStreamingLangCode = null
-                  activeSectionCueLang = null
                 }
                 finishStreamingTts()
                 val assistantTurn =
@@ -966,6 +959,9 @@ constructor(
     cancelActiveInferenceAndTts(markInterrupted = false)
     releaseTtsAudioAfterStop()
     audioSessionController.deactivate()
+    if (languageIdentifierLazy.isInitialized()) {
+      runCatching { languageIdentifierLazy.value.close() }
+    }
   }
 
   private fun buildReplayPrompt(history: List<LiveChatTurn>, currentInput: String): String =
