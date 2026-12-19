@@ -42,6 +42,7 @@ object LiveChatLanguageFormatter {
   )
 
   private const val MAX_HELD_UNCLOSED_QUOTE_CHARS = 180
+  private const val MIN_WORDS_BEFORE_LIGHTWEIGHT_SPLIT = 5
 
   // Matches quoted or parenthetical spans that commonly enclose a foreign phrase inside a sentence.
   private val DELIMITED_SPAN_REGEX =
@@ -234,15 +235,108 @@ object LiveChatLanguageFormatter {
 
   private fun appendPunctuationAndScriptChunks(dest: MutableList<String>, text: String) {
     val rawPieces = splitByCommonPunctuation(text)
+    val localPieces = mutableListOf<String>()
     for (piece in rawPieces) {
       val scriptPieces = splitByScriptTransitions(piece)
       for (scriptPiece in scriptPieces) {
         val cleaned = scriptPiece.trim()
         if (cleaned.isNotEmpty() && TtsTextNormalizer.hasSpeakableContent(cleaned)) {
-          dest.add(cleaned)
+          localPieces.add(cleaned)
         }
       }
     }
+    dest.addAll(mergeShortLightweightChunks(localPieces))
+  }
+
+  /**
+   * Reconnects a short chunk (< [MIN_WORDS_BEFORE_LIGHTWEIGHT_SPLIT] words) with the following
+   * chunk when they are separated only by a lightweight pause symbol (such as a comma) and share
+   * the same script family. This gives ML Kit Language Identification enough context to avoid
+   * misclassifying short English lead-ins like `"For German,"` as German, while preserving hard
+   * boundaries such as `.`, `!`, `?`, `:`, `;`, dashes, quotes, and script transitions.
+   */
+  private fun mergeShortLightweightChunks(pieces: List<String>): List<String> {
+    if (pieces.size <= 1) return pieces
+    val merged = mutableListOf<String>()
+    var i = 0
+    while (i < pieces.size) {
+      var current = pieces[i]
+      while (
+        i + 1 < pieces.size &&
+          wordCountForLanguageId(current) < MIN_WORDS_BEFORE_LIGHTWEIGHT_SPLIT &&
+          endsWithLightweightSplitSymbol(current) &&
+          canMergeByScript(current, pieces[i + 1])
+      ) {
+        val next = pieces[i + 1]
+        val lastChar = current.trimEnd().lastOrNull()
+        val joiner = if (lastChar != null && isCjkLightweightSymbol(lastChar)) "" else " "
+        current = "$current$joiner$next"
+        i++
+      }
+      merged.add(current)
+      i++
+    }
+    return merged
+  }
+
+  private fun endsWithLightweightSplitSymbol(chunk: String): Boolean {
+    val last = chunk.trimEnd().lastOrNull() ?: return false
+    return last == ',' || last == '，' || last == '、' || last == '،'
+  }
+
+  private fun isCjkLightweightSymbol(ch: Char): Boolean = ch == '，' || ch == '、'
+
+  private fun wordCountForLanguageId(text: String): Int {
+    var spaceWords = 0
+    var inWord = false
+    var cjkLetters = 0
+    var i = 0
+    while (i < text.length) {
+      val cp = text.codePointAt(i)
+      val charCount = Character.charCount(cp)
+      val script = scriptFamilyOf(cp)
+      if (
+        script == ScriptFamily.HAN ||
+          script == ScriptFamily.KANA ||
+          script == ScriptFamily.THAI
+      ) {
+        cjkLetters++
+      }
+      if (Character.isLetterOrDigit(cp)) {
+        if (!inWord) {
+          spaceWords++
+          inWord = true
+        }
+      } else if (cp != '\''.code && cp != '\u2019'.code && cp != '-'.code) {
+        inWord = false
+      }
+      i += charCount
+    }
+    return maxOf(spaceWords, cjkLetters / 2)
+  }
+
+  private fun canMergeByScript(first: String, second: String): Boolean {
+    val s1 = dominantScriptFamily(first) ?: return true
+    val s2 = dominantScriptFamily(second) ?: return true
+    return s1 == s2
+  }
+
+  private fun dominantScriptFamily(text: String): ScriptFamily? {
+    var hasKana = false
+    val counts = mutableMapOf<ScriptFamily, Int>()
+    var i = 0
+    while (i < text.length) {
+      val cp = text.codePointAt(i)
+      i += Character.charCount(cp)
+      val family = scriptFamilyOf(cp) ?: continue
+      if (family == ScriptFamily.KANA) hasKana = true
+      counts[family] = (counts[family] ?: 0) + 1
+    }
+    if (counts.isEmpty()) return null
+    if (hasKana && counts.containsKey(ScriptFamily.HAN)) {
+      counts[ScriptFamily.KANA] = (counts[ScriptFamily.KANA] ?: 0) + (counts.remove(ScriptFamily.HAN) ?: 0)
+    }
+    return counts.maxByOrNull { it.value }?.key
   }
 
   private fun splitByCommonPunctuation(text: String): List<String> {
