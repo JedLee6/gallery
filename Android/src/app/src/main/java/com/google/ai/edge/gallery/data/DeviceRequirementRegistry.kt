@@ -25,6 +25,8 @@ private const val TAG = "AGDeviceRequirements"
 object DeviceRequirementSets {
   /** AICore LLMs. Read from the legacy top-level `aicoreRequirements` allowlist key. */
   const val AICORE_LLM = "aicore_llm"
+  /** ML Kit Text-to-Speech. */
+  const val MLKIT_TTS = "mlkit_tts"
 }
 
 /**
@@ -57,6 +59,10 @@ class DeviceRequirementRegistry(sets: Map<String, DeviceRequirements>) {
 
   /** Returns whether [device] satisfies the set named [setName]. */
   fun isSatisfied(setName: String, device: DeviceIdentity): Boolean {
+    // Allow ML Kit TTS on all devices regardless of the allowlist's device-requirement group.
+    if (setName == DeviceRequirementSets.MLKIT_TTS) {
+      return true
+    }
     val matcher = matchers[setName]
     if (matcher == null) {
       Log.w(TAG, "Unknown device-requirement set '$setName'")

@@ -236,7 +236,6 @@
       "bestForTaskTypes": ["tts"],
       "modelType": "tts",
       "runtimeType": "mlkit_speech",
-      "deviceRequirement": "mlkit_tts",
       "description": "High-quality expressive on-device text-to-speech powered by ML Kit.",
       "sizeInBytes": 0,
       "learnMoreUrl": "https://developers.google.com/ml-kit/genai/text-to-speech/android",
