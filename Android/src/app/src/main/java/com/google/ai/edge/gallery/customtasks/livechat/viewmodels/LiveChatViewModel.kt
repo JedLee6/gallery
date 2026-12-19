@@ -24,6 +24,7 @@ import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.DEFAULT_LIVE_CHAT_SYSTEM_PROMPT
 import com.google.ai.edge.gallery.customtasks.livechat.models.LIVE_CHAT_GREETING_RES_IDS
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAcousticBargeInDetector
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatGreetingPicker
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatLanguageFormatter
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
@@ -184,6 +185,7 @@ constructor(
   internal var silenceSubmitJob: Job? = null
   internal var postTtsEchoResetJob: Job? = null
   internal val silenceEndpointDetector = LiveChatSilenceEndpointDetector()
+  internal val acousticBargeInDetector = LiveChatAcousticBargeInDetector()
   internal val asrSessionEpoch = AtomicLong(0L)
   @Volatile internal var isStoppingAsr: Boolean = false
   @Volatile internal var confirmedAsrTranscript: String = ""
@@ -451,6 +453,7 @@ constructor(
 
   /** Interrupts AI generation + TTS playback and keeps ASR listening seamlessly. */
   internal fun onUserBargeInDetected(newlySpokenText: String) {
+    acousticBargeInDetector.reset()
     cancelActiveInferenceAndTts(markInterrupted = true)
     val nowMs = android.os.SystemClock.elapsedRealtime()
     val transcriptChanged = silenceEndpointDetector.onUserTranscriptUpdated(newlySpokenText, nowMs)
@@ -462,6 +465,20 @@ constructor(
     }
     if (transcriptChanged || silenceSubmitJob?.isActive != true) {
       scheduleSilenceAutoSubmit()
+    }
+  }
+
+  /**
+   * Interrupts loud AI TTS playback on sustained post-AEC user vocal energy even before ASR emits
+   * recognized words, clearing the speaker so ASR can transcribe the user cleanly.
+   */
+  internal fun onAcousticBargeInDetected() {
+    acousticBargeInDetector.reset()
+    cancelActiveInferenceAndTts(markInterrupted = true)
+    _uiState.update {
+      it.copy(
+        phase = if (it.isLiveSessionActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED
+      )
     }
   }
 

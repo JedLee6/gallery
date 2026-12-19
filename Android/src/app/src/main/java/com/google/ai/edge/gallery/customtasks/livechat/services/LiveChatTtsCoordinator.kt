@@ -350,6 +350,7 @@ internal fun LiveChatViewModel.startStreamingTts() {
   val channel = Channel<LiveChatTtsSegment>(capacity = 64)
   val previousPlaybackJob = ttsPlaybackJob
   val previousStopJob = ttsStopJob
+  acousticBargeInDetector.reset()
   resetTtsPlaybackState()
   pcmAudioPlayer.requestStopAndFlushImmediately()
   try {

@@ -393,9 +393,9 @@ internal class SoftwareAcousticEchoCanceller(
     private const val NLMS_REGULARIZATION = 1e-3f
     private const val MAX_WEIGHT = 4.0f
 
-    private const val DOUBLE_TALK_MIN_RMS = 0.10f
-    private const val DOUBLE_TALK_ADAPT_RATIO = 1.5f
-    private const val DOUBLE_TALK_MAX_CORR = 0.35f
+    private const val DOUBLE_TALK_MIN_RMS = 0.055f
+    private const val DOUBLE_TALK_ADAPT_RATIO = 1.3f
+    private const val DOUBLE_TALK_MAX_CORR = 0.42f
 
     private const val PURE_ECHO_RESIDUAL_FLOOR_RMS = 0.025f
     private const val HW_AEC_QUIET_FLOOR_RMS = 0.014f
@@ -405,7 +405,7 @@ internal class SoftwareAcousticEchoCanceller(
     private const val ECHO_ERLE_SUPPRESS_THRESHOLD = 0.25f
     private const val HIGH_ERLE_CLIPPED_ECHO_THRESHOLD = 0.60f
     private const val HIGH_CORR_CLIPPED_ECHO_THRESHOLD = 0.45f
-    private const val MAX_CLIPPED_HARMONIC_RESIDUAL_RMS = 0.10f
+    private const val MAX_CLIPPED_HARMONIC_RESIDUAL_RMS = 0.08f
     private const val RESIDUAL_CORR_SUPPRESS_THRESHOLD = 0.38f
     private const val ECHO_HANGOVER_FRAMES = 1
   }

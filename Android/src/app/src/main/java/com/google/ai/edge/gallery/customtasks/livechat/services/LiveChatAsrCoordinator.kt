@@ -180,6 +180,7 @@ internal fun LiveChatViewModel.startContinuousAsrListening(clearTranscript: Bool
     confirmedAsrTranscript = ""
     latestRawAsrTranscript = ""
     silenceEndpointDetector.reset()
+    acousticBargeInDetector.reset()
     silenceSubmitJob?.cancel()
     silenceSubmitJob = null
     updateUiState { it.copy(liveTranscript = "", audioLevel = 0f) }
@@ -220,14 +221,26 @@ internal fun LiveChatViewModel.startContinuousAsrListening(clearTranscript: Bool
         service.currentAmplitude.collect { level ->
           if (asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
             updateUiState { it.copy(audioLevel = level) }
+            val nowMs = SystemClock.elapsedRealtime()
             val state = uiState.value
+            val acousticBargeIn =
+              acousticBargeInDetector.onAudioAmplitude(
+                level = level,
+                isTtsSpeaking = state.isSpeakingTts,
+                nowMs = nowMs,
+              )
+            if (acousticBargeIn) {
+              Log.i(TAG, "Acoustic barge-in detected (level=$level); interrupting TTS")
+              onAcousticBargeInDetected()
+              return@collect
+            }
             val hasPendingTranscript =
               state.phase == LiveChatPhase.LISTENING && state.liveTranscript.isNotBlank()
             val extended =
               silenceEndpointDetector.onAudioAmplitude(
                 level = level,
                 hasPendingTranscript = hasPendingTranscript,
-                nowMs = SystemClock.elapsedRealtime(),
+                nowMs = nowMs,
               )
             if (extended) {
               scheduleSilenceAutoSubmit()
