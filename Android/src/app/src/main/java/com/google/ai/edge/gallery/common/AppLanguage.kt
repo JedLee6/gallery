@@ -44,16 +44,48 @@ object AppLanguage {
   /** Empty tag: follow the system language. */
   const val SYSTEM = ""
   const val ENGLISH = "en"
+  const val MANDARIN_CHINESE = "zh"
+  const val HINDI = "hi"
+  const val SPANISH = "es"
+  const val MODERN_STANDARD_ARABIC = "ar"
+  const val FRENCH = "fr"
+  const val PORTUGUESE = "pt"
+  const val INDONESIAN = "id"
+  const val RUSSIAN = "ru"
   const val GERMAN = "de"
+  const val JAPANESE = "ja"
 
-  val OPTIONS = listOf(SYSTEM, ENGLISH, GERMAN)
+  val OPTIONS =
+    listOf(
+      SYSTEM,
+      ENGLISH,
+      MANDARIN_CHINESE,
+      HINDI,
+      SPANISH,
+      MODERN_STANDARD_ARABIC,
+      FRENCH,
+      PORTUGUESE,
+      INDONESIAN,
+      RUSSIAN,
+      GERMAN,
+      JAPANESE,
+    )
 
   /** Maps any BCP-47 tag (including regional variants) onto one of [OPTIONS]. */
   fun supportedTag(tag: String?): String {
     if (tag.isNullOrBlank()) return SYSTEM
     return when (Locale.forLanguageTag(tag.trim().replace('_', '-')).language.lowercase(Locale.ROOT)) {
       "en" -> ENGLISH
+      "zh" -> MANDARIN_CHINESE
+      "hi" -> HINDI
+      "es" -> SPANISH
+      "ar" -> MODERN_STANDARD_ARABIC
+      "fr" -> FRENCH
+      "pt" -> PORTUGUESE
+      "id", "in" -> INDONESIAN
+      "ru" -> RUSSIAN
       "de" -> GERMAN
+      "ja" -> JAPANESE
       else -> SYSTEM
     }
   }

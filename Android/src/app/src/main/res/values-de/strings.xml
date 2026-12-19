@@ -1889,7 +1889,16 @@
   <string name="livechat_history_active_badge">Aktuell</string>
   <string name="livechat_history_turns_count">%1$d-Nachrichten</string>
   <string name="settings_dialog_language_title">App-Sprache</string>
-  <string name="settings_dialog_language_system">Systemstandard</string>
+  <string name="settings_dialog_language_system">Systemstandardsprache</string>
   <string name="settings_dialog_language_english">Englisch</string>
+  <string name="settings_dialog_language_mandarin_chinese">Mandarin-Chinesisch</string>
+  <string name="settings_dialog_language_hindi">Hindi</string>
+  <string name="settings_dialog_language_spanish">Spanisch</string>
+  <string name="settings_dialog_language_modern_standard_arabic">Modernes Hocharabisch</string>
+  <string name="settings_dialog_language_french">Französisch</string>
+  <string name="settings_dialog_language_portuguese">Portugiesisch</string>
+  <string name="settings_dialog_language_indonesian">Indonesisch</string>
+  <string name="settings_dialog_language_russian">Russisch</string>
   <string name="settings_dialog_language_german">Deutsch</string>
+  <string name="settings_dialog_language_japanese">Japanisch</string>
 </resources>

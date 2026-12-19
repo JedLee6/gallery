@@ -42,9 +42,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -113,6 +116,7 @@ fun SettingsDialog(
 ) {
   var selectedTheme by remember { mutableStateOf(curThemeOverride) }
   var selectedLanguage by remember { mutableStateOf(AppLanguageSettings.languageTag.value) }
+  var languageMenuExpanded by remember { mutableStateOf(false) }
   var selectedFirebaseAnalytics by remember { mutableStateOf(curFirebaseAnalytics) }
   var hfToken by remember { mutableStateOf(modelManagerViewModel.getTokenStatusAndData().data) }
   val dateFormatter = remember {
@@ -218,34 +222,55 @@ fun SettingsDialog(
             }
           }
 
-          // App language switcher.
-          Column(modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+          // App language dropdown.
+          Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
             Text(
               stringResource(R.string.settings_dialog_language_title),
               style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
             )
-            MultiChoiceSegmentedButtonRow {
-              APP_LANGUAGE_OPTIONS.forEachIndexed { index, tag ->
-                SegmentedButton(
-                  shape =
-                    SegmentedButtonDefaults.itemShape(
-                      index = index,
-                      count = APP_LANGUAGE_OPTIONS.size,
-                    ),
-                  onCheckedChange = {
-                    selectedLanguage = tag
-                    AppLanguage.apply(context, tag) { modelManagerViewModel.saveAppLanguageTag(it) }
-                  },
-                  checked = tag == selectedLanguage,
-                  label = {
-                    Text(
-                      stringResource(appLanguageLabelRes(tag)),
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                      softWrap = false,
-                    )
-                  },
-                )
+            Box(modifier = Modifier.fillMaxWidth()) {
+              OutlinedButton(
+                onClick = { languageMenuExpanded = true },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Text(
+                    stringResource(appLanguageLabelRes(selectedLanguage)),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Icon(
+                    Icons.Rounded.ArrowDropDown,
+                    contentDescription = stringResource(R.string.settings_dialog_language_title),
+                  )
+                }
+              }
+              DropdownMenu(
+                expanded = languageMenuExpanded,
+                onDismissRequest = { languageMenuExpanded = false },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                APP_LANGUAGE_OPTIONS.forEach { tag ->
+                  DropdownMenuItem(
+                    text = { Text(stringResource(appLanguageLabelRes(tag))) },
+                    onClick = {
+                      languageMenuExpanded = false
+                      if (tag != selectedLanguage) {
+                        selectedLanguage = tag
+                        AppLanguage.apply(context, tag) {
+                          modelManagerViewModel.saveAppLanguageTag(it)
+                        }
+                      }
+                    },
+                  )
+                }
               }
             }
           }
@@ -498,7 +523,16 @@ private fun themeLabelRes(theme: Theme): Int =
 private fun appLanguageLabelRes(tag: String): Int =
   when (tag) {
     AppLanguage.ENGLISH -> R.string.settings_dialog_language_english
+    AppLanguage.MANDARIN_CHINESE -> R.string.settings_dialog_language_mandarin_chinese
+    AppLanguage.HINDI -> R.string.settings_dialog_language_hindi
+    AppLanguage.SPANISH -> R.string.settings_dialog_language_spanish
+    AppLanguage.MODERN_STANDARD_ARABIC -> R.string.settings_dialog_language_modern_standard_arabic
+    AppLanguage.FRENCH -> R.string.settings_dialog_language_french
+    AppLanguage.PORTUGUESE -> R.string.settings_dialog_language_portuguese
+    AppLanguage.INDONESIAN -> R.string.settings_dialog_language_indonesian
+    AppLanguage.RUSSIAN -> R.string.settings_dialog_language_russian
     AppLanguage.GERMAN -> R.string.settings_dialog_language_german
+    AppLanguage.JAPANESE -> R.string.settings_dialog_language_japanese
     else -> R.string.settings_dialog_language_system
   }
 

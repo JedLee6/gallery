@@ -17,5 +17,14 @@
 <!-- Languages offered by the in-app language picker and the Android 13+ "App language" setting. -->
 <locale-config xmlns:android="http://schemas.android.com/apk/res/android">
     <locale android:name="en" />
+    <locale android:name="zh" />
+    <locale android:name="hi" />
+    <locale android:name="es" />
+    <locale android:name="ar" />
+    <locale android:name="fr" />
+    <locale android:name="pt" />
+    <locale android:name="id" />
+    <locale android:name="ru" />
     <locale android:name="de" />
+    <locale android:name="ja" />
 </locale-config>

@@ -23,9 +23,12 @@ import org.junit.Test
 class AppLanguageTest {
 
   @Test
-  fun options_includeSystemDefaultEnglishAndGerman() {
-    assertEquals(listOf("", "en", "de"), AppLanguage.OPTIONS)
-    assertTrue(AppLanguage.OPTIONS.contains(AppLanguage.SYSTEM))
+  fun options_includeSystemDefaultAndAllSupportedLanguagesInDisplayOrder() {
+    assertEquals(
+      listOf("", "en", "zh", "hi", "es", "ar", "fr", "pt", "id", "ru", "de", "ja"),
+      AppLanguage.OPTIONS,
+    )
+    assertTrue(AppLanguage.OPTIONS.first() == AppLanguage.SYSTEM)
   }
 
   @Test
@@ -37,17 +40,27 @@ class AppLanguageTest {
 
   @Test
   fun regionalTags_areMappedToTheirSupportedLanguage() {
-    assertEquals(AppLanguage.ENGLISH, AppLanguage.supportedTag("en-US"))
-    assertEquals(AppLanguage.ENGLISH, AppLanguage.supportedTag("en_GB"))
-    assertEquals(AppLanguage.GERMAN, AppLanguage.supportedTag("de-DE"))
-    assertEquals(AppLanguage.GERMAN, AppLanguage.supportedTag("de_AT"))
-    assertEquals(AppLanguage.GERMAN, AppLanguage.supportedTag("DE"))
+    val regionalTags =
+      mapOf(
+        "en-US" to AppLanguage.ENGLISH,
+        "zh-CN" to AppLanguage.MANDARIN_CHINESE,
+        "hi-IN" to AppLanguage.HINDI,
+        "es-MX" to AppLanguage.SPANISH,
+        "ar-SA" to AppLanguage.MODERN_STANDARD_ARABIC,
+        "fr-CA" to AppLanguage.FRENCH,
+        "pt-BR" to AppLanguage.PORTUGUESE,
+        "in-ID" to AppLanguage.INDONESIAN,
+        "ru-RU" to AppLanguage.RUSSIAN,
+        "de_AT" to AppLanguage.GERMAN,
+        "ja-JP" to AppLanguage.JAPANESE,
+      )
+    regionalTags.forEach { (tag, expected) -> assertEquals(tag, expected, AppLanguage.supportedTag(tag)) }
+    assertEquals(AppLanguage.INDONESIAN, AppLanguage.supportedTag("id"))
   }
 
   @Test
   fun unsupportedLanguage_fallsBackToSystemDefault() {
-    assertEquals(AppLanguage.SYSTEM, AppLanguage.supportedTag("fr-FR"))
-    assertEquals(AppLanguage.SYSTEM, AppLanguage.supportedTag("zh-CN"))
+    assertEquals(AppLanguage.SYSTEM, AppLanguage.supportedTag("ko-KR"))
     assertEquals(AppLanguage.SYSTEM, AppLanguage.supportedTag("not-a-tag"))
   }
 }
