@@ -60,6 +60,7 @@ import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.ui.common.ClickableLink
 import com.google.ai.edge.gallery.ui.common.humanReadableSize
+import com.google.ai.edge.gallery.ui.modelmanager.isBuiltInSystemTtsModel
 import com.google.ai.edge.gallery.ui.theme.customColors
 import com.google.ai.edge.gallery.ui.theme.labelSmallNarrow
 
@@ -165,7 +166,11 @@ fun ModelNameAndStatus(
       modifier = Modifier.padding(end = 64.dp),
     ) {
       Text(
-        model.displayName.ifEmpty { model.name },
+        if (isBuiltInSystemTtsModel(model)) {
+          stringResource(R.string.tts_android_system_builtin_name)
+        } else {
+          model.displayName.ifEmpty { model.name }
+        },
         maxLines = 1,
         overflow = TextOverflow.MiddleEllipsis,
         style = MaterialTheme.typography.titleMedium,

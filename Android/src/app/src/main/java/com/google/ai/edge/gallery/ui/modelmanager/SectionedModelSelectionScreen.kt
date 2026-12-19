@@ -462,7 +462,7 @@ private fun ModelSelectionSectionHeader(
       val selectedModel = sectionState.selectedModel
       if (!sectionState.isExpanded && selectedModel != null) {
         Text(
-          selectedModel.displayName.ifEmpty { selectedModel.name },
+          modelSelectionDisplayName(selectedModel),
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           maxLines = 1,
@@ -636,7 +636,7 @@ private fun SummarySectionRow(sectionState: ModelSelectionSectionUiState) {
       )
     }
     Text(
-      selectedModel?.let { it.displayName.ifEmpty { it.name } }
+      selectedModel?.let { modelSelectionDisplayName(it) }
         ?: stringResource(R.string.model_selection_summary_none),
       style = MaterialTheme.typography.bodyMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -647,6 +647,14 @@ private fun SummarySectionRow(sectionState: ModelSelectionSectionUiState) {
     )
   }
 }
+
+@Composable
+private fun modelSelectionDisplayName(model: Model): String =
+  if (isBuiltInSystemTtsModel(model)) {
+    stringResource(R.string.tts_android_system_builtin_name)
+  } else {
+    model.displayName.ifEmpty { model.name }
+  }
 
 /**
  * Banner above Try it about the languages of the selected speech models: an info banner listing the

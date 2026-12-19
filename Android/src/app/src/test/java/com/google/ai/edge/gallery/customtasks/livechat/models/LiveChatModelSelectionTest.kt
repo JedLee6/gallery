@@ -23,9 +23,14 @@ import com.google.ai.edge.gallery.data.ModelDownloadInfo
 import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.data.TtsProfile
+import com.google.ai.edge.gallery.services.tts.TtsModelIdentifier
+import com.google.ai.edge.gallery.ui.modelmanager.ANDROID_SYSTEM_TTS_MODEL
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerUiState
 import com.google.ai.edge.gallery.ui.modelmanager.candidatesFor
+import com.google.ai.edge.gallery.ui.modelmanager.isBuiltInSystemTtsModel
+import com.google.ai.edge.gallery.ui.modelmanager.isSavedTtsModel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,8 +120,37 @@ class LiveChatModelSelectionTest {
     assertEquals(listOf(mlKitAsr, parakeetAsr), asrCandidates)
     assertTrue(asrCandidates.all { it.modelType == ModelType.ASR })
 
-    val ttsCandidates = candidatesFor(ttsSection, task, uiState)
-    assertEquals(listOf(kokoroTts, pocketTts, phononTts), ttsCandidates)
+    val ttsCandidates =
+      candidatesFor(
+        ttsSection,
+        task,
+        uiState,
+        hideSystemSpeechDefaults = LIVE_CHAT_MODEL_SELECTION_CONFIG.hideSystemSpeechDefaults,
+      )
+    assertEquals(listOf(ANDROID_SYSTEM_TTS_MODEL, kokoroTts, pocketTts, phononTts), ttsCandidates)
     assertTrue(ttsCandidates.all { it.modelType == ModelType.TTS })
+    assertEquals("Android System (Built-in)", ANDROID_SYSTEM_TTS_MODEL.displayName)
+    assertTrue(isBuiltInSystemTtsModel(ANDROID_SYSTEM_TTS_MODEL))
+
+    val hiddenSystemTtsCandidates =
+      candidatesFor(ttsSection, task, uiState, hideSystemSpeechDefaults = true)
+    assertEquals(listOf(kokoroTts, pocketTts, phononTts), hiddenSystemTtsCandidates)
+  }
+
+  @Test
+  fun isSavedTtsModel_matchesBuiltInAndroidSystemTtsOnlyForSystemEngineIds() {
+    val kokoroTts =
+      Model(
+        name = "Kokoro 82M (TTS)",
+        modelId = "kokoro_82m",
+        declaredModelType = ModelType.TTS,
+        ttsProfile = TtsProfile(engineModelId = "kokoro_82m"),
+      )
+
+    assertTrue(isSavedTtsModel(ANDROID_SYSTEM_TTS_MODEL, TtsModelIdentifier.ANDROID_NATIVE))
+    assertTrue(isSavedTtsModel(ANDROID_SYSTEM_TTS_MODEL, TtsModelIdentifier.ANDROID_SYSTEM))
+    assertFalse(isSavedTtsModel(ANDROID_SYSTEM_TTS_MODEL, "kokoro_82m"))
+    assertFalse(isSavedTtsModel(kokoroTts, TtsModelIdentifier.ANDROID_NATIVE))
+    assertTrue(isSavedTtsModel(kokoroTts, "kokoro_82m"))
   }
 }

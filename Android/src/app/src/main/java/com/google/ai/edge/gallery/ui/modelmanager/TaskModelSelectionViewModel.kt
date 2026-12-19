@@ -20,6 +20,7 @@ import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.ai.edge.gallery.data.BackendSpec
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelDownloadStatus
 import com.google.ai.edge.gallery.data.ModelDownloadStatusType
@@ -28,11 +29,13 @@ import com.google.ai.edge.gallery.data.ModelSelectionSection
 import com.google.ai.edge.gallery.data.ModelSelectionTarget
 import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.ModelUnavailabilityReason
+import com.google.ai.edge.gallery.data.RuntimeType
 import com.google.ai.edge.gallery.data.SpeechEngineError
 import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
 import com.google.ai.edge.gallery.data.SpeechEngineKind
 import com.google.ai.edge.gallery.data.SpeechLanguageOverlap
 import com.google.ai.edge.gallery.data.Task
+import com.google.ai.edge.gallery.data.TtsProfile
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
 import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.tts.TtsModelIdentifier
@@ -168,7 +171,11 @@ private class ModelManagerSelectionHost(private val viewModel: ModelManagerViewM
       viewModel.saveAsrModel(model)
     }
     if (target == ModelSelectionTarget.TTS_MODEL) {
-      viewModel.selectTtsEngine(engineId = ttsEngineIdOf(model), model = model)
+      if (isBuiltInSystemTtsModel(model)) {
+        viewModel.selectTtsEngine(engineId = TtsModelIdentifier.ANDROID_NATIVE, model = null)
+      } else {
+        viewModel.selectTtsEngine(engineId = ttsEngineIdOf(model), model = model)
+      }
     }
   }
 
@@ -215,18 +222,50 @@ internal fun isSavedAsrModel(model: Model, savedModelId: String): Boolean {
   }
 }
 
+/** Built-in Android System TTS candidate offered when system speech defaults are not hidden. */
+val ANDROID_SYSTEM_TTS_MODEL =
+  Model(
+    name = TtsModelIdentifier.ANDROID_NATIVE,
+    modelId = TtsModelIdentifier.ANDROID_NATIVE,
+    displayName = "Android System (Built-in)",
+    backendSpec = BackendSpec(runtimeType = RuntimeType.ANDROID_SYSTEM),
+    ttsProfile = TtsProfile(engineModelId = TtsModelIdentifier.ANDROID_NATIVE),
+    declaredModelType = ModelType.TTS,
+  )
+
+private val BUILT_IN_MODEL_READY_STATUS =
+  ModelDownloadStatus(status = ModelDownloadStatusType.SUCCEEDED)
+
 /** The TTS engine id [model] is selected under. */
 internal fun ttsEngineIdOf(model: Model): String =
   model.ttsProfile?.engineModelId?.ifEmpty { null } ?: model.name
 
-/**
- * Whether [model] is the TTS model saved as [savedEngineId]. The Android System voice never
- * matches, as it means that no model is selected.
- */
-internal fun isSavedTtsModel(model: Model, savedEngineId: String): Boolean =
+/** Whether [model] represents the built-in Android System TTS engine. */
+fun isBuiltInSystemTtsModel(model: Model): Boolean =
   model.modelType == ModelType.TTS &&
-    !TtsModelIdentifier.isSystemEngine(savedEngineId) &&
+    TtsModelIdentifier.isSystemEngine(ttsEngineIdOf(model))
+
+private fun effectiveDownloadStatus(
+  model: Model,
+  statuses: Map<String, ModelDownloadStatus>,
+): ModelDownloadStatus? =
+  if (isBuiltInSystemTtsModel(model)) {
+    BUILT_IN_MODEL_READY_STATUS
+  } else {
+    statuses[model.name]
+  }
+
+/** Whether [model] is the TTS model saved as [savedEngineId]. */
+internal fun isSavedTtsModel(model: Model, savedEngineId: String): Boolean {
+  if (model.modelType != ModelType.TTS) {
+    return false
+  }
+  if (isBuiltInSystemTtsModel(model)) {
+    return TtsModelIdentifier.isSystemEngine(savedEngineId)
+  }
+  return !TtsModelIdentifier.isSystemEngine(savedEngineId) &&
     savedEngineId == ttsEngineIdOf(model)
+}
 
 /**
  * Returns the supported BCP-47 language tags for a speech candidate [model] in [target], excluding
@@ -250,6 +289,7 @@ fun candidatesFor(
   section: ModelSelectionSection,
   task: Task,
   modelManagerUiState: ModelManagerUiState,
+  hideSystemSpeechDefaults: Boolean = false,
 ): List<Model> =
   when (section.target) {
     ModelSelectionTarget.MAIN_MODEL ->
@@ -259,8 +299,15 @@ fun candidatesFor(
         it.modelType == ModelType.ASR && section.modelFilter(it)
       }
     ModelSelectionTarget.TTS_MODEL ->
-      modelManagerUiState.supplementaryModels.filter {
-        it.modelType == ModelType.TTS && section.modelFilter(it)
+      buildList {
+        if (!hideSystemSpeechDefaults && section.modelFilter(ANDROID_SYSTEM_TTS_MODEL)) {
+          add(ANDROID_SYSTEM_TTS_MODEL)
+        }
+        addAll(
+          modelManagerUiState.supplementaryModels.filter {
+            it.modelType == ModelType.TTS && section.modelFilter(it)
+          }
+        )
       }
   }
 
@@ -293,9 +340,16 @@ fun ModelSelectionHost.isSavedModelSelectionComplete(
 ): Boolean {
   val modelManagerUiState = uiState.value
   fun isDownloaded(model: Model) =
-    modelManagerUiState.modelDownloadStatus[model.name]?.status == ModelDownloadStatusType.SUCCEEDED
+    effectiveDownloadStatus(model, modelManagerUiState.modelDownloadStatus)?.status ==
+      ModelDownloadStatusType.SUCCEEDED
   return config.sections.all { section ->
-    val candidates = candidatesFor(section, task, modelManagerUiState)
+    val candidates =
+      candidatesFor(
+        section,
+        task,
+        modelManagerUiState,
+        hideSystemSpeechDefaults = config.hideSystemSpeechDefaults,
+      )
     when (section.target) {
       ModelSelectionTarget.MAIN_MODEL ->
         candidates.any { it.name == mainModel.name } &&
@@ -575,12 +629,18 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
     val currentBinding = binding.value ?: return
     val modelManagerUiState = currentBinding.host.uiState.value
     val section = currentBinding.config.sections.firstOrNull { it.id == sectionId } ?: return
-    val candidates = candidatesFor(section, currentBinding.task, modelManagerUiState)
+    val candidates =
+      candidatesFor(
+        section,
+        currentBinding.task,
+        modelManagerUiState,
+        hideSystemSpeechDefaults = currentBinding.config.hideSystemSpeechDefaults,
+      )
     if (
       candidates.none { it.name == model.name } ||
         !isModelSelectable(
           model = model,
-          status = modelManagerUiState.modelDownloadStatus[model.name],
+          status = effectiveDownloadStatus(model, modelManagerUiState.modelDownloadStatus),
           isMemoryLow = currentBinding.host.isMemoryLow(model),
         )
     ) {
@@ -700,7 +760,8 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
       uiState.sections
         .firstOrNull { it.section.target == ModelSelectionTarget.MAIN_MODEL }
         ?.selectedModel
-    val modelsToDownload = selectedModels.filter { needsDownload(it, statuses[it.name]) }
+    val modelsToDownload =
+      selectedModels.filter { needsDownload(it, effectiveDownloadStatus(it, statuses)) }
     val request =
       ModelSelectionGateRequest(
         id = nextGateRequestId++,
@@ -969,10 +1030,11 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
       if (model == null) {
         section.requiredCount > 0
       } else {
-        statuses[model.name]?.status == ModelDownloadStatusType.FAILED ||
+        val status = effectiveDownloadStatus(model, statuses)
+        status?.status == ModelDownloadStatusType.FAILED ||
           // The download paused, e.g. because the connection broke. The user resumes it.
-          statuses[model.name]?.isPaused(model) == true ||
-          statuses[model.name]?.authError != null
+          status?.isPaused(model) == true ||
+          status?.authError != null
       }
     }
     if (hasFailedModel) {
@@ -987,7 +1049,8 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
     }
     if (
       selected.any { (_, model) ->
-        model != null && statuses[model.name]?.status != ModelDownloadStatusType.SUCCEEDED
+        model != null &&
+          effectiveDownloadStatus(model, statuses)?.status != ModelDownloadStatusType.SUCCEEDED
       }
     ) {
       return
@@ -1055,9 +1118,15 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
       currentBinding.config.sections.map { section ->
         val selectedName = selectionState.selections[section.id]
         val candidates =
-          candidatesFor(section, currentBinding.task, modelManagerUiState).map { model ->
-            val key = CandidateKey(sectionId = section.id, modelName = model.name)
-            val status = statuses[model.name]
+          candidatesFor(
+              section,
+              currentBinding.task,
+              modelManagerUiState,
+              hideSystemSpeechDefaults = currentBinding.config.hideSystemSpeechDefaults,
+            )
+            .map { model ->
+              val key = CandidateKey(sectionId = section.id, modelName = model.name)
+              val status = effectiveDownloadStatus(model, statuses)
             val memoryLow = currentBinding.host.isMemoryLow(model)
             val candidate =
               ModelSelectionCandidateUiState(
@@ -1120,7 +1189,13 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
     val modelManagerUiState = newBinding.host.uiState.value
     val selections = mutableMapOf<String, String>()
     for (section in newBinding.config.sections) {
-      val candidates = candidatesFor(section, newBinding.task, modelManagerUiState)
+      val candidates =
+        candidatesFor(
+          section,
+          newBinding.task,
+          modelManagerUiState,
+          hideSystemSpeechDefaults = newBinding.config.hideSystemSpeechDefaults,
+        )
       val preselected =
         when (section.target) {
           ModelSelectionTarget.MAIN_MODEL -> {
@@ -1146,7 +1221,7 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
           ModelSelectionTarget.ASR_MODEL,
           ModelSelectionTarget.TTS_MODEL ->
             candidates.firstOrNull {
-              val status = modelManagerUiState.modelDownloadStatus[it.name]
+              val status = effectiveDownloadStatus(it, modelManagerUiState.modelDownloadStatus)
               newBinding.host.isSavedSelection(section.target, it) &&
                 status?.status == ModelDownloadStatusType.SUCCEEDED &&
                 isModelSelectable(
@@ -1215,7 +1290,14 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
   ): Model? =
     currentBinding.config.sections
       .asSequence()
-      .flatMap { candidatesFor(it, currentBinding.task, modelManagerUiState) }
+      .flatMap {
+        candidatesFor(
+          it,
+          currentBinding.task,
+          modelManagerUiState,
+          hideSystemSpeechDefaults = currentBinding.config.hideSystemSpeechDefaults,
+        )
+      }
       .firstOrNull { it.name == name }
 }
 
@@ -1223,11 +1305,15 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
  * Whether [model] still needs downloading before launch. Downloads already running are left alone.
  */
 private fun needsDownload(model: Model, status: ModelDownloadStatus?): Boolean =
-  when (status?.status) {
-    ModelDownloadStatusType.SUCCEEDED,
-    ModelDownloadStatusType.IN_PROGRESS,
-    ModelDownloadStatusType.UNZIPPING -> false
-    else -> true
+  if (isBuiltInSystemTtsModel(model)) {
+    false
+  } else {
+    when (status?.status) {
+      ModelDownloadStatusType.SUCCEEDED,
+      ModelDownloadStatusType.IN_PROGRESS,
+      ModelDownloadStatusType.UNZIPPING -> false
+      else -> true
+    }
   }
 
 /**
@@ -1235,7 +1321,7 @@ private fun needsDownload(model: Model, status: ModelDownloadStatus?): Boolean =
  * checked right before launch.
  */
 private fun isSystemManagedSpeechModel(model: Model): Boolean =
-  model.isSupplementary && !model.supportsTopLevelDownload
+  model.isSupplementary && !model.supportsTopLevelDownload && !isBuiltInSystemTtsModel(model)
 
 /** Overall progress of the downloads in [names], or `null` while the total size is unknown. */
 private fun downloadProgress(

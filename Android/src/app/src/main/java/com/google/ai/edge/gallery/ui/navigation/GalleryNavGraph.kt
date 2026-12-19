@@ -260,7 +260,13 @@ fun GalleryNavHost(
           val visibleSections =
             config.sections.filter { section ->
               section.requiredCount > 0 ||
-                candidatesFor(section, it, modelManagerUiState).isNotEmpty()
+                candidatesFor(
+                    section,
+                    it,
+                    modelManagerUiState,
+                    hideSystemSpeechDefaults = config.hideSystemSpeechDefaults,
+                  )
+                  .isNotEmpty()
             }
           if (visibleSections.any { s -> s.target != ModelSelectionTarget.MAIN_MODEL }) {
             config.copy(sections = visibleSections)
