@@ -280,7 +280,9 @@ internal fun LiveChatViewModel.resolveLiveChatTtsConfig(
     languageCode = resolvedLang,
     voiceId = resolvedVoiceId,
     queueMode = queueMode,
-    useVoiceCommunication = true,
+    // ML Kit GenAI SpeechSynthesizer warms and runs reliably with standard speech media
+    // attributes; AudioManager MODE_IN_COMMUNICATION still handles the communication route.
+    useVoiceCommunication = modelId != TtsModelIdentifier.ML_KIT,
   )
 }
 
@@ -378,8 +380,14 @@ internal fun LiveChatViewModel.startStreamingTts() {
       } catch (e: Exception) {
         Log.w(TAG, "Live Chat TTS playback failed", e)
         if (ttsPlaybackEpoch.get() == playbackEpoch) {
+          val cause =
+            when (e) {
+              is TtsServiceError.VoiceNotInstalledYet ->
+                SpeechEngineErrorCause.LANGUAGE_NOT_INSTALLED
+              else -> SpeechEngineErrorCause.OTHER
+            }
           reportTtsEngineFailure(
-            SpeechEngineErrorCause.OTHER,
+            cause,
             isServiceConnectionLost = e.isTtsServiceConnectionFailure(),
           )
         }
@@ -1053,6 +1061,23 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
                       } catch (e: Exception) {
                         val retry = if (playbackStarted) null else retries.takeRetry(service, e)
                         if (retry == null) {
+                          if (!playbackStarted && !TtsModelIdentifier.isSystemEngine(config.modelId)) {
+                            val fallbackPair =
+                              tryPrepareAndroidNativeForLanguage(
+                                requestedLang = config.languageCode ?: DEFAULT_TTS_LANGUAGE_CODE,
+                                queueMode = config.queueMode,
+                              )
+                            if (fallbackPair != null) {
+                              val (fallbackService, fallbackConfig) = fallbackPair
+                              val fallbackDirect =
+                                runCatching { fallbackService.synthesize(sentence, fallbackConfig) }
+                                  .getOrNull() as? TtsOutput.DirectPlayback
+                              if (fallbackDirect != null) {
+                                output = fallbackDirect
+                                continue
+                              }
+                            }
+                          }
                           if (playbackStarted) replyPlayedAudio.set(true)
                           firstReplyFailure.compareAndSet(null, e)
                           break
