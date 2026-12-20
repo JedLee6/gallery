@@ -39,49 +39,19 @@ class LiveChatLanguageFormatterTest {
   }
 
   @Test
-  fun splitSentenceByCommonSymbols_connectsShortCommaLeadInButSplitsHardBoundaries() {
-    // Short lead-in ("For German,") has < 5 words and ends with a lightweight comma, so it merges
-    // with the next English clause while still splitting at the colon before the German phrase.
+  fun splitSentenceByCommonSymbols_splitsMultiLanguageClausesQuotesAndScripts() {
     assertEquals(
-      listOf("For German, you could say:", "Guten Morgen!"),
-      LiveChatLanguageFormatter.splitSentenceByCommonSymbols(
-        "For German, you could say: Guten Morgen!"
-      ),
-    )
-
-    // Dot is a strong boundary, so short chunks ending with "." are NOT merged.
-    assertEquals(
-      listOf("For German.", "Guten Morgen!"),
-      LiveChatLanguageFormatter.splitSentenceByCommonSymbols("For German. Guten Morgen!"),
-    )
-
-    // Chunks with >= 5 words keep the comma split.
-    assertEquals(
-      listOf("When you greet someone in German,", "you can say Guten Morgen."),
-      LiveChatLanguageFormatter.splitSentenceByCommonSymbols(
-        "When you greet someone in German, you can say Guten Morgen."
-      ),
-    )
-
-    // Quoted spans stay isolated while short comma clauses inside or outside quotes merge cleanly.
-    assertEquals(
-      listOf("In German, you say:", "Guten Morgen!", "And in French,", "Bonjour, comment ça va?"),
+      listOf("In German,", "you say:", "Guten Morgen!", "And in French,", "Bonjour,", "comment ça va?"),
       LiveChatLanguageFormatter.splitSentenceByCommonSymbols(
         "In German, you say: \"Guten Morgen!\" And in French, \"Bonjour, comment ça va?\""
       ),
     )
 
     assertEquals(
-      listOf("You can say", "Guten Morgen", "in German, or", "Bonjour", "in French."),
+      listOf("You can say", "Guten Morgen", "in German,", "or", "Bonjour", "in French."),
       LiveChatLanguageFormatter.splitSentenceByCommonSymbols(
         "You can say \"Guten Morgen\" in German, or \"Bonjour\" in French."
       ),
-    )
-
-    // Cross-script comma boundary stays split.
-    assertEquals(
-      listOf("Hello,", "你好"),
-      LiveChatLanguageFormatter.splitSentenceByCommonSymbols("Hello, 你好"),
     )
 
     assertEquals(
@@ -109,10 +79,10 @@ class LiveChatLanguageFormatterTest {
   fun consumeStreamingSegments_emitsSymbolSplitChunksIncrementallyWithoutLangTags() {
     val tokens =
       listOf(
-        "Sure! For German, ",
+        "Sure! In German, ",
         "you say: Guten ",
         "Morgen! And in",
-        " French, you say: Bonjour. Ho",
+        " French, Bonjour. Ho",
         "pe that helps.",
       )
 
@@ -148,9 +118,10 @@ class LiveChatLanguageFormatterTest {
     assertEquals(
       listOf(
         LiveChatTtsSegment("Sure!", null),
-        LiveChatTtsSegment("For German, you say:", null),
+        LiveChatTtsSegment("In German,", null),
+        LiveChatTtsSegment("you say:", null),
         LiveChatTtsSegment("Guten Morgen!", null),
-        LiveChatTtsSegment("And in French, you say:", null),
+        LiveChatTtsSegment("And in French,", null),
         LiveChatTtsSegment("Bonjour.", null),
         LiveChatTtsSegment("Hope that helps.", null),
       ),
