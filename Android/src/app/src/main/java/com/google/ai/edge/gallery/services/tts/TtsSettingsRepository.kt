@@ -551,6 +551,9 @@ internal constructor(
       engineId == TtsModelIdentifier.MEDIAPIPE_PHONON_31M ->
         availableVoices.firstOrNull { it.id == DEFAULT_PHONON_VOICE }?.id
           ?: availableVoices.first().id
+      engineId == TtsModelIdentifier.MEDIAPIPE_QWEN3_TTS_0_6B ->
+        availableVoices.firstOrNull { it.id == "demo_speaker" }?.id
+          ?: availableVoices.first().id
       TtsModelIdentifier.isSystemEngine(engineId) -> DEFAULT_SYSTEM_VOICE
       else -> availableVoices.first().id
     }
@@ -566,6 +569,7 @@ internal constructor(
       TtsModelIdentifier.MEDIAPIPE_KOKORO_82M -> DEFAULT_KOKORO_VOICE
       TtsModelIdentifier.MEDIAPIPE_POCKET_TTS_100M -> DEFAULT_POCKET_TTS_VOICE
       TtsModelIdentifier.MEDIAPIPE_PHONON_31M -> DEFAULT_PHONON_VOICE
+      TtsModelIdentifier.MEDIAPIPE_QWEN3_TTS_0_6B -> "demo_speaker"
       else -> DEFAULT_SYSTEM_VOICE
     }
   }

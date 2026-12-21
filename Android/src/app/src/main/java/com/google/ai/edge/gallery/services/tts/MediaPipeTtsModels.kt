@@ -365,8 +365,37 @@ internal object MediaPipeTtsModels {
     )
 
   /**
+   * Qwen3-TTS 12Hz 0.6B Base (`qwen3_tts_int8.litertlm`) from Hugging Face
+   * (`litert-community/Qwen3-TTS-12Hz-0.6B-Base`).
+   */
+  internal val QWEN3_TTS_0_6B_SPEC =
+    MediaPipeTtsModelSpec(
+      engineModelId = TtsModelIdentifier.MEDIAPIPE_QWEN3_TTS_0_6B,
+      defaultVoiceIds = listOf("demo_speaker"),
+      defaultLanguages =
+        listOf(
+          "en-US",
+          "zh-CN",
+          "ja-JP",
+          "ko-KR",
+          "es-ES",
+          "fr-FR",
+          "de-DE",
+          "it-IT",
+          "pt-BR",
+          "ru-RU",
+        ),
+      localeOverridableVoiceId = "demo_speaker",
+      passLocaleWithExplicitVoice = true,
+      supportsGpu = true,
+      coalesceStaticShapeClauses = false,
+      warmUpText = "",
+      warmUpFirstChunkOnly = true,
+    )
+
+  /**
    * Models served by [MediaPipeTtsEngine]. Add a [MediaPipeTtsModelSpec] to serve another model.
    */
   internal val MODEL_SPECS: List<MediaPipeTtsModelSpec> =
-    listOf(KOKORO_82M_SPEC, POCKET_TTS_100M_SPEC, PHONON_31M_SPEC)
+    listOf(KOKORO_82M_SPEC, POCKET_TTS_100M_SPEC, PHONON_31M_SPEC, QWEN3_TTS_0_6B_SPEC)
 }

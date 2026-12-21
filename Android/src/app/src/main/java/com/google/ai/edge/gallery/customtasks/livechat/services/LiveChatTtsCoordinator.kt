@@ -530,7 +530,8 @@ private fun shouldCoalesceAudioStream(modelId: String?, service: TtsService): Bo
   service is MediaPipeTtsEngine ||
     modelId == TtsModelIdentifier.MEDIAPIPE_POCKET_TTS_100M ||
     modelId == TtsModelIdentifier.MEDIAPIPE_KOKORO_82M ||
-    modelId == TtsModelIdentifier.MEDIAPIPE_PHONON_31M
+    modelId == TtsModelIdentifier.MEDIAPIPE_PHONON_31M ||
+    modelId == TtsModelIdentifier.MEDIAPIPE_QWEN3_TTS_0_6B
 
 /**
  * Combines [firstSegment] with any already-queued speakable items of the same [languageCode] waiting

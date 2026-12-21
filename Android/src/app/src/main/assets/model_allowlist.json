@@ -359,6 +359,47 @@
       "taskTypes": []
     },
     {
+      "name": "Qwen3-TTS 0.6B (TTS)",
+      "modelId": "litert-community/Qwen3-TTS-12Hz-0.6B-Base",
+      "modelFile": "qwen3_tts_int8.litertlm",
+      "description": "Qwen3-TTS 0.6B open-weight 10-language on-device text-to-speech model.",
+      "sizeInBytes": 2550845440,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "3993383816e7108c6c57cf9329e6446e55fd3bde",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "mediapipe_qwen3_tts_0_6b",
+        "defaultVoice": "demo_speaker",
+        "voices": [
+          {
+            "id": "demo_speaker",
+            "displayName": "Demo Speaker"
+          }
+        ],
+        "languages": [
+          "en-US",
+          "zh-CN",
+          "ja-JP",
+          "ko-KR",
+          "es-ES",
+          "fr-FR",
+          "de-DE",
+          "it-IT",
+          "pt-BR",
+          "ru-RU"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-TTS-12Hz-0.6B-Base",
+      "taskTypes": []
+    },
+    {
       "name": "ML Kit ASR (Basic)",
       "modelId": "mlkit_asr_basic",
       "modelFile": "system-managed",

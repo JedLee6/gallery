@@ -2558,20 +2558,24 @@ constructor(
                 return@launch
               }
 
-              // Preserve bundled community ASR models even when a remote allowlist is fetched.
-              val bundledAsrModels =
+              // Preserve bundled community ASR and MediaPipe TTS models even when a remote allowlist is fetched.
+              val bundledSpeechModels =
                 readBundledModelAllowlistFromAssets()?.models.orEmpty().filter {
-                  it.modelType == ModelType.ASR && it.runtimeType == null
+                  (it.modelType == ModelType.ASR || it.modelType == ModelType.TTS) &&
+                    it.runtimeType == null
                 }
-              if (bundledAsrModels.isNotEmpty()) {
+              if (bundledSpeechModels.isNotEmpty()) {
                 val existingKeys =
                   modelAllowlist.models
                     .flatMap { listOfNotNull(it.name.ifBlank { null }, it.modelId.ifBlank { null }) }
                     .toSet()
-                val extraAsrModels =
-                  bundledAsrModels.filter { it.name !in existingKeys && it.modelId !in existingKeys }
-                if (extraAsrModels.isNotEmpty()) {
-                  modelAllowlist = modelAllowlist.copy(models = modelAllowlist.models + extraAsrModels)
+                val extraSpeechModels =
+                  bundledSpeechModels.filter {
+                    it.name !in existingKeys && it.modelId !in existingKeys
+                  }
+                if (extraSpeechModels.isNotEmpty()) {
+                  modelAllowlist =
+                    modelAllowlist.copy(models = modelAllowlist.models + extraSpeechModels)
                 }
               }
 

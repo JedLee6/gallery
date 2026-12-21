@@ -1084,7 +1084,8 @@ internal constructor(
   private fun isWordHighlightModel(modelId: String?): Boolean =
     modelId == TtsModelIdentifier.MEDIAPIPE_KOKORO_82M ||
       modelId == TtsModelIdentifier.MEDIAPIPE_POCKET_TTS_100M ||
-      modelId == TtsModelIdentifier.MEDIAPIPE_PHONON_31M
+      modelId == TtsModelIdentifier.MEDIAPIPE_PHONON_31M ||
+      modelId == TtsModelIdentifier.MEDIAPIPE_QWEN3_TTS_0_6B
 
   private fun finishPlayback(completedNaturally: Boolean = false) {
     playbackGeneration += 1

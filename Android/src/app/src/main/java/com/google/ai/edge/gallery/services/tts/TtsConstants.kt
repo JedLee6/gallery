@@ -47,6 +47,9 @@ object TtsModelIdentifier {
   /** Downloadable Phonon 31M model run on-device by MediaPipe `TextToSpeech`. */
   const val MEDIAPIPE_PHONON_31M = "mediapipe_phonon_31m"
 
+  /** Downloadable Qwen3-TTS 0.6B model run on-device by MediaPipe `TextToSpeech`. */
+  const val MEDIAPIPE_QWEN3_TTS_0_6B = "mediapipe_qwen3_tts_0_6b"
+
   /** Backward-compatible legacy alias. */
   const val LEGACY_ANDROID_NATIVE: String = ANDROID_NATIVE
 

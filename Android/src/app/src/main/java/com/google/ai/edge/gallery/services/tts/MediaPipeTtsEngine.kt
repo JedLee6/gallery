@@ -890,6 +890,8 @@ internal constructor(
 
     @VisibleForTesting internal val PHONON_31M_SPEC = MediaPipeTtsModels.PHONON_31M_SPEC
 
+    @VisibleForTesting internal val QWEN3_TTS_0_6B_SPEC = MediaPipeTtsModels.QWEN3_TTS_0_6B_SPEC
+
     @VisibleForTesting
     internal val MODEL_SPECS: List<MediaPipeTtsModelSpec> = MediaPipeTtsModels.MODEL_SPECS
 
