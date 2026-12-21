@@ -63,6 +63,7 @@ import com.google.ai.edge.gallery.data.ModelDownloadStatusType
 import com.google.ai.edge.gallery.data.ModelDownloader
 import com.google.ai.edge.gallery.data.ModelSelectionTarget
 import com.google.ai.edge.gallery.data.ModelStorageMigrator
+import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.ModelUtils
 import com.google.ai.edge.gallery.data.NetworkStateProvider
 import com.google.ai.edge.gallery.data.NumberSliderConfig
@@ -2555,6 +2556,23 @@ constructor(
                   it.copy(loadingModelAllowlistError = "Failed to load model list")
                 }
                 return@launch
+              }
+
+              // Preserve bundled community ASR models even when a remote allowlist is fetched.
+              val bundledAsrModels =
+                readBundledModelAllowlistFromAssets()?.models.orEmpty().filter {
+                  it.modelType == ModelType.ASR && it.runtimeType == null
+                }
+              if (bundledAsrModels.isNotEmpty()) {
+                val existingKeys =
+                  modelAllowlist.models
+                    .flatMap { listOfNotNull(it.name.ifBlank { null }, it.modelId.ifBlank { null }) }
+                    .toSet()
+                val extraAsrModels =
+                  bundledAsrModels.filter { it.name !in existingKeys && it.modelId !in existingKeys }
+                if (extraAsrModels.isNotEmpty()) {
+                  modelAllowlist = modelAllowlist.copy(models = modelAllowlist.models + extraAsrModels)
+                }
               }
 
               Log.d(TAG, "Allowlist: $modelAllowlist")

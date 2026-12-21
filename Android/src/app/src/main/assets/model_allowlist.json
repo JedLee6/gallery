@@ -475,6 +475,112 @@
       },
       "learnMoreUrl": "https://developers.google.com/edge/mediapipe/solutions/audio/audio_transcriber",
       "taskTypes": []
+    },
+    {
+      "name": "Cohere Transcribe 2 Nano ASR",
+      "modelId": "litert-community/cohere-transcribe-2.0-nano",
+      "modelFile": "cohere-transcribe-2.0-nano_int8.litertlm",
+      "description": "Cohere Transcribe 2 Nano (450M) high-accuracy English on-device ASR model with punctuation.",
+      "sizeInBytes": 451279680,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "c1dab14d136d7c2b2b4d27159eeacdee8a55911a",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/cohere-transcribe-2.0-nano",
+      "taskTypes": []
+    },
+    {
+      "name": "Qwen3-ASR 0.6B",
+      "modelId": "litert-community/Qwen3-ASR-0.6B",
+      "modelFile": "qwen3_asr_0.6b_5s_i8.litertlm",
+      "description": "Qwen3-ASR 0.6B on-device ASR model supporting 30 languages and 22 Chinese dialects with auto language detection.",
+      "sizeInBytes": 959627232,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "5028edc410addd0f9cf0b35a58a38aeb8bea4604",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "zh-CN",
+          "en-US",
+          "yue-HK",
+          "ar-SA",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "pt-PT",
+          "id-ID",
+          "it-IT",
+          "ko-KR",
+          "ru-RU",
+          "th-TH",
+          "vi-VN",
+          "ja-JP",
+          "tr-TR",
+          "hi-IN",
+          "ms-MY",
+          "nl-NL",
+          "sv-SE",
+          "da-DK",
+          "fi-FI",
+          "pl-PL",
+          "cs-CZ",
+          "fil-PH",
+          "fa-IR",
+          "el-GR",
+          "hu-HU",
+          "mk-MK",
+          "ro-RO"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-ASR-0.6B",
+      "taskTypes": []
+    },
+    {
+      "name": "Granite Speech 5.0 2B ASR",
+      "modelId": "litert-community/granite-speech-5.0-2b",
+      "modelFile": "granite-speech-5.0-2b.litertlm",
+      "description": "IBM Granite Speech 5.0 2B multilingual on-device speech recognition model.",
+      "sizeInBytes": 2847148032,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "af149458c2f3d6e4cafe4ebddb2e5dc1939896c7",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "fr-FR",
+          "de-DE",
+          "es-ES",
+          "pt-PT",
+          "ja-JP"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/granite-speech-5.0-2b",
+      "taskTypes": []
     }
   ],
   "deviceRequirements": {
