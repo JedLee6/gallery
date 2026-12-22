@@ -1,0 +1,436 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.customtasks.audiotranscribe.models
+
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toEnglishName
+import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.data.SpeechEngineError
+import com.google.ai.edge.gallery.proto.Language
+import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/** Lifecycle phases for a long-audio Transcribe & Translation job. */
+enum class AudioTranscribePhase {
+  IDLE,
+  PREPARING_ASR,
+  TRANSCRIBING,
+  TRANSLATING,
+  COMPLETED,
+  CANCELLED,
+  ERROR,
+}
+
+/** How segments are displayed inside the Otter-style transcript list. */
+enum class TranscriptViewMode {
+  BILINGUAL,
+  ORIGINAL_ONLY,
+  TRANSLATED_ONLY,
+}
+
+/** Content included when exporting or copying the generated `.srt` subtitle file. */
+enum class SrtExportMode {
+  BILINGUAL,
+  ORIGINAL_ONLY,
+  TRANSLATED_ONLY,
+}
+
+/** One pause-delimited utterance block shown in the transcript view and exported to `.srt`. */
+data class TranscriptSegment(
+  val id: String,
+  val index: Int,
+  val startMs: Long,
+  val endMs: Long,
+  val originalText: String,
+  val translatedText: String = "",
+  val isTranslating: Boolean = false,
+  val translationError: String? = null,
+)
+
+/** One PCM-16 segment split out from the streaming decoded audio along natural speaking pauses. */
+data class AudioSpeechSegment(
+  val index: Int,
+  val startMs: Long,
+  val endMs: Long,
+  val pcm16Bytes: ByteArray,
+)
+
+/** UI state for the Transcribe & Translation screen. */
+data class AudioTranscribeTranslationUiState(
+  val selectedAudioUri: String? = null,
+  val selectedAudioName: String = "",
+  val fileDurationMs: Long = 0L,
+  val processedDurationMs: Long = 0L,
+  val progressFraction: Float = 0f,
+  val playbackPositionMs: Long = 0L,
+  val isPlayingAudio: Boolean = false,
+  val activeSegmentId: String? = null,
+  val phase: AudioTranscribePhase = AudioTranscribePhase.IDLE,
+  val asrReadiness: SpeechEngineReadiness = SpeechEngineReadiness.WARMING,
+  val asrModelName: String = "",
+  val asrEngineType: AsrEngineType = AsrEngineType.SYSTEM_DEFAULT,
+  val asrLanguageCode: String = "en-US",
+  val availableAsrLanguages: List<Language> = emptyList(),
+  val translationEnabled: Boolean = false,
+  val selectedAiModel: Model? = null,
+  val availableAiModels: List<Model> = emptyList(),
+  val isInitializingAiModel: Boolean = false,
+  val targetLanguage: Language = Language.LANGUAGE_ENGLISH,
+  val segments: List<TranscriptSegment> = emptyList(),
+  val searchQuery: String = "",
+  val viewMode: TranscriptViewMode = TranscriptViewMode.BILINGUAL,
+  val srtExportMode: SrtExportMode = SrtExportMode.BILINGUAL,
+  val showSrtPreview: Boolean = false,
+  val isUserScrolledUp: Boolean = false,
+  val errorMessage: String? = null,
+  val speechEngineError: SpeechEngineError? = null,
+  val translatedSegmentCount: Int = 0,
+  val totalSegmentsDiscovered: Int = 0,
+) {
+  val isBusy: Boolean
+    get() =
+      phase == AudioTranscribePhase.PREPARING_ASR ||
+        phase == AudioTranscribePhase.TRANSCRIBING ||
+        phase == AudioTranscribePhase.TRANSLATING
+}
+
+/**
+ * Pure-Kotlin streaming speech-pause segmenter for 16 kHz mono float audio.
+ *
+ * Accepts sequential ~100 ms frames without buffering the whole recording in memory, keeping peak
+ * PCM allocation bounded to a single utterance window (at most ~18 seconds / ~576 KB) even when
+ * processing 60+ minute recordings.
+ */
+class AudioPauseSegmenter(
+  private val sampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ,
+  private val minSpeechRms: Float = DEFAULT_MIN_SPEECH_RMS,
+  private val speechMultiplier: Float = DEFAULT_SPEECH_MULTIPLIER,
+  private val preRollChunks: Int = DEFAULT_PRE_ROLL_CHUNKS,
+  private val minSpeechChunks: Int = DEFAULT_MIN_SPEECH_CHUNKS,
+  private val pauseHangoverChunks: Int = DEFAULT_PAUSE_HANGOVER_CHUNKS,
+  private val softSplitChunks: Int = DEFAULT_SOFT_SPLIT_CHUNKS,
+  private val microPauseChunks: Int = DEFAULT_MICRO_PAUSE_CHUNKS,
+  private val maxSegmentChunks: Int = DEFAULT_MAX_SEGMENT_CHUNKS,
+  private val trailingKeepChunks: Int = DEFAULT_TRAILING_KEEP_CHUNKS,
+) {
+  private data class ChunkFrame(
+    val startMs: Long,
+    val endMs: Long,
+    val samples: FloatArray,
+    val rms: Float,
+    val isSpeech: Boolean,
+  )
+
+  private val preRoll = ArrayDeque<ChunkFrame>(preRollChunks + 1)
+  private val activeChunks = mutableListOf<ChunkFrame>()
+  private var totalSamplesProcessed = 0L
+  private var noiseFloorRms = 0.004f
+  private var inSpeech = false
+  private var silentRun = 0
+  private var voicedCount = 0
+  private var lastVoicedIdx = -1
+  private var nextSegmentIndex = 0
+
+  /** Feeds one sequential decoded mono float chunk and emits zero or more pause-split segments. */
+  fun processChunk(samples: FloatArray): List<AudioSpeechSegment> {
+    if (samples.isEmpty()) return emptyList()
+    val startSample = totalSamplesProcessed
+    val endSample = startSample + samples.size
+    totalSamplesProcessed = endSample
+
+    val startMs = startSample * 1000L / sampleRateHz
+    val endMs = endSample * 1000L / sampleRateHz
+    val rms = computeRms(samples)
+
+    val onsetThreshold = maxOf(minSpeechRms, noiseFloorRms * speechMultiplier)
+    val sustainThreshold = onsetThreshold * 0.72f
+    val threshold = if (inSpeech) sustainThreshold else onsetThreshold
+    val isSpeech = rms >= threshold
+
+    if (!isSpeech) {
+      val cappedSample = minOf(rms, noiseFloorRms * 2.5f)
+      noiseFloorRms = (noiseFloorRms * 0.90f) + (cappedSample * 0.10f)
+    }
+
+    val frame =
+      ChunkFrame(startMs = startMs, endMs = endMs, samples = samples, rms = rms, isSpeech = isSpeech)
+
+    if (!inSpeech) {
+      if (isSpeech) {
+        inSpeech = true
+        activeChunks.clear()
+        for (pre in preRoll) {
+          activeChunks.add(pre)
+        }
+        preRoll.clear()
+        activeChunks.add(frame)
+        voicedCount = 1
+        silentRun = 0
+        lastVoicedIdx = activeChunks.lastIndex
+      } else {
+        if (preRoll.size >= preRollChunks) {
+          preRoll.removeFirst()
+        }
+        preRoll.addLast(frame)
+      }
+      return emptyList()
+    }
+
+    activeChunks.add(frame)
+    if (isSpeech) {
+      voicedCount++
+      silentRun = 0
+      lastVoicedIdx = activeChunks.lastIndex
+    } else {
+      silentRun++
+    }
+
+    val emitted = mutableListOf<AudioSpeechSegment>()
+    if (silentRun >= pauseHangoverChunks) {
+      finalizeActiveSegment(carryTail = false)?.let(emitted::add)
+    } else if (activeChunks.size >= softSplitChunks && silentRun >= microPauseChunks) {
+      finalizeActiveSegment(carryTail = false)?.let(emitted::add)
+    } else if (activeChunks.size >= maxSegmentChunks) {
+      finalizeAtLowestEnergySplit()?.let(emitted::add)
+    }
+    return emitted
+  }
+
+  /** Flushes any remaining active spoken audio at end-of-stream. */
+  fun flush(): List<AudioSpeechSegment> {
+    if (!inSpeech || activeChunks.isEmpty()) {
+      resetActiveState()
+      return emptyList()
+    }
+    val segment = finalizeActiveSegment(carryTail = false)
+    return if (segment != null) listOf(segment) else emptyList()
+  }
+
+  private fun finalizeActiveSegment(carryTail: Boolean): AudioSpeechSegment? {
+    if (lastVoicedIdx < 0 || voicedCount < minSpeechChunks) {
+      if (!carryTail) resetActiveState()
+      return null
+    }
+    val inclusiveEndIdx = minOf(activeChunks.lastIndex, lastVoicedIdx + trailingKeepChunks)
+    val startIdx = 0
+    val startMs = activeChunks[startIdx].startMs
+    val endMs = activeChunks[inclusiveEndIdx].endMs
+    val pcm16 = encodePcm16(activeChunks, inclusiveEndIdx)
+    val segment =
+      AudioSpeechSegment(
+        index = nextSegmentIndex++,
+        startMs = startMs,
+        endMs = endMs,
+        pcm16Bytes = pcm16,
+      )
+    resetActiveState()
+    return segment
+  }
+
+  private fun finalizeAtLowestEnergySplit(): AudioSpeechSegment? {
+    if (activeChunks.isEmpty()) return null
+    val searchStart = maxOf(minSpeechChunks + preRollChunks, (activeChunks.size * 3) / 4)
+    var quietIdx = activeChunks.lastIndex
+    var lowestRms = Float.MAX_VALUE
+    for (i in searchStart..activeChunks.lastIndex) {
+      if (activeChunks[i].rms < lowestRms) {
+        lowestRms = activeChunks[i].rms
+        quietIdx = i
+      }
+    }
+    val splitEndIdx = maxOf(minSpeechChunks, quietIdx)
+    val startMs = activeChunks.first().startMs
+    val endMs = activeChunks[splitEndIdx].endMs
+    val pcm16 = encodePcm16(activeChunks, splitEndIdx)
+    val tail =
+      if (splitEndIdx < activeChunks.lastIndex) {
+        activeChunks.subList(splitEndIdx + 1, activeChunks.size).toList()
+      } else {
+        emptyList()
+      }
+    val segment =
+      AudioSpeechSegment(
+        index = nextSegmentIndex++,
+        startMs = startMs,
+        endMs = endMs,
+        pcm16Bytes = pcm16,
+      )
+    resetActiveState()
+    if (tail.isNotEmpty()) {
+      inSpeech = true
+      activeChunks.addAll(tail)
+      voicedCount = tail.count { it.isSpeech }
+      lastVoicedIdx = tail.indexOfLast { it.isSpeech }.let { if (it >= 0) it else tail.lastIndex }
+      silentRun = if (tail.last().isSpeech) 0 else tail.size - 1 - lastVoicedIdx
+    }
+    return segment
+  }
+
+  private fun resetActiveState() {
+    inSpeech = false
+    activeChunks.clear()
+    preRoll.clear()
+    silentRun = 0
+    voicedCount = 0
+    lastVoicedIdx = -1
+  }
+
+  private fun encodePcm16(chunks: List<ChunkFrame>, endInclusiveIdx: Int): ByteArray {
+    var totalSamples = 0
+    for (i in 0..endInclusiveIdx) {
+      totalSamples += chunks[i].samples.size
+    }
+    val bytes = ByteArray(totalSamples * 2)
+    var byteIdx = 0
+    for (i in 0..endInclusiveIdx) {
+      val chunk = chunks[i].samples
+      for (sample in chunk) {
+        val pcm = (sample.coerceIn(-1f, 1f) * 32767f).roundToInt().coerceIn(-32768, 32767)
+        bytes[byteIdx++] = (pcm and 0xFF).toByte()
+        bytes[byteIdx++] = ((pcm shr 8) and 0xFF).toByte()
+      }
+    }
+    return bytes
+  }
+
+  companion object {
+    const val DEFAULT_SAMPLE_RATE_HZ = 16_000
+    const val CHUNK_SAMPLES = 1_600 // 100 ms at 16 kHz
+    const val DEFAULT_MIN_SPEECH_RMS = 0.014f
+    const val DEFAULT_SPEECH_MULTIPLIER = 3.0f
+    const val DEFAULT_PRE_ROLL_CHUNKS = 3
+    const val DEFAULT_MIN_SPEECH_CHUNKS = 3
+    const val DEFAULT_PAUSE_HANGOVER_CHUNKS = 6 // 600 ms speaking pause triggers a segment split
+    const val DEFAULT_SOFT_SPLIT_CHUNKS = 140 // 14 s soft threshold looks for brief 200 ms breaths
+    const val DEFAULT_MICRO_PAUSE_CHUNKS = 2
+    const val DEFAULT_MAX_SEGMENT_CHUNKS = 180 // 18 s hard cap keeps ASR/SRT blocks readable
+    const val DEFAULT_TRAILING_KEEP_CHUNKS = 2
+
+    fun computeRms(samples: FloatArray): Float {
+      if (samples.isEmpty()) return 0f
+      var sumSq = 0.0
+      for (sample in samples) {
+        sumSq += sample * sample
+      }
+      return sqrt(sumSq / samples.size).toFloat()
+    }
+  }
+}
+
+/** Pure-Kotlin `.srt` subtitle formatter and timestamp utility. */
+object SrtFormatter {
+  private const val MIN_CUE_DURATION_MS = 200L
+
+  /** Formats milliseconds as `HH:MM:SS,mmm` (e.g. `01:02:03,045`). */
+  fun formatSrtTimestamp(ms: Long): String {
+    val safeMs = ms.coerceAtLeast(0L)
+    val totalSeconds = safeMs / 1000L
+    val millis = (safeMs % 1000L).toInt()
+    val seconds = (totalSeconds % 60L).toInt()
+    val totalMinutes = totalSeconds / 60L
+    val minutes = (totalMinutes % 60L).toInt()
+    val hours = (totalMinutes / 60L).toInt()
+    return String.format(Locale.US, "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
+  }
+
+  /** Formats milliseconds compactly for Otter-style transcript badges (`0:12` or `1:02:03`). */
+  fun formatUiTimestamp(ms: Long): String {
+    val safeMs = ms.coerceAtLeast(0L)
+    val totalSeconds = safeMs / 1000L
+    val seconds = (totalSeconds % 60L).toInt()
+    val totalMinutes = totalSeconds / 60L
+    val minutes = (totalMinutes % 60L).toInt()
+    val hours = totalMinutes / 60L
+    return if (hours > 0L) {
+      String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+      String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+  }
+
+  /** Generates standard UTF-8 SubRip (`.srt`) content from [segments] according to [mode]. */
+  fun formatSrt(segments: List<TranscriptSegment>, mode: SrtExportMode): String {
+    val builder = StringBuilder()
+    var cueNumber = 1
+    for (segment in segments) {
+      val original = segment.originalText.trim()
+      val translated = segment.translatedText.trim()
+      val body =
+        when (mode) {
+          SrtExportMode.ORIGINAL_ONLY -> original
+          SrtExportMode.TRANSLATED_ONLY -> translated.ifEmpty { original }
+          SrtExportMode.BILINGUAL ->
+            when {
+              original.isNotEmpty() && translated.isNotEmpty() -> "$original\n$translated"
+              translated.isNotEmpty() -> translated
+              else -> original
+            }
+        }
+      if (body.isBlank()) continue
+      val start = segment.startMs.coerceAtLeast(0L)
+      val end = maxOf(segment.endMs, start + MIN_CUE_DURATION_MS)
+      if (cueNumber > 1) {
+        builder.append('\n')
+      }
+      builder.append(cueNumber).append('\n')
+      builder.append(formatSrtTimestamp(start)).append(" --> ").append(formatSrtTimestamp(end))
+      builder.append('\n').append(body).append("\n")
+      cueNumber++
+    }
+    return builder.toString()
+  }
+
+  /** Builds a clean suggested `.srt` filename derived from the selected audio name. */
+  fun buildSrtFileName(audioFileName: String): String {
+    val base =
+      audioFileName.trim().substringAfterLast('/').substringBeforeLast('.').ifBlank {
+        "transcript"
+      }
+    return "$base.srt"
+  }
+}
+
+/** Prompt builder and response cleaner for segment-by-segment AI transcript translation. */
+object AudioTranslationPromptHelper {
+  const val SYSTEM_INSTRUCTION =
+    "You are an accurate subtitle translator. Translate each spoken transcript segment " +
+      "naturally and concisely into the requested target language. Return only the translated " +
+      "text with no explanations, prefixes, or surrounding quotes."
+
+  fun buildSegmentTranslationPrompt(text: String, targetLanguage: Language): String {
+    val targetName = targetLanguage.toEnglishName()
+    return buildString {
+      append("Translate the following spoken transcript segment into natural ")
+      append(targetName)
+      append(". Preserve names and numbers accurately. Output ONLY the ")
+      append(targetName)
+      append(" translation:\n\n")
+      append("<source_text>\n")
+      append(text.trim())
+      append("\n</source_text>")
+    }
+  }
+
+  fun sanitizeOutput(rawOutput: String, sourceText: String): String =
+    LiveTranslateLanguageHelper.sanitizeTranslationOutput(
+      rawOutput = rawOutput,
+      sourceText = sourceText,
+    )
+}

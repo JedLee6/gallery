@@ -352,9 +352,13 @@ fun ModelSelectionHost.isSavedModelSelectionComplete(
       )
     when (section.target) {
       ModelSelectionTarget.MAIN_MODEL ->
-        candidates.any { it.name == mainModel.name } &&
-          isDownloaded(mainModel) &&
-          !isMemoryLow(mainModel)
+        if (section.requiredCount == 0 && mainModel.modelType != ModelType.TASK) {
+          true
+        } else {
+          candidates.any { it.name == mainModel.name } &&
+            isDownloaded(mainModel) &&
+            !isMemoryLow(mainModel)
+        }
       ModelSelectionTarget.ASR_MODEL,
       ModelSelectionTarget.TTS_MODEL ->
         candidates.any {
@@ -1095,11 +1099,17 @@ constructor(private val savedStateHandle: SavedStateHandle) : ViewModel() {
           }
         }
       }
+      val launchModel =
+        mainModel
+          ?: selected
+            .firstOrNull { (section, model) -> section.requiredCount > 0 && model != null }
+            ?.second
+          ?: selected.firstOrNull { (_, model) -> model != null }?.second
       update(
         state.value.copy(
           launchPhase = ModelSelectionLaunchPhase.IDLE,
           startedDownloads = emptySet(),
-          launchModel = mainModel,
+          launchModel = launchModel,
         )
       )
     }

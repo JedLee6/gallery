@@ -1,0 +1,984 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels
+
+import android.content.Context
+import android.content.Intent
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioPauseSegmenter
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioSpeechSegment
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribePhase
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranslationPromptHelper
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.FileAsrTranscriber
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.StreamingAudioFileDecoder
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.defaultMainLanguage
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.mapEngineLocalesToLanguages
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
+import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.data.SpeechEngineError
+import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
+import com.google.ai.edge.gallery.data.SpeechEngineKind
+import com.google.ai.edge.gallery.data.supplementary.SpeechModality
+import com.google.ai.edge.gallery.data.supplementary.SpeechSelectionUseCase
+import com.google.ai.edge.gallery.data.supplementary.toSpeechEngineErrorCause
+import com.google.ai.edge.gallery.di.DefaultDispatcher
+import com.google.ai.edge.gallery.di.IoDispatcher
+import com.google.ai.edge.gallery.proto.Language
+import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
+import com.google.ai.edge.gallery.services.asr.AsrService
+import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
+import com.google.ai.edge.gallery.services.asr.AsrServiceStatus
+import com.google.ai.edge.gallery.services.asr.AsrSessionSettings
+import com.google.ai.edge.gallery.services.asr.AsrSettingsRepository
+import com.google.ai.edge.gallery.services.asr.AsrUnavailabilityReason
+import com.google.ai.edge.litertlm.Contents
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import java.util.UUID
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private const val TAG = "AGAudioTranscribeVM"
+private const val PLAYBACK_TICK_MS = 150L
+private const val SEGMENT_CHANNEL_CAPACITY = 4
+
+@HiltViewModel
+class AudioTranscribeTranslationViewModel
+@Inject
+constructor(
+  @param:ApplicationContext private val context: Context,
+  private val streamingAudioFileDecoder: StreamingAudioFileDecoder,
+  private val fileAsrTranscriber: FileAsrTranscriber,
+  private val asrServiceProvider: AsrServiceProvider,
+  private val asrSettingsRepository: AsrSettingsRepository,
+  private val speechSelectionUseCase: SpeechSelectionUseCase,
+  @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+  @param:DefaultDispatcher private val inferenceDispatcher: CoroutineDispatcher,
+) : ViewModel() {
+
+  private val _uiState =
+    MutableStateFlow(
+      AudioTranscribeTranslationUiState(
+        targetLanguage = defaultMainLanguage(),
+        asrLanguageCode = asrSettingsRepository.selectedLanguageCode.value.ifBlank { "en-US" },
+      )
+    )
+  val uiState: StateFlow<AudioTranscribeTranslationUiState> = _uiState.asStateFlow()
+
+  private var onInitializeAiModelCallback: (Model) -> Unit = {}
+  private var onRunningStateChangedCallback: (Boolean) -> Unit = {}
+
+  private var activeAsrService: AsrService? = null
+  private var prepareAsrJob: Job? = null
+  private var pipelineJob: Job? = null
+  private var translationJob: Job? = null
+  private var mediaPlayer: MediaPlayer? = null
+  private var playbackTickerJob: Job? = null
+  private var hasInitializedHostSelection = false
+
+  init {
+    viewModelScope.launch {
+      asrSettingsRepository.selectedModelId.collect {
+        syncAsrEngineMetadata()
+        prepareAsrEngine()
+      }
+    }
+    viewModelScope.launch {
+      asrSettingsRepository.selectedLanguageCode.collect { code ->
+        val trimmed = code.ifBlank { "en-US" }
+        if (trimmed != _uiState.value.asrLanguageCode) {
+          _uiState.update { it.copy(asrLanguageCode = trimmed) }
+          prepareAsrEngine()
+        }
+      }
+    }
+  }
+
+  fun setRunningStateCallback(callback: (Boolean) -> Unit) {
+    onRunningStateChangedCallback = callback
+  }
+
+  fun registerHostContext(
+    selectedModel: Model,
+    availableAiModels: List<Model>,
+    onInitializeAiModel: (Model) -> Unit,
+  ) {
+    onInitializeAiModelCallback = onInitializeAiModel
+    _uiState.update { current ->
+      val nextAiModel =
+        when {
+          !hasInitializedHostSelection && selectedModel.isLlm -> selectedModel
+          selectedModel.isLlm &&
+            current.selectedAiModel?.name == selectedModel.name -> selectedModel
+          current.selectedAiModel != null ->
+            availableAiModels.firstOrNull { it.name == current.selectedAiModel.name }
+              ?: current.selectedAiModel
+          else -> null
+        }
+      val nextTranslationEnabled =
+        if (!hasInitializedHostSelection && selectedModel.isLlm) true else current.translationEnabled
+      hasInitializedHostSelection = true
+      val isInit = nextAiModel?.initStatusFlow?.value is Model.InitializationStatus.Initializing
+      current.copy(
+        availableAiModels = availableAiModels,
+        selectedAiModel = nextAiModel,
+        translationEnabled = nextTranslationEnabled,
+        isInitializingAiModel = isInit,
+      )
+    }
+  }
+
+  fun syncSelectedAiModelStatus(model: Model) {
+    val currentAi = _uiState.value.selectedAiModel ?: return
+    if (currentAi.name != model.name) return
+    val status = model.initStatusFlow.value
+    _uiState.update {
+      it.copy(
+        selectedAiModel = model,
+        isInitializingAiModel = status is Model.InitializationStatus.Initializing,
+      )
+    }
+  }
+
+  private fun syncAsrEngineMetadata() {
+    val modelId = asrSettingsRepository.selectedModelId.value
+    val engineType = AsrModelRegistry.resolveEngineType(modelId) ?: AsrEngineType.SYSTEM_DEFAULT
+    val model = speechSelectionUseCase.asrModelFor(engineType, modelId)
+    val metadata = AsrModelRegistry.metadataFor(engineType)
+    val displayName =
+      model?.displayName?.ifEmpty { model.name } ?: metadata.name
+    val localeTags =
+      model?.let { AsrModelRegistry.supportedLanguages(it) }.orEmpty().ifEmpty {
+        AsrModelRegistry.supportedLanguages(engineType)
+      }
+    val languageList =
+      if (metadata.isLanguageAutoDetected || localeTags.isEmpty()) {
+        emptyList()
+      } else {
+        mapEngineLocalesToLanguages(localeTags)
+      }
+    val currentCode = _uiState.value.asrLanguageCode
+    val resolvedCode =
+      if (languageList.isNotEmpty() && languageList.none { it.toLocale().toLanguageTag() == currentCode }) {
+        languageList.first().toLocale().toLanguageTag()
+      } else {
+        currentCode
+      }
+    _uiState.update {
+      it.copy(
+        asrModelName = displayName,
+        asrEngineType = engineType,
+        availableAsrLanguages = languageList,
+        asrLanguageCode = resolvedCode,
+      )
+    }
+  }
+
+  fun prepareAsrEngine() {
+    _uiState.update {
+      it.copy(
+        asrReadiness = SpeechEngineReadiness.WARMING,
+        speechEngineError = null,
+      )
+    }
+    val previousJob = prepareAsrJob
+    prepareAsrJob =
+      viewModelScope.launch {
+        previousJob?.cancelAndJoin()
+        val (service, errorCause) = prepareSelectedAsrService()
+        if (service != null) {
+          activeAsrService = service
+          _uiState.update {
+            it.copy(
+              asrReadiness = SpeechEngineReadiness.READY,
+              speechEngineError = null,
+            )
+          }
+        } else {
+          _uiState.update {
+            it.copy(
+              asrReadiness = SpeechEngineReadiness.ERROR,
+              speechEngineError =
+                SpeechEngineError(
+                  kind = SpeechEngineKind.SPEECH_RECOGNITION,
+                  cause = errorCause ?: SpeechEngineErrorCause.OTHER,
+                ),
+            )
+          }
+        }
+      }
+  }
+
+  private suspend fun prepareSelectedAsrService(): Pair<AsrService?, SpeechEngineErrorCause?> {
+    val modelId = asrSettingsRepository.selectedModelId.value
+    val engineType = AsrModelRegistry.resolveEngineType(modelId)
+    val service = engineType?.let { asrServiceProvider.serviceOrNull(it) }
+    if (engineType == null || service == null) {
+      return null to SpeechEngineErrorCause.NOT_SUPPORTED
+    }
+    return try {
+      val languageTag = _uiState.value.asrLanguageCode.ifBlank { "en-US" }
+      val cause = checkEngineAndLanguageCause(engineType, modelId, service, languageTag)
+      if (cause != null) {
+        return null to cause
+      }
+      val settings =
+        AsrSessionSettings(
+          modelId = modelId,
+          languageCode = languageTag,
+          showInterimResults = false,
+        )
+      val prepared =
+        asrServiceProvider.prepareServiceOrNull(engineType, settings.preparationConfig())
+          ?: return null to SpeechEngineErrorCause.NOT_SUPPORTED
+      prepared to null
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "ASR preparation failed for Transcribe & Translation", e)
+      null to SpeechEngineErrorCause.OTHER
+    }
+  }
+
+  private suspend fun checkEngineAndLanguageCause(
+    engineType: AsrEngineType,
+    modelId: String,
+    service: AsrService,
+    languageTag: String,
+  ): SpeechEngineErrorCause? {
+    val installsLanguagePacks = AsrModelRegistry.metadataFor(engineType).installsLanguagePacks
+    val model = speechSelectionUseCase.asrModelFor(engineType, modelId)
+    val engineCause =
+      when {
+        model != null -> speechSelectionUseCase.resolveState(model).toSpeechEngineErrorCause()
+        !AsrModelRegistry.isSystemEngine(engineType) &&
+          speechSelectionUseCase.hasRegisteredModels(SpeechModality.ASR) ->
+          SpeechEngineErrorCause.NOT_SUPPORTED
+        else -> null
+      }
+    if (engineCause != null) return engineCause
+    if (!installsLanguagePacks) return null
+    return if (model != null) {
+      speechSelectionUseCase.resolveLanguageState(model, languageTag).toSpeechEngineErrorCause()
+    } else {
+      when (service.checkLanguageStatus(languageTag)) {
+        AsrServiceStatus.Ready -> null
+        AsrServiceStatus.NotDownloaded -> SpeechEngineErrorCause.LANGUAGE_NOT_INSTALLED
+        AsrServiceStatus.Unavailable ->
+          if (
+            service.unavailabilityReason ==
+              AsrUnavailabilityReason.SPEECH_SERVICES_OUTDATED_OR_MISSING
+          ) {
+            SpeechEngineErrorCause.SPEECH_SERVICES_OUTDATED
+          } else {
+            SpeechEngineErrorCause.NOT_SUPPORTED
+          }
+        else -> SpeechEngineErrorCause.OTHER
+      }
+    }
+  }
+
+  fun dismissSpeechEngineError() {
+    _uiState.update { it.copy(speechEngineError = null) }
+  }
+
+  fun onAsrLanguageSelected(language: Language) {
+    val tag = language.toLocale().toLanguageTag()
+    asrSettingsRepository.setSelectedLanguageCode(tag)
+    _uiState.update { it.copy(asrLanguageCode = tag) }
+    prepareAsrEngine()
+  }
+
+  fun onTranslationEnabledChanged(enabled: Boolean) {
+    _uiState.update { current ->
+      val fallbackModel =
+        current.selectedAiModel ?: current.availableAiModels.firstOrNull()
+      current.copy(
+        translationEnabled = enabled,
+        selectedAiModel = if (enabled) fallbackModel else current.selectedAiModel,
+      )
+    }
+    val modelToInit = _uiState.value.selectedAiModel
+    if (
+      enabled &&
+        modelToInit != null &&
+        (modelToInit.initStatusFlow.value is Model.InitializationStatus.Idle ||
+          modelToInit.initStatusFlow.value is Model.InitializationStatus.Failed)
+    ) {
+      onInitializeAiModelCallback(modelToInit)
+    }
+  }
+
+  fun onSelectAiModel(model: Model?) {
+    _uiState.update {
+      it.copy(
+        selectedAiModel = model,
+        translationEnabled = model != null,
+        isInitializingAiModel =
+          model?.initStatusFlow?.value is Model.InitializationStatus.Initializing,
+        errorMessage = null,
+      )
+    }
+    if (
+      model != null &&
+        (model.initStatusFlow.value is Model.InitializationStatus.Idle ||
+          model.initStatusFlow.value is Model.InitializationStatus.Failed)
+    ) {
+      onInitializeAiModelCallback(model)
+    }
+  }
+
+  fun onTargetLanguageSelected(language: Language) {
+    _uiState.update { it.copy(targetLanguage = language) }
+  }
+
+  fun onSearchQueryChanged(query: String) {
+    _uiState.update { it.copy(searchQuery = query) }
+  }
+
+  fun onViewModeSelected(mode: TranscriptViewMode) {
+    _uiState.update { it.copy(viewMode = mode) }
+  }
+
+  fun onSrtExportModeSelected(mode: SrtExportMode) {
+    _uiState.update { it.copy(srtExportMode = mode) }
+  }
+
+  fun setShowSrtPreview(show: Boolean) {
+    _uiState.update { it.copy(showSrtPreview = show) }
+  }
+
+  fun setUserScrolledUp(scrolledUp: Boolean) {
+    _uiState.update { it.copy(isUserScrolledUp = scrolledUp) }
+  }
+
+  fun onAudioFileSelected(uri: Uri) {
+    cancelProcessing()
+    releaseMediaPlayer()
+    runCatching {
+      context.contentResolver.takePersistableUriPermission(
+        uri,
+        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+      )
+    }
+    viewModelScope.launch {
+      val metadata = withContext(ioDispatcher) { streamingAudioFileDecoder.inspectFileMetadata(uri) }
+      _uiState.update {
+        it.copy(
+          selectedAudioUri = uri.toString(),
+          selectedAudioName = metadata.displayName,
+          fileDurationMs = metadata.durationMs,
+          processedDurationMs = 0L,
+          progressFraction = 0f,
+          playbackPositionMs = 0L,
+          isPlayingAudio = false,
+          activeSegmentId = null,
+          phase = AudioTranscribePhase.IDLE,
+          segments = emptyList(),
+          translatedSegmentCount = 0,
+          totalSegmentsDiscovered = 0,
+          errorMessage = null,
+        )
+      }
+      prepareMediaPlayer(uri)
+    }
+  }
+
+  fun startTranscription() {
+    val state = _uiState.value
+    val uriStr = state.selectedAudioUri ?: return
+    val uri = Uri.parse(uriStr)
+
+    if (
+      state.asrEngineType == AsrEngineType.SYSTEM_DEFAULT &&
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+    ) {
+      _uiState.update {
+        it.copy(
+          phase = AudioTranscribePhase.ERROR,
+          errorMessage =
+            "System Speech Recognition on Android 12 or older cannot transcribe audio files. " +
+              "Please choose Parakeet, Cohere, Qwen3-ASR, or ML Kit ASR.",
+        )
+      }
+      return
+    }
+
+    pipelineJob?.cancel()
+    translationJob?.cancel()
+    pauseMediaPlayer()
+
+    _uiState.update {
+      it.copy(
+        phase = AudioTranscribePhase.PREPARING_ASR,
+        processedDurationMs = 0L,
+        progressFraction = 0f,
+        segments = emptyList(),
+        translatedSegmentCount = 0,
+        totalSegmentsDiscovered = 0,
+        errorMessage = null,
+      )
+    }
+    onRunningStateChangedCallback(true)
+
+    pipelineJob =
+      viewModelScope.launch {
+        try {
+          prepareAsrJob?.join()
+          var service = activeAsrService
+          if (service == null) {
+            val (prepared, errorCause) = prepareSelectedAsrService()
+            if (prepared == null) {
+              _uiState.update {
+                it.copy(
+                  phase = AudioTranscribePhase.ERROR,
+                  asrReadiness = SpeechEngineReadiness.ERROR,
+                  speechEngineError =
+                    SpeechEngineError(
+                      kind = SpeechEngineKind.SPEECH_RECOGNITION,
+                      cause = errorCause ?: SpeechEngineErrorCause.OTHER,
+                    ),
+                )
+              }
+              return@launch
+            }
+            service = prepared
+            activeAsrService = prepared
+            _uiState.update { it.copy(asrReadiness = SpeechEngineReadiness.READY) }
+          }
+
+          _uiState.update { it.copy(phase = AudioTranscribePhase.TRANSCRIBING) }
+          val segmentChannel = Channel<AudioSpeechSegment>(SEGMENT_CHANNEL_CAPACITY)
+          val totalDurationHint = _uiState.value.fileDurationMs
+
+          val producerJob =
+            launch(ioDispatcher) {
+              val segmenter = AudioPauseSegmenter()
+              var lastProgressUpdateMs = 0L
+              try {
+                val finalDecodedMs =
+                  streamingAudioFileDecoder.streamMono16kChunks(
+                    uri = uri,
+                    knownDurationMs = totalDurationHint,
+                  ) { samples, decodedMs, totalMs ->
+                    currentCoroutineContext().ensureActive()
+                    val splitSegments = segmenter.processChunk(samples)
+                    for (seg in splitSegments) {
+                      segmentChannel.send(seg)
+                    }
+                    if (decodedMs - lastProgressUpdateMs >= 400L || splitSegments.isNotEmpty()) {
+                      lastProgressUpdateMs = decodedMs
+                      val frac =
+                        if (totalMs > 0L) (decodedMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 0.99f)
+                        else 0f
+                      _uiState.update {
+                        it.copy(
+                          fileDurationMs = maxOf(it.fileDurationMs, totalMs),
+                          processedDurationMs = decodedMs,
+                          progressFraction = frac,
+                        )
+                      }
+                    }
+                  }
+                for (tailSeg in segmenter.flush()) {
+                  segmentChannel.send(tailSeg)
+                }
+                _uiState.update {
+                  it.copy(
+                    fileDurationMs = maxOf(it.fileDurationMs, finalDecodedMs),
+                    processedDurationMs = finalDecodedMs,
+                  )
+                }
+              } finally {
+                segmentChannel.close()
+              }
+            }
+
+          var processedBlocks = 0
+          for (audioSeg in segmentChannel) {
+            currentCoroutineContext().ensureActive()
+            val recognizedText =
+              try {
+                fileAsrTranscriber.transcribeSegment(service, audioSeg.pcm16Bytes).trim()
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                Log.w(TAG, "Segment #${audioSeg.index} ASR failed: ${e.message}", e)
+                ""
+              }
+            processedBlocks++
+            if (recognizedText.isNotBlank()) {
+              val entry =
+                TranscriptSegment(
+                  id = UUID.randomUUID().toString(),
+                  index = audioSeg.index,
+                  startMs = audioSeg.startMs,
+                  endMs = audioSeg.endMs,
+                  originalText = recognizedText,
+                )
+              _uiState.update { current ->
+                current.copy(
+                  segments = current.segments + entry,
+                  totalSegmentsDiscovered = processedBlocks,
+                )
+              }
+            } else {
+              _uiState.update { it.copy(totalSegmentsDiscovered = processedBlocks) }
+            }
+          }
+          producerJob.join()
+
+          val latestState = _uiState.value
+          if (
+            latestState.translationEnabled &&
+              latestState.selectedAiModel != null &&
+              latestState.segments.isNotEmpty()
+          ) {
+            translateExistingSegmentsInternal(
+              aiModel = latestState.selectedAiModel,
+              targetLanguage = latestState.targetLanguage,
+              forceAll = true,
+            )
+          } else {
+            _uiState.update {
+              it.copy(
+                phase = AudioTranscribePhase.COMPLETED,
+                progressFraction = 1f,
+              )
+            }
+          }
+        } catch (e: CancellationException) {
+          _uiState.update {
+            if (it.phase == AudioTranscribePhase.CANCELLED || !it.isBusy) it
+            else it.copy(phase = AudioTranscribePhase.CANCELLED)
+          }
+        } catch (e: Exception) {
+          Log.e(TAG, "Transcription pipeline failed", e)
+          _uiState.update {
+            it.copy(
+              phase = AudioTranscribePhase.ERROR,
+              errorMessage = e.message ?: "Transcription failed.",
+            )
+          }
+        } finally {
+          onRunningStateChangedCallback(false)
+        }
+      }
+  }
+
+  fun translateExistingSegments(forceAll: Boolean = false) {
+    val state = _uiState.value
+    val aiModel = state.selectedAiModel
+    if (aiModel == null) {
+      _uiState.update {
+        it.copy(
+          errorMessage = "Please select an AI model first to translate the transcript.",
+          phase = AudioTranscribePhase.ERROR,
+        )
+      }
+      return
+    }
+    if (state.segments.isEmpty() || state.isBusy) return
+    translationJob?.cancel()
+    translationJob =
+      viewModelScope.launch {
+        onRunningStateChangedCallback(true)
+        try {
+          translateExistingSegmentsInternal(
+            aiModel = aiModel,
+            targetLanguage = state.targetLanguage,
+            forceAll = forceAll,
+          )
+        } catch (e: CancellationException) {
+          _uiState.update {
+            if (it.phase == AudioTranscribePhase.TRANSLATING) {
+              it.copy(phase = AudioTranscribePhase.CANCELLED)
+            } else {
+              it
+            }
+          }
+        } catch (e: Exception) {
+          Log.e(TAG, "Translation failed", e)
+          _uiState.update {
+            it.copy(
+              phase = AudioTranscribePhase.ERROR,
+              errorMessage = e.message ?: "Translation failed.",
+            )
+          }
+        } finally {
+          onRunningStateChangedCallback(false)
+        }
+      }
+  }
+
+  private suspend fun translateExistingSegmentsInternal(
+    aiModel: Model,
+    targetLanguage: Language,
+    forceAll: Boolean,
+  ) {
+    _uiState.update {
+      it.copy(
+        phase = AudioTranscribePhase.TRANSLATING,
+        translatedSegmentCount = if (forceAll) 0 else it.segments.count { s -> s.translatedText.isNotBlank() },
+        errorMessage = null,
+      )
+    }
+
+    ensureAiModelInitialized(aiModel)
+    val segmentsSnapshot = _uiState.value.segments
+    var completedCount = 0
+
+    for (segment in segmentsSnapshot) {
+      currentCoroutineContext().ensureActive()
+      if (!forceAll && segment.translatedText.isNotBlank()) {
+        completedCount++
+        continue
+      }
+      updateSegment(segment.id) { it.copy(isTranslating = true, translationError = null) }
+      try {
+        val translated =
+          translateSingleSegmentWithLlm(
+            model = aiModel,
+            sourceText = segment.originalText,
+            targetLanguage = targetLanguage,
+          )
+        completedCount++
+        updateSegment(segment.id) {
+          it.copy(translatedText = translated, isTranslating = false, translationError = null)
+        }
+        val total = segmentsSnapshot.size.coerceAtLeast(1)
+        _uiState.update {
+          it.copy(
+            translatedSegmentCount = completedCount,
+            progressFraction = completedCount.toFloat() / total.toFloat(),
+          )
+        }
+      } catch (e: CancellationException) {
+        updateSegment(segment.id) { it.copy(isTranslating = false) }
+        throw e
+      } catch (e: Exception) {
+        Log.w(TAG, "Segment translation failed for '${segment.id}': ${e.message}", e)
+        updateSegment(segment.id) {
+          it.copy(isTranslating = false, translationError = e.message ?: "Translation failed")
+        }
+      }
+    }
+
+    _uiState.update {
+      it.copy(
+        phase = AudioTranscribePhase.COMPLETED,
+        progressFraction = 1f,
+      )
+    }
+  }
+
+  private suspend fun ensureAiModelInitialized(model: Model) {
+    val curStatus = model.initStatusFlow.value
+    if (curStatus is Model.InitializationStatus.Initialized && model.instance != null) {
+      return
+    }
+    _uiState.update { it.copy(isInitializingAiModel = true) }
+    try {
+      if (curStatus !is Model.InitializationStatus.Initializing) {
+        withContext(kotlinx.coroutines.Dispatchers.Main) { onInitializeAiModelCallback(model) }
+      }
+      val resolved =
+        model.initStatusFlow.first {
+          it is Model.InitializationStatus.Initialized || it is Model.InitializationStatus.Failed
+        }
+      if (resolved is Model.InitializationStatus.Failed) {
+        throw resolved.error
+      }
+    } finally {
+      _uiState.update { it.copy(isInitializingAiModel = false) }
+    }
+  }
+
+  private suspend fun translateSingleSegmentWithLlm(
+    model: Model,
+    sourceText: String,
+    targetLanguage: Language,
+  ): String =
+    withContext(inferenceDispatcher) {
+      currentCoroutineContext().ensureActive()
+      model.runtimeHelper.resetConversation(
+        model = model,
+        supportImage = false,
+        supportAudio = false,
+        systemInstruction = Contents.of(AudioTranslationPromptHelper.SYSTEM_INSTRUCTION),
+      )
+      currentCoroutineContext().ensureActive()
+
+      val prompt =
+        AudioTranslationPromptHelper.buildSegmentTranslationPrompt(
+          text = sourceText,
+          targetLanguage = targetLanguage,
+        )
+      val completion = CompletableDeferred<String>()
+      val rawBuilder = StringBuilder()
+
+      model.runtimeHelper.runInference(
+        model = model,
+        input = prompt,
+        resultListener = { partialResult, done, _ ->
+          if (partialResult.isNotEmpty()) {
+            rawBuilder.append(partialResult)
+          }
+          if (done && !completion.isCompleted) {
+            completion.complete(
+              AudioTranslationPromptHelper.sanitizeOutput(
+                rawOutput = rawBuilder.toString(),
+                sourceText = sourceText,
+              )
+            )
+          }
+        },
+        cleanUpListener = {
+          if (!completion.isCompleted) {
+            completion.complete(
+              AudioTranslationPromptHelper.sanitizeOutput(
+                rawOutput = rawBuilder.toString(),
+                sourceText = sourceText,
+              )
+            )
+          }
+        },
+        onError = { errorMsg ->
+          if (!completion.isCompleted) {
+            completion.completeExceptionally(IllegalStateException(errorMsg))
+          }
+        },
+        coroutineScope = viewModelScope,
+      )
+
+      try {
+        completion.await()
+      } catch (e: CancellationException) {
+        runCatching { model.runtimeHelper.stopResponse(model) }
+        throw e
+      }
+    }
+
+  fun cancelProcessing() {
+    pipelineJob?.cancel()
+    translationJob?.cancel()
+    viewModelScope.launch {
+      runCatching { activeAsrService?.cancelRecording() }
+    }
+    _uiState.update { current ->
+      current.copy(
+        phase =
+          if (current.segments.isNotEmpty()) AudioTranscribePhase.CANCELLED
+          else AudioTranscribePhase.IDLE,
+        segments = current.segments.map { it.copy(isTranslating = false) },
+      )
+    }
+    onRunningStateChangedCallback(false)
+  }
+
+  private fun updateSegment(id: String, transform: (TranscriptSegment) -> TranscriptSegment) {
+    _uiState.update { current ->
+      current.copy(
+        segments =
+          current.segments.map { seg ->
+            if (seg.id == id) transform(seg) else seg
+          }
+      )
+    }
+  }
+
+  private fun prepareMediaPlayer(uri: Uri) {
+    viewModelScope.launch(ioDispatcher) {
+      try {
+        val player =
+          MediaPlayer().apply {
+            setDataSource(context, uri)
+            prepare()
+            setOnCompletionListener {
+              playbackTickerJob?.cancel()
+              _uiState.update { state ->
+                state.copy(isPlayingAudio = false, playbackPositionMs = 0L, activeSegmentId = null)
+              }
+              runCatching { seekTo(0) }
+            }
+          }
+        mediaPlayer = player
+        val dur = player.duration.toLong().coerceAtLeast(0L)
+        if (dur > 0L) {
+          _uiState.update { it.copy(fileDurationMs = maxOf(it.fileDurationMs, dur)) }
+        }
+      } catch (e: Exception) {
+        Log.w(TAG, "MediaPlayer failed to prepare for $uri", e)
+      }
+    }
+  }
+
+  fun togglePlayPause() {
+    val player = mediaPlayer ?: return
+    if (player.isPlaying) {
+      pauseMediaPlayer()
+    } else {
+      startMediaPlayer()
+    }
+  }
+
+  private fun startMediaPlayer() {
+    val player = mediaPlayer ?: return
+    runCatching { player.start() }
+    _uiState.update { it.copy(isPlayingAudio = true) }
+    playbackTickerJob?.cancel()
+    playbackTickerJob =
+      viewModelScope.launch {
+        while (isActive) {
+          val pos = runCatching { player.currentPosition.toLong() }.getOrDefault(0L)
+          val activeId = findActiveSegmentId(pos, _uiState.value.segments)
+          _uiState.update {
+            it.copy(
+              playbackPositionMs = pos,
+              activeSegmentId = activeId,
+              isPlayingAudio = runCatching { player.isPlaying }.getOrDefault(false),
+            )
+          }
+          if (!runCatching { player.isPlaying }.getOrDefault(false)) break
+          delay(PLAYBACK_TICK_MS)
+        }
+      }
+  }
+
+  private fun pauseMediaPlayer() {
+    playbackTickerJob?.cancel()
+    mediaPlayer?.let { player ->
+      if (runCatching { player.isPlaying }.getOrDefault(false)) {
+        runCatching { player.pause() }
+      }
+    }
+    _uiState.update { it.copy(isPlayingAudio = false) }
+  }
+
+  fun seekTo(positionMs: Long) {
+    val player = mediaPlayer ?: return
+    val clamped = positionMs.coerceIn(0L, _uiState.value.fileDurationMs.coerceAtLeast(0L))
+    runCatching { player.seekTo(clamped.toInt()) }
+    val activeId = findActiveSegmentId(clamped, _uiState.value.segments)
+    _uiState.update { it.copy(playbackPositionMs = clamped, activeSegmentId = activeId) }
+  }
+
+  fun seekRelative(deltaMs: Long) {
+    seekTo(_uiState.value.playbackPositionMs + deltaMs)
+  }
+
+  fun onSegmentClicked(segment: TranscriptSegment) {
+    seekTo(segment.startMs)
+    if (mediaPlayer != null && !_uiState.value.isPlayingAudio) {
+      startMediaPlayer()
+    }
+  }
+
+  private fun findActiveSegmentId(posMs: Long, segments: List<TranscriptSegment>): String? {
+    return segments.firstOrNull { posMs in it.startMs..it.endMs }?.id
+      ?: segments.lastOrNull { posMs >= it.startMs && posMs <= it.endMs + 400L }?.id
+  }
+
+  fun buildSrtContent(): String =
+    SrtFormatter.formatSrt(_uiState.value.segments, _uiState.value.srtExportMode)
+
+  fun suggestedSrtFileName(): String =
+    SrtFormatter.buildSrtFileName(_uiState.value.selectedAudioName)
+
+  suspend fun writeSrtToUri(uri: Uri): Boolean =
+    withContext(ioDispatcher) {
+      runCatching {
+        val srt = buildSrtContent()
+        context.contentResolver.openOutputStream(uri)?.use { stream ->
+          stream.write(srt.toByteArray(Charsets.UTF_8))
+          stream.flush()
+        } ?: error("Failed to open output stream")
+        true
+      }.getOrElse { e ->
+        Log.e(TAG, "Failed writing SRT file", e)
+        false
+      }
+    }
+
+  suspend fun createShareSrtIntent(): Intent? =
+    withContext(ioDispatcher) {
+      runCatching {
+        val srt = buildSrtContent()
+        if (srt.isBlank()) return@runCatching null
+        val dir = File(context.cacheDir, "srt_exports").apply { mkdirs() }
+        val file = File(dir, suggestedSrtFileName())
+        file.writeText(srt, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+        Intent(Intent.ACTION_SEND).apply {
+          type = "application/x-subrip"
+          putExtra(Intent.EXTRA_STREAM, uri)
+          putExtra(Intent.EXTRA_SUBJECT, suggestedSrtFileName())
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+      }.getOrNull()
+    }
+
+  private fun releaseMediaPlayer() {
+    playbackTickerJob?.cancel()
+    mediaPlayer?.let { player ->
+      runCatching { if (player.isPlaying) player.stop() }
+      runCatching { player.release() }
+    }
+    mediaPlayer = null
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    pipelineJob?.cancel()
+    translationJob?.cancel()
+    prepareAsrJob?.cancel()
+    releaseMediaPlayer()
+    onRunningStateChangedCallback(false)
+  }
+}

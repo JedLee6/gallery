@@ -1,0 +1,1354 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.customtasks.audiotranscribe.views
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribePhase
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels.AudioTranscribeTranslationViewModel
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPORTED_LANGUAGES
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.getLanguageName
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.speechEngineStatusDotColor
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
+import com.google.ai.edge.gallery.proto.Language
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AudioTranscribeTranslationScreen(
+  bottomPadding: Dp,
+  uiState: AudioTranscribeTranslationUiState,
+  viewModel: AudioTranscribeTranslationViewModel,
+  onChooseAsrModel: () -> Unit,
+  onChooseAiModel: () -> Unit,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val listState = rememberLazyListState()
+
+  var isSetupExpanded by remember(uiState.segments.isEmpty()) {
+    mutableStateOf(uiState.segments.isEmpty())
+  }
+  var showTargetLanguageSheet by remember { mutableStateOf(false) }
+
+  val pickAudioLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        viewModel.onAudioFileSelected(uri)
+      }
+    }
+
+  val saveSrtLauncher =
+    rememberLauncherForActivityResult(
+      ActivityResultContracts.CreateDocument("application/x-subrip")
+    ) { uri ->
+      if (uri != null) {
+        scope.launch {
+          val ok = viewModel.writeSrtToUri(uri)
+          if (ok) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.audiotranscribe_srt_saved),
+                Toast.LENGTH_SHORT,
+              )
+              .show()
+          }
+        }
+      }
+    }
+
+  val filteredSegments by
+    remember(uiState.segments, uiState.searchQuery) {
+      derivedStateOf {
+        val q = uiState.searchQuery.trim()
+        if (q.isEmpty()) {
+          uiState.segments
+        } else {
+          uiState.segments.filter {
+            it.originalText.contains(q, ignoreCase = true) ||
+              it.translatedText.contains(q, ignoreCase = true)
+          }
+        }
+      }
+    }
+
+  LaunchedEffect(uiState.phase) {
+    if (uiState.phase == AudioTranscribePhase.TRANSCRIBING) {
+      isSetupExpanded = false
+    }
+  }
+
+  LaunchedEffect(uiState.activeSegmentId) {
+    val activeId = uiState.activeSegmentId ?: return@LaunchedEffect
+    if (!uiState.isUserScrolledUp && !listState.isScrollInProgress) {
+      val idx = filteredSegments.indexOfFirst { it.id == activeId }
+      if (idx >= 0) {
+        listState.animateScrollToItem(idx)
+      }
+    }
+  }
+
+  LaunchedEffect(uiState.segments.size, uiState.phase) {
+    if (
+      uiState.phase == AudioTranscribePhase.TRANSCRIBING &&
+        uiState.segments.isNotEmpty() &&
+        !uiState.isPlayingAudio &&
+        !uiState.isUserScrolledUp &&
+        !listState.isScrollInProgress
+    ) {
+      val lastIdx = (filteredSegments.size - 1).coerceAtLeast(0)
+      listState.animateScrollToItem(lastIdx)
+    }
+  }
+
+  Column(
+    modifier =
+      Modifier.fillMaxSize()
+        .background(MaterialTheme.colorScheme.surface)
+        .navigationBarsPadding()
+        .padding(bottom = bottomPadding),
+  ) {
+    SetupAndControlsCard(
+      uiState = uiState,
+      isExpanded = isSetupExpanded,
+      onToggleExpand = { isSetupExpanded = !isSetupExpanded },
+      onPickAudio = { pickAudioLauncher.launch(arrayOf("audio/*", "video/*")) },
+      onChooseAsrModel = onChooseAsrModel,
+      onAsrLanguageSelected = { viewModel.onAsrLanguageSelected(it) },
+      onTranslationToggle = { viewModel.onTranslationEnabledChanged(it) },
+      onSelectAiModel = { viewModel.onSelectAiModel(it) },
+      onChooseAiModelFromManager = onChooseAiModel,
+      onOpenTargetLanguageSheet = { showTargetLanguageSheet = true },
+      onStartTranscription = { viewModel.startTranscription() },
+      onTranslateBlocks = { viewModel.translateExistingSegments(forceAll = true) },
+      onCancel = { viewModel.cancelProcessing() },
+    )
+
+    AnimatedVisibility(visible = uiState.isBusy) {
+      ProgressStatusBanner(
+        uiState = uiState,
+        onCancel = { viewModel.cancelProcessing() },
+      )
+    }
+
+    uiState.errorMessage?.let { errorMsg ->
+      Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+      ) {
+        Text(
+          text = errorMsg,
+          color = MaterialTheme.colorScheme.onErrorContainer,
+          style = MaterialTheme.typography.bodySmall,
+          modifier = Modifier.padding(12.dp),
+        )
+      }
+    }
+
+    if (uiState.segments.isNotEmpty()) {
+      TranscriptToolbar(
+        uiState = uiState,
+        matchCount = filteredSegments.size,
+        onSearchQueryChanged = { viewModel.onSearchQueryChanged(it) },
+        onViewModeSelected = { viewModel.onViewModeSelected(it) },
+        onOpenSrtSheet = { viewModel.setShowSrtPreview(true) },
+      )
+    }
+
+    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+      if (filteredSegments.isEmpty()) {
+        EmptyTranscriptPlaceholder(
+          hasSegments = uiState.segments.isNotEmpty(),
+          isBusy = uiState.isBusy,
+          modifier = Modifier.align(Alignment.Center).padding(32.dp),
+        )
+      } else {
+        LazyColumn(
+          state = listState,
+          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.fillMaxSize(),
+        ) {
+          itemsIndexed(
+            items = filteredSegments,
+            key = { _, seg -> seg.id },
+          ) { idx, segment ->
+            val prevSegment = if (idx > 0) filteredSegments[idx - 1] else null
+            val gapMs = if (prevSegment != null) segment.startMs - prevSegment.endMs else 0L
+            if (gapMs >= 3_000L) {
+              PauseDividerChip(pauseSeconds = (gapMs / 1000L).toInt())
+            }
+            OtterTranscriptBlockCard(
+              blockNumber = idx + 1,
+              segment = segment,
+              isActive = uiState.activeSegmentId == segment.id,
+              searchQuery = uiState.searchQuery,
+              viewMode = uiState.viewMode,
+              showTranslationSection =
+                uiState.translationEnabled ||
+                  segment.translatedText.isNotBlank() ||
+                  segment.isTranslating ||
+                  segment.translationError != null,
+              onClick = { viewModel.onSegmentClicked(segment) },
+            )
+          }
+        }
+      }
+    }
+
+    if (uiState.selectedAudioUri != null) {
+      DockedAudioPlayerBar(
+        uiState = uiState,
+        onTogglePlayPause = { viewModel.togglePlayPause() },
+        onSeekRelative = { delta -> viewModel.seekRelative(delta) },
+        onSeekTo = { pos -> viewModel.seekTo(pos) },
+      )
+    }
+  }
+
+  if (showTargetLanguageSheet) {
+    TargetLanguagePickerSheet(
+      selectedLanguage = uiState.targetLanguage,
+      onSelected = {
+        viewModel.onTargetLanguageSelected(it)
+        showTargetLanguageSheet = false
+      },
+      onDismiss = { showTargetLanguageSheet = false },
+    )
+  }
+
+  if (uiState.showSrtPreview) {
+    SrtExportBottomSheet(
+      uiState = uiState,
+      srtContent = viewModel.buildSrtContent(),
+      suggestedFileName = viewModel.suggestedSrtFileName(),
+      onExportModeSelected = { viewModel.onSrtExportModeSelected(it) },
+      onSaveFile = { saveSrtLauncher.launch(viewModel.suggestedSrtFileName()) },
+      onCopy = {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("SubRip SRT", viewModel.buildSrtContent()))
+        Toast.makeText(
+            context,
+            context.getString(R.string.audiotranscribe_srt_copied),
+            Toast.LENGTH_SHORT,
+          )
+          .show()
+      },
+      onShare = {
+        scope.launch {
+          val intent = viewModel.createShareSrtIntent()
+          if (intent != null) {
+            context.startActivity(
+              Intent.createChooser(intent, context.getString(R.string.audiotranscribe_share_srt))
+            )
+          }
+        }
+      },
+      onDismiss = { viewModel.setShowSrtPreview(false) },
+    )
+  }
+}
+
+@Composable
+private fun SetupAndControlsCard(
+  uiState: AudioTranscribeTranslationUiState,
+  isExpanded: Boolean,
+  onToggleExpand: () -> Unit,
+  onPickAudio: () -> Unit,
+  onChooseAsrModel: () -> Unit,
+  onAsrLanguageSelected: (Language) -> Unit,
+  onTranslationToggle: (Boolean) -> Unit,
+  onSelectAiModel: (com.google.ai.edge.gallery.data.Model?) -> Unit,
+  onChooseAiModelFromManager: () -> Unit,
+  onOpenTargetLanguageSheet: () -> Unit,
+  onStartTranscription: () -> Unit,
+  onTranslateBlocks: () -> Unit,
+  onCancel: () -> Unit,
+) {
+  var showAsrLangMenu by remember { mutableStateOf(false) }
+  var showAiModelMenu by remember { mutableStateOf(false) }
+  val statusDotColor =
+    speechEngineStatusDotColor(uiState.asrReadiness, MaterialTheme.colorScheme)
+
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceContainerLow,
+    shape = RoundedCornerShape(20.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+  ) {
+    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.weight(1f).clickable(enabled = !uiState.isBusy) { onPickAudio() },
+        ) {
+          Box(
+            contentAlignment = Alignment.Center,
+            modifier =
+              Modifier.size(40.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.AudioFile,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onPrimaryContainer,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text(
+              text =
+                if (uiState.selectedAudioUri != null) uiState.selectedAudioName
+                else stringResource(R.string.audiotranscribe_pick_audio_title),
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text =
+                if (uiState.selectedAudioUri != null && uiState.fileDurationMs > 0L) {
+                  "${SrtFormatter.formatUiTimestamp(uiState.fileDurationMs)} • ${uiState.asrModelName}"
+                } else {
+                  stringResource(R.string.audiotranscribe_pick_audio_subtitle)
+                },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          TextButton(onClick = onPickAudio, enabled = !uiState.isBusy) {
+            Text(
+              text =
+                if (uiState.selectedAudioUri != null) {
+                  stringResource(R.string.audiotranscribe_change_file)
+                } else {
+                  stringResource(R.string.audiotranscribe_select_file)
+                }
+            )
+          }
+          if (uiState.segments.isNotEmpty() || uiState.selectedAudioUri != null) {
+            IconButton(onClick = onToggleExpand, modifier = Modifier.size(32.dp)) {
+              Icon(
+                imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+              )
+            }
+          }
+        }
+      }
+
+      AnimatedVisibility(visible = isExpanded) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+          // ASR Engine + optional spoken language row
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              modifier = Modifier.weight(1f).clickable(enabled = !uiState.isBusy) {
+                onChooseAsrModel()
+              },
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              ) {
+                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(statusDotColor))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = stringResource(R.string.audiotranscribe_asr_label),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  Text(
+                    text = uiState.asrModelName.ifBlank { "ASR" },
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+
+            if (uiState.availableAsrLanguages.isNotEmpty()) {
+              Box {
+                val activeAsrLang =
+                  uiState.availableAsrLanguages.firstOrNull {
+                    it.toLocale().toLanguageTag().equals(uiState.asrLanguageCode, ignoreCase = true)
+                  } ?: uiState.availableAsrLanguages.first()
+                Surface(
+                  shape = RoundedCornerShape(12.dp),
+                  color = MaterialTheme.colorScheme.surfaceContainer,
+                  modifier = Modifier.clickable(enabled = !uiState.isBusy) {
+                    showAsrLangMenu = true
+                  },
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                  ) {
+                    Column {
+                      Text(
+                        text = stringResource(R.string.audiotranscribe_asr_language_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                      Text(
+                        text = getLanguageName(activeAsrLang),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                      )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                  }
+                }
+                DropdownMenu(
+                  expanded = showAsrLangMenu,
+                  onDismissRequest = { showAsrLangMenu = false },
+                ) {
+                  uiState.availableAsrLanguages.forEach { lang ->
+                    DropdownMenuItem(
+                      text = { Text(getLanguageName(lang)) },
+                      trailingIcon = {
+                        if (lang == activeAsrLang) {
+                          Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                      },
+                      onClick = {
+                        showAsrLangMenu = false
+                        onAsrLanguageSelected(lang)
+                      },
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          // Optional AI Translation Switch + Model + Target Language
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Translate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = stringResource(R.string.audiotranscribe_translate_toggle),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+              )
+            }
+            Switch(
+              checked = uiState.translationEnabled,
+              onCheckedChange = onTranslationToggle,
+              enabled = !uiState.isBusy,
+            )
+          }
+
+          AnimatedVisibility(visible = uiState.translationEnabled) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Box(modifier = Modifier.weight(1.2f)) {
+                Surface(
+                  shape = RoundedCornerShape(12.dp),
+                  color = MaterialTheme.colorScheme.surfaceContainer,
+                  modifier =
+                    Modifier.fillMaxWidth().clickable(enabled = !uiState.isBusy) {
+                      if (uiState.availableAiModels.isEmpty()) {
+                        onChooseAiModelFromManager()
+                      } else {
+                        showAiModelMenu = true
+                      }
+                    },
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = stringResource(R.string.audiotranscribe_ai_model_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                      Text(
+                        text =
+                          uiState.selectedAiModel?.let { it.displayName.ifEmpty { it.name } }
+                            ?: stringResource(R.string.audiotranscribe_ai_model_none),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    if (uiState.isInitializingAiModel) {
+                      CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                      )
+                    } else {
+                      Icon(
+                        Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                      )
+                    }
+                  }
+                }
+                DropdownMenu(
+                  expanded = showAiModelMenu,
+                  onDismissRequest = { showAiModelMenu = false },
+                ) {
+                  DropdownMenuItem(
+                    text = { Text(stringResource(R.string.audiotranscribe_ai_model_none)) },
+                    onClick = {
+                      showAiModelMenu = false
+                      onSelectAiModel(null)
+                    },
+                  )
+                  uiState.availableAiModels.forEach { aiModel ->
+                    DropdownMenuItem(
+                      text = { Text(aiModel.displayName.ifEmpty { aiModel.name }) },
+                      trailingIcon = {
+                        if (aiModel.name == uiState.selectedAiModel?.name) {
+                          Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                      },
+                      onClick = {
+                        showAiModelMenu = false
+                        onSelectAiModel(aiModel)
+                      },
+                    )
+                  }
+                }
+              }
+
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier =
+                  Modifier.weight(1f).clickable(enabled = !uiState.isBusy) {
+                    onOpenTargetLanguageSheet()
+                  },
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = stringResource(R.string.audiotranscribe_target_language_label),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                      text = getLanguageName(uiState.targetLanguage),
+                      style = MaterialTheme.typography.bodySmall,
+                      fontWeight = FontWeight.Medium,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  Icon(
+                    Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+            }
+          }
+
+          // Primary CTAs
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            if (uiState.isBusy) {
+              OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+              ) {
+                Text(stringResource(R.string.audiotranscribe_cancel_button))
+              }
+            } else {
+              Button(
+                onClick = onStartTranscription,
+                enabled =
+                  uiState.selectedAudioUri != null &&
+                    uiState.asrReadiness != SpeechEngineReadiness.ERROR,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.GraphicEq,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                  text =
+                    if (uiState.segments.isEmpty()) {
+                      stringResource(R.string.audiotranscribe_start_button)
+                    } else {
+                      stringResource(R.string.audiotranscribe_retranscribe_button)
+                    }
+                )
+              }
+
+              if (
+                uiState.segments.isNotEmpty() &&
+                  uiState.translationEnabled &&
+                  uiState.selectedAiModel != null
+              ) {
+                FilledTonalButton(
+                  onClick = onTranslateBlocks,
+                  shape = RoundedCornerShape(14.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Translate,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Spacer(Modifier.width(6.dp))
+                  Text(stringResource(R.string.audiotranscribe_translate_now_button))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ProgressStatusBanner(
+  uiState: AudioTranscribeTranslationUiState,
+  onCancel: () -> Unit,
+) {
+  Surface(
+    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+    shape = RoundedCornerShape(14.dp),
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+  ) {
+    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        val statusLabel =
+          when (uiState.phase) {
+            AudioTranscribePhase.PREPARING_ASR ->
+              stringResource(R.string.audiotranscribe_status_preparing_asr)
+            AudioTranscribePhase.TRANSLATING ->
+              if (uiState.isInitializingAiModel) {
+                stringResource(R.string.audiotranscribe_preparing_ai_model)
+              } else {
+                stringResource(
+                  R.string.audiotranscribe_status_translating,
+                  uiState.translatedSegmentCount,
+                  uiState.segments.size,
+                )
+              }
+            else ->
+              stringResource(
+                R.string.audiotranscribe_status_transcribing,
+                SrtFormatter.formatUiTimestamp(uiState.processedDurationMs),
+                SrtFormatter.formatUiTimestamp(uiState.fileDurationMs),
+                uiState.segments.size,
+              )
+          }
+        Text(
+          text = statusLabel,
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+          modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onCancel, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+          Text(stringResource(R.string.audiotranscribe_cancel_button))
+        }
+      }
+      Spacer(Modifier.height(4.dp))
+      if (uiState.phase == AudioTranscribePhase.PREPARING_ASR || uiState.isInitializingAiModel) {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().clip(CircleShape))
+      } else {
+        LinearProgressIndicator(
+          progress = { uiState.progressFraction.coerceIn(0f, 1f) },
+          modifier = Modifier.fillMaxWidth().clip(CircleShape),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun TranscriptToolbar(
+  uiState: AudioTranscribeTranslationUiState,
+  matchCount: Int,
+  onSearchQueryChanged: (String) -> Unit,
+  onViewModeSelected: (TranscriptViewMode) -> Unit,
+  onOpenSrtSheet: () -> Unit,
+) {
+  Column(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    OutlinedTextField(
+      value = uiState.searchQuery,
+      onValueChange = onSearchQueryChanged,
+      singleLine = true,
+      placeholder = { Text(stringResource(R.string.audiotranscribe_search_placeholder)) },
+      leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+      trailingIcon = {
+        if (uiState.searchQuery.isNotEmpty()) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+              text = "$matchCount",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            IconButton(onClick = { onSearchQueryChanged("") }) {
+              Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+            }
+          }
+        }
+      },
+      shape = RoundedCornerShape(14.dp),
+      colors =
+        OutlinedTextFieldDefaults.colors(
+          unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+          focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ),
+      modifier = Modifier.fillMaxWidth(),
+    )
+
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+      ) {
+        FilterChip(
+          selected = uiState.viewMode == TranscriptViewMode.BILINGUAL,
+          onClick = { onViewModeSelected(TranscriptViewMode.BILINGUAL) },
+          label = { Text(stringResource(R.string.audiotranscribe_view_bilingual)) },
+        )
+        FilterChip(
+          selected = uiState.viewMode == TranscriptViewMode.ORIGINAL_ONLY,
+          onClick = { onViewModeSelected(TranscriptViewMode.ORIGINAL_ONLY) },
+          label = { Text(stringResource(R.string.audiotranscribe_view_original)) },
+        )
+        FilterChip(
+          selected = uiState.viewMode == TranscriptViewMode.TRANSLATED_ONLY,
+          onClick = { onViewModeSelected(TranscriptViewMode.TRANSLATED_ONLY) },
+          label = { Text(stringResource(R.string.audiotranscribe_view_translated)) },
+        )
+      }
+
+      Spacer(Modifier.width(8.dp))
+
+      FilledTonalButton(
+        onClick = onOpenSrtSheet,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+      ) {
+        Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(stringResource(R.string.audiotranscribe_export_srt))
+      }
+    }
+  }
+}
+
+@Composable
+private fun OtterTranscriptBlockCard(
+  blockNumber: Int,
+  segment: TranscriptSegment,
+  isActive: Boolean,
+  searchQuery: String,
+  viewMode: TranscriptViewMode,
+  showTranslationSection: Boolean,
+  onClick: () -> Unit,
+) {
+  val containerColor by
+    animateColorAsState(
+      targetValue =
+        if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f)
+        else MaterialTheme.colorScheme.surfaceContainerLow,
+      label = "segmentContainerColor",
+    )
+  val borderColor by
+    animateColorAsState(
+      targetValue =
+        if (isActive) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+      label = "segmentBorderColor",
+    )
+
+  Surface(
+    color = containerColor,
+    shape = RoundedCornerShape(16.dp),
+    border = BorderStroke(if (isActive) 1.5.dp else 1.dp, borderColor),
+    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      // Otter-style timestamp + block badge row
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Surface(
+            color =
+              if (isActive) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.secondaryContainer,
+            shape = CircleShape,
+          ) {
+            Text(
+              text = SrtFormatter.formatUiTimestamp(segment.startMs),
+              style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+              fontWeight = FontWeight.SemiBold,
+              color =
+                if (isActive) MaterialTheme.colorScheme.onPrimary
+                else MaterialTheme.colorScheme.onSecondaryContainer,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+            )
+          }
+          Text(
+            text = "${SrtFormatter.formatUiTimestamp(segment.startMs)} – ${SrtFormatter.formatUiTimestamp(segment.endMs)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Text(
+          text = "#$blockNumber",
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
+      if (viewMode != TranscriptViewMode.TRANSLATED_ONLY || segment.translatedText.isBlank()) {
+        HighlightedTranscriptText(
+          text = segment.originalText,
+          query = searchQuery,
+          style = MaterialTheme.typography.bodyLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+
+      if (showTranslationSection && viewMode != TranscriptViewMode.ORIGINAL_ONLY) {
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .clip(RoundedCornerShape(10.dp))
+              .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f))
+              .padding(horizontal = 10.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Box(
+            modifier =
+              Modifier.width(3.dp)
+                .height(18.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+          )
+          Spacer(Modifier.width(8.dp))
+          when {
+            segment.translatedText.isNotBlank() ->
+              HighlightedTranscriptText(
+                text = segment.translatedText,
+                query = searchQuery,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            segment.isTranslating ->
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                Text(
+                  text = stringResource(R.string.livetranslate_status_translating),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            segment.translationError != null ->
+              Text(
+                text = segment.translationError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+              )
+            else ->
+              Text(
+                text = "…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun HighlightedTranscriptText(
+  text: String,
+  query: String,
+  style: androidx.compose.ui.text.TextStyle,
+  color: androidx.compose.ui.graphics.Color,
+) {
+  val trimmed = query.trim()
+  if (trimmed.isEmpty()) {
+    Text(text = text, style = style, color = color)
+    return
+  }
+  val highlightBg = MaterialTheme.colorScheme.tertiaryContainer
+  val highlightFg = MaterialTheme.colorScheme.onTertiaryContainer
+  val annotated =
+    remember(text, trimmed, highlightBg, highlightFg) {
+      buildAnnotatedString {
+        var cursor = 0
+        while (cursor < text.length) {
+          val matchIdx = text.indexOf(trimmed, startIndex = cursor, ignoreCase = true)
+          if (matchIdx < 0) {
+            append(text.substring(cursor))
+            break
+          }
+          if (matchIdx > cursor) {
+            append(text.substring(cursor, matchIdx))
+          }
+          withStyle(
+            SpanStyle(
+              background = highlightBg,
+              color = highlightFg,
+              fontWeight = FontWeight.SemiBold,
+            )
+          ) {
+            append(text.substring(matchIdx, matchIdx + trimmed.length))
+          }
+          cursor = matchIdx + trimmed.length
+        }
+      }
+    }
+  Text(text = annotated, style = style, color = color)
+}
+
+@Composable
+private fun PauseDividerChip(pauseSeconds: Int) {
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.Center,
+    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+  ) {
+    HorizontalDivider(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    Text(
+      text = "${pauseSeconds}s pause",
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.padding(horizontal = 10.dp),
+    )
+    HorizontalDivider(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+  }
+}
+
+@Composable
+private fun DockedAudioPlayerBar(
+  uiState: AudioTranscribeTranslationUiState,
+  onTogglePlayPause: () -> Unit,
+  onSeekRelative: (Long) -> Unit,
+  onSeekTo: (Long) -> Unit,
+) {
+  val totalMs = uiState.fileDurationMs.coerceAtLeast(1L)
+  val curMs = uiState.playbackPositionMs.coerceIn(0L, totalMs)
+  Surface(
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    tonalElevation = 4.dp,
+    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+      Slider(
+        value = curMs.toFloat(),
+        onValueChange = { onSeekTo(it.toLong()) },
+        valueRange = 0f..totalMs.toFloat(),
+        modifier = Modifier.fillMaxWidth().height(26.dp),
+      )
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(
+          text = SrtFormatter.formatUiTimestamp(curMs),
+          style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          IconButton(onClick = { onSeekRelative(-10_000L) }) {
+            Icon(Icons.Rounded.Replay10, contentDescription = "-10s")
+          }
+          Surface(
+            color = MaterialTheme.colorScheme.primary,
+            shape = CircleShape,
+            modifier = Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onTogglePlayPause),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = if (uiState.isPlayingAudio) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+              )
+            }
+          }
+          IconButton(onClick = { onSeekRelative(10_000L) }) {
+            Icon(Icons.Rounded.Forward10, contentDescription = "+10s")
+          }
+        }
+        Text(
+          text = SrtFormatter.formatUiTimestamp(totalMs),
+          style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun EmptyTranscriptPlaceholder(
+  hasSegments: Boolean,
+  isBusy: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  Column(
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+    modifier = modifier,
+  ) {
+    Icon(
+      imageVector = Icons.Rounded.Subtitles,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
+      modifier = Modifier.size(48.dp),
+    )
+    Text(
+      text =
+        when {
+          isBusy -> stringResource(R.string.audiotranscribe_status_preparing_asr)
+          hasSegments -> "No transcript blocks match your search."
+          else -> stringResource(R.string.audiotranscribe_empty_hint)
+        },
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TargetLanguagePickerSheet(
+  selectedLanguage: Language,
+  onSelected: (Language) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    Text(
+      text = stringResource(R.string.livetranslate_language_picker_title),
+      style = MaterialTheme.typography.titleMedium,
+      fontWeight = FontWeight.SemiBold,
+      modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+    )
+    LazyColumn(
+      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+      modifier = Modifier.heightIn(max = 460.dp),
+    ) {
+      itemsIndexed(ALL_SUPPORTED_LANGUAGES) { _, lang ->
+        val selected = lang == selectedLanguage
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+          modifier =
+            Modifier.fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .clickable { onSelected(lang) }
+              .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+          Text(
+            text = getLanguageName(lang),
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color =
+              if (selected) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.onSurface,
+          )
+          if (selected) {
+            Icon(
+              Icons.Rounded.Check,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+        }
+      }
+    }
+    Spacer(Modifier.height(16.dp))
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SrtExportBottomSheet(
+  uiState: AudioTranscribeTranslationUiState,
+  srtContent: String,
+  suggestedFileName: String,
+  onExportModeSelected: (SrtExportMode) -> Unit,
+  onSaveFile: () -> Unit,
+  onCopy: () -> Unit,
+  onShare: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    Column(
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
+    ) {
+      Text(
+        text = stringResource(R.string.audiotranscribe_srt_preview_title),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+      )
+      Text(
+        text = suggestedFileName,
+        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+          selected = uiState.srtExportMode == SrtExportMode.BILINGUAL,
+          onClick = { onExportModeSelected(SrtExportMode.BILINGUAL) },
+          label = { Text(stringResource(R.string.audiotranscribe_view_bilingual)) },
+        )
+        FilterChip(
+          selected = uiState.srtExportMode == SrtExportMode.ORIGINAL_ONLY,
+          onClick = { onExportModeSelected(SrtExportMode.ORIGINAL_ONLY) },
+          label = { Text(stringResource(R.string.audiotranscribe_view_original)) },
+        )
+        FilterChip(
+          selected = uiState.srtExportMode == SrtExportMode.TRANSLATED_ONLY,
+          onClick = { onExportModeSelected(SrtExportMode.TRANSLATED_ONLY) },
+          label = { Text(stringResource(R.string.audiotranscribe_view_translated)) },
+        )
+      }
+
+      Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 300.dp),
+      ) {
+        Text(
+          text = srtContent.ifBlank { "(No subtitles yet)" },
+          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+          modifier = Modifier.verticalScroll(rememberScrollState()).padding(12.dp),
+        )
+      }
+
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Button(
+          onClick = onSaveFile,
+          enabled = srtContent.isNotBlank(),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.weight(1.2f),
+        ) {
+          Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(stringResource(R.string.audiotranscribe_save_srt), maxLines = 1)
+        }
+        FilledTonalButton(
+          onClick = onCopy,
+          enabled = srtContent.isNotBlank(),
+          shape = RoundedCornerShape(12.dp),
+        ) {
+          Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+        FilledTonalButton(
+          onClick = onShare,
+          enabled = srtContent.isNotBlank(),
+          shape = RoundedCornerShape(12.dp),
+        ) {
+          Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+      }
+    }
+  }
+}

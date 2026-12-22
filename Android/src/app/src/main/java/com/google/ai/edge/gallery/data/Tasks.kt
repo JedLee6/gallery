@@ -221,6 +221,7 @@ object BuiltInTaskId {
   const val LLM_XR_LANGUAGE_TEACHER = "llm_xr_language_teacher"
   const val LLM_LIVE_CHAT = "llm_live_chat"
   const val LLM_LIVE_TRANSLATE = "llm_live_translate"
+  const val LLM_AUDIO_TRANSCRIBE_TRANSLATION = "llm_audio_transcribe_translation"
 }
 
 private val allLegacyTaskIds: Set<String> =
