@@ -24,6 +24,7 @@ import androidx.annotation.VisibleForTesting
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriber
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult
 import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,6 +63,8 @@ internal interface AudioTranscribing : AutoCloseable {
 
   fun finishStream(): AudioTranscriberResult
 
+  fun discardStream(): AudioTranscriberResult? = finishStream()
+
   fun prewarm()
 }
 
@@ -91,6 +94,9 @@ internal constructor(
   internal val context: Context,
   private val transcriberFactory:
     suspend (Context, AudioTranscriber.AudioTranscriberOptions) -> AudioTranscribing,
+  private val genericLlmTranscriberFactory:
+    suspend (File, File, Delegate) -> AudioTranscribing =
+    { file, cacheDir, delegate -> LiteRtLmAudioTranscriber.open(file, cacheDir, delegate) },
   audioRecordFactory: ((sampleRate: Int, bufferBytes: Int) -> AudioRecord)? = null,
   audioChunkSource: (() -> Flow<FloatArray>)? = null,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -283,7 +289,19 @@ internal constructor(
     config: AsrPreparationConfig,
     currentGeneration: Long,
   ): AudioTranscribing {
-    for (delegate in resolveCandidateBackends(config, modelMetadata)) {
+    val candidateBackends = resolveCandidateBackends(config, modelMetadata)
+    val cacheDir = File(context.cacheDir, CACHE_DIRECTORY_NAME).apply { mkdirs() }
+    if (isGenericAudioLlmModel(modelFile, modelMetadata)) {
+      return instantiateGenericLlmTranscriber(
+        modelFile = modelFile,
+        cacheDir = cacheDir,
+        candidateBackends = candidateBackends,
+        currentGeneration = currentGeneration,
+      )
+    }
+
+    var shouldTryGenericLlmFallback = false
+    for (delegate in candidateBackends) {
       currentCoroutineContext().ensureActive()
       if (engineState.get().prepareGeneration != currentGeneration) {
         throw CancellationException("Preparation superseded or cancelled")
@@ -294,7 +312,6 @@ internal constructor(
             .setModelAssetPath(modelFile.absolutePath)
             .setDelegate(delegate)
             .build()
-        val cacheDir = File(context.cacheDir, CACHE_DIRECTORY_NAME).apply { mkdirs() }
         val options =
           AudioTranscriber.AudioTranscriberOptions.builder()
             .setBaseOptions(baseOptions)
@@ -324,11 +341,82 @@ internal constructor(
         throw e
       } catch (e: Exception) {
         Log.w(TAG, "Failed to initialize AudioTranscriber on $delegate", e)
+        if (isUnsupportedForSpeech2TextException(e)) {
+          shouldTryGenericLlmFallback = true
+          break
+        }
       } catch (e: UnsatisfiedLinkError) {
         Log.w(TAG, "Native AudioTranscriber JNI unavailable on $delegate", e)
       }
     }
+    if (shouldTryGenericLlmFallback) {
+      return instantiateGenericLlmTranscriber(
+        modelFile = modelFile,
+        cacheDir = cacheDir,
+        candidateBackends = candidateBackends,
+        currentGeneration = currentGeneration,
+      )
+    }
     throw AsrServiceError.ModelInitializationFailed()
+  }
+
+  private suspend fun instantiateGenericLlmTranscriber(
+    modelFile: File,
+    cacheDir: File,
+    candidateBackends: List<Delegate>,
+    currentGeneration: Long,
+  ): AudioTranscribing {
+    for (delegate in candidateBackends) {
+      currentCoroutineContext().ensureActive()
+      if (engineState.get().prepareGeneration != currentGeneration) {
+        throw CancellationException("Preparation superseded or cancelled")
+      }
+      try {
+        return withContext(engineDispatcher) {
+          val instance = genericLlmTranscriberFactory(modelFile, cacheDir, delegate)
+          if (
+            !currentCoroutineContext().isActive ||
+              engineState.get().prepareGeneration != currentGeneration
+          ) {
+            runCatching { instance.close() }
+            throw CancellationException("Preparation superseded or cancelled")
+          }
+          try {
+            warmUpTranscriber(instance)
+          } catch (t: Throwable) {
+            runCatching { instance.close() }
+            throw t
+          }
+          instance
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.w(TAG, "Failed to initialize LiteRT-LM generic ASR engine on $delegate", e)
+      } catch (e: UnsatisfiedLinkError) {
+        Log.w(TAG, "Native LiteRT-LM JNI unavailable on $delegate", e)
+      }
+    }
+    throw AsrServiceError.ModelInitializationFailed()
+  }
+
+  private fun isGenericAudioLlmModel(modelFile: File, modelMetadata: AsrModelMetadata): Boolean =
+    modelMetadata.name.contains("granite", ignoreCase = true) ||
+      modelFile.name.contains("granite", ignoreCase = true)
+
+  private fun isUnsupportedForSpeech2TextException(error: Throwable): Boolean {
+    var cursor: Throwable? = error
+    while (cursor != null) {
+      val msg = cursor.message.orEmpty()
+      if (
+        msg.contains("Unsupported model type for transcription", ignoreCase = true) ||
+          msg.contains("Speech2TextMetadata", ignoreCase = true)
+      ) {
+        return true
+      }
+      cursor = cursor.cause
+    }
+    return false
   }
 
   /** Warms up [transcriber] during [prepare] so the first recording starts quickly. */

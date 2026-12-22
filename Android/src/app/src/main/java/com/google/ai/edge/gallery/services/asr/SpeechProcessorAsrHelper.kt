@@ -362,7 +362,7 @@ internal suspend fun SpeechProcessorAsrService.finalizeCancelledStream(
     // already be closed, so never call into it again.
     if (engineState.get().audioTranscriber !== transcriber) return@withContext
     try {
-      val unused = transcriber.finishStream()
+      val unused = transcriber.discardStream()
     } catch (e: Exception) {
       Log.w(TAG, "Failed to finish stream on cancellation", e)
     } finally {
