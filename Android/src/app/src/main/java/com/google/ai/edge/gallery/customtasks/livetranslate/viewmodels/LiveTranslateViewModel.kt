@@ -1,0 +1,770 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels
+
+import android.os.SystemClock
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
+import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSessionController
+import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
+import com.google.ai.edge.gallery.customtasks.livechat.services.POST_TTS_ECHO_TAIL_MS
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateMode
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePreferencesStore
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSpeakerSide
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTurn
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateUiState
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.cancelAsrListening
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.enqueueTranslatedTts
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.finishStreamingTts
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.isAsrRecordingOrPending
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.isSingleLocaleAsrEngine
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.prepareAsrEngine
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.prepareTtsEngine
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.prepareTtsEngineIfEvicted
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.releaseTtsAudioAfterStop
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.resetAsrSegmentAfterEchoIfIdle
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.restartAsrCleanly
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.scheduleSilenceAutoSubmit
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.speakSingleTurnOutLoud
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.startContinuousAsrListening
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.startStreamingTts
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.stopAsrForTurnSubmission
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.stopTtsPlayback
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.PreparedTtsKeys
+import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.data.SpeechEngineKind
+import com.google.ai.edge.gallery.data.supplementary.SpeechSelectionUseCase
+import com.google.ai.edge.gallery.di.ApplicationScope
+import com.google.ai.edge.gallery.di.DefaultDispatcher
+import com.google.ai.edge.gallery.di.IoDispatcher
+import com.google.ai.edge.gallery.proto.Language
+import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
+import com.google.ai.edge.gallery.services.asr.AsrService
+import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
+import com.google.ai.edge.gallery.services.asr.AsrSettingsRepository
+import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
+import com.google.ai.edge.gallery.services.tts.TtsServiceProvider
+import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
+import com.google.ai.edge.gallery.services.tts.TtsTextNormalizer
+import com.google.ai.edge.litertlm.Contents
+import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+internal const val TAG = "AGLiveTranslateVM"
+
+@HiltViewModel
+class LiveTranslateViewModel
+@Inject
+constructor(
+  internal val preferencesStore: LiveTranslatePreferencesStore,
+  internal val asrServiceProvider: AsrServiceProvider,
+  internal val ttsServiceProvider: TtsServiceProvider,
+  internal val asrSettingsRepository: AsrSettingsRepository,
+  internal val ttsSettingsRepository: TtsSettingsRepository,
+  internal val speechSelectionUseCase: SpeechSelectionUseCase,
+  internal val pcmAudioPlayer: LiveChatPcmAudioPlayer,
+  internal val audioSessionController: LiveChatAudioSessionController,
+  @param:DefaultDispatcher internal val inferenceDispatcher: CoroutineDispatcher,
+  @param:IoDispatcher internal val ioDispatcher: CoroutineDispatcher,
+  @param:ApplicationScope
+  internal val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher),
+) : ViewModel() {
+
+  private val initialYourLang = preferencesStore.getInitialYourLanguage()
+  private val initialTheirLang = preferencesStore.getInitialTheirLanguage(initialYourLang)
+  private val initialMode = preferencesStore.getInitialMode()
+
+  internal val _uiState =
+    MutableStateFlow(
+      LiveTranslateUiState(
+        theirLanguage = initialTheirLang,
+        yourLanguage = initialYourLang,
+        mode = initialMode,
+        isHardwareAecSupported = audioSessionController.isHardwareAecSupported,
+      )
+    )
+  val uiState: StateFlow<LiveTranslateUiState> = _uiState.asStateFlow()
+
+  internal fun updateUiState(transform: (LiveTranslateUiState) -> LiveTranslateUiState) {
+    _uiState.update(transform)
+  }
+
+  val selectedAsrModelID: StateFlow<String>
+    get() = asrSettingsRepository.selectedModelId
+
+  internal val selectedAsrEngineType: AsrEngineType?
+    get() = AsrModelRegistry.resolveEngineType(selectedAsrModelID.value)
+
+  val selectedTtsModelID: StateFlow<String>
+    get() = ttsSettingsRepository.selectedTtsModelID
+
+  internal val sessionEpoch = AtomicLong(0L)
+  internal var activeInferenceJob: Job? = null
+  @Volatile internal var activeInferenceModel: Model? = null
+  @Volatile internal var latestKnownModel: Model? = null
+  @Volatile internal var lastSpeakerSide: LiveTranslateSpeakerSide? = null
+
+  internal var prepareAsrJob: Job? = null
+  internal var prepareTtsJob: Job? = null
+  internal var activeAsrService: AsrService? = null
+  internal var asrRecordingJob: Job? = null
+  internal var asrAmplitudeJob: Job? = null
+  internal var silenceSubmitJob: Job? = null
+  internal var postTtsEchoResetJob: Job? = null
+  internal val silenceEndpointDetector = LiveChatSilenceEndpointDetector()
+  internal val asrSessionEpoch = AtomicLong(0L)
+  @Volatile internal var isStoppingAsr: Boolean = false
+  @Volatile internal var confirmedAsrTranscript: String = ""
+  @Volatile internal var latestRawAsrTranscript: String = ""
+  @Volatile internal var ignoredEchoPrefix: String = ""
+
+  internal var ttsPlaybackJob: Job? = null
+  internal var ttsStopJob: Job? = null
+  internal var ttsChannel: Channel<com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment>? =
+    null
+  internal val ttsPlaybackEpoch = AtomicLong(0L)
+  internal val preparedTtsKeys = PreparedTtsKeys()
+  internal val ttsServiceConnectionLostModelId = AtomicReference<String?>(null)
+  @Volatile internal var lastTtsEndedAtMs: Long = 0L
+  internal val recentSpokenTtsLock = Any()
+  internal val recentSpokenTtsBuilder = StringBuilder()
+
+  private var onRunningStateChangedCallback: (Boolean) -> Unit = {}
+
+  init {
+    viewModelScope.launch {
+      asrSettingsRepository.selectedModelId.collect { prepareAsrEngine() }
+    }
+    viewModelScope.launch {
+      combine(
+          ttsSettingsRepository.selectedTtsModelID,
+          ttsSettingsRepository.selectedTtsVoice,
+        ) { modelId, voice ->
+          modelId to voice
+        }
+        .distinctUntilChanged()
+        .collect { prepareTtsEngine() }
+    }
+  }
+
+  fun setRunningStateCallback(callback: (Boolean) -> Unit) {
+    onRunningStateChangedCallback = callback
+  }
+
+  fun registerModel(model: Model) {
+    latestKnownModel = model
+    onSubsystemReadinessChanged()
+  }
+
+  internal fun onSubsystemReadinessChanged() {
+    val state = _uiState.value
+    val modelReady = latestKnownModel?.instance != null
+    val asrReady = state.asrReadiness == SpeechEngineReadiness.READY
+    val ttsReady = state.ttsReadiness == SpeechEngineReadiness.READY || !state.mode.speaksOutLoud
+    if (state.hasSpeechEngineError && (state.asrReadiness == SpeechEngineReadiness.ERROR || state.mode.speaksOutLoud)) {
+      _uiState.update { it.copy(phase = LiveTranslatePhase.ERROR) }
+      return
+    }
+    if (modelReady && asrReady && ttsReady) {
+      if (state.phase == LiveTranslatePhase.WARMING || state.phase == LiveTranslatePhase.ERROR) {
+        _uiState.update {
+          it.copy(
+            phase =
+              if (it.isSessionListening) LiveTranslatePhase.LISTENING else LiveTranslatePhase.READY
+          )
+        }
+      }
+    } else if (state.phase != LiveTranslatePhase.WARMING && !state.isSessionListening) {
+      _uiState.update { it.copy(phase = LiveTranslatePhase.WARMING) }
+    }
+  }
+
+  /** Selects either "Their language" or "Your language", keeping both sides distinct. */
+  fun selectLanguage(side: LiveTranslateSpeakerSide, language: Language) {
+    val current = _uiState.value
+    val updatedTheir: Language
+    val updatedYour: Language
+    if (side == LiveTranslateSpeakerSide.THEIR_LANGUAGE) {
+      updatedTheir = language
+      updatedYour = if (current.yourLanguage == language) current.theirLanguage else current.yourLanguage
+    } else {
+      updatedYour = language
+      updatedTheir = if (current.theirLanguage == language) current.yourLanguage else current.theirLanguage
+    }
+    preferencesStore.saveLanguages(updatedTheir, updatedYour)
+    _uiState.update {
+      it.copy(
+        theirLanguage = updatedTheir,
+        yourLanguage = updatedYour,
+      )
+    }
+    if (isSingleLocaleAsrEngine() || _uiState.value.activeListeningSide == side) {
+      prepareAsrEngine()
+      if (_uiState.value.isSessionListening) {
+        restartAsrCleanly()
+      }
+    }
+  }
+
+  /** Swaps Their language and Your language cleanly on both Setup and Conversation views. */
+  fun swapLanguages() {
+    val current = _uiState.value
+    val nextTheir = current.yourLanguage
+    val nextYour = current.theirLanguage
+    preferencesStore.saveLanguages(nextTheir, nextYour)
+    val nextSide =
+      if (current.activeListeningSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) {
+        LiveTranslateSpeakerSide.YOUR_LANGUAGE
+      } else {
+        LiveTranslateSpeakerSide.THEIR_LANGUAGE
+      }
+    _uiState.update {
+      it.copy(
+        theirLanguage = nextTheir,
+        yourLanguage = nextYour,
+        activeListeningSide = nextSide,
+      )
+    }
+    if (current.isSessionListening && isSingleLocaleAsrEngine()) {
+      restartAsrCleanly()
+    }
+  }
+
+  /** Switches which speaker side a single-locale ASR engine is actively listening to. */
+  fun setActiveSingleLocaleSide(side: LiveTranslateSpeakerSide) {
+    val current = _uiState.value
+    if (!current.mode.isTwoWay) return
+    if (current.activeListeningSide == side) return
+    _uiState.update { it.copy(activeListeningSide = side) }
+    if (isSingleLocaleAsrEngine()) {
+      prepareAsrEngine()
+      if (current.isSessionListening) {
+        restartAsrCleanly()
+      }
+    }
+  }
+
+  fun setMode(mode: LiveTranslateMode) {
+    preferencesStore.saveMode(mode)
+    val wasSpeaking = _uiState.value.isSpeakingTts
+    _uiState.update {
+      it.copy(
+        mode = mode,
+        activeListeningSide =
+          if (!mode.isTwoWay) LiveTranslateSpeakerSide.THEIR_LANGUAGE else it.activeListeningSide,
+      )
+    }
+    if (!mode.speaksOutLoud && wasSpeaking) {
+      stopTtsPlayback()
+    }
+    if (!mode.isTwoWay && isSingleLocaleAsrEngine() && _uiState.value.isSessionListening) {
+      restartAsrCleanly()
+    }
+    onSubsystemReadinessChanged()
+  }
+
+  /** Enters the active Live Translate view and starts continuous listening. */
+  fun startConversationSession() {
+    _uiState.update { it.copy(hasStartedSession = true) }
+    resumeListening()
+  }
+
+  /** Pauses active translation & returns to the Setup screen. */
+  fun returnToSetupScreen() {
+    pauseListening()
+    _uiState.update { it.copy(hasStartedSession = false) }
+  }
+
+  fun resumeListening() {
+    val state = _uiState.value
+    if (state.hasSpeechEngineError && (state.asrReadiness == SpeechEngineReadiness.ERROR || state.mode.speaksOutLoud)) {
+      reshowSpeechEngineError()
+      return
+    }
+    audioSessionController.activate()
+    _uiState.update {
+      it.copy(
+        hasStartedSession = true,
+        isSessionListening = true,
+        isEchoCancellationActive = true,
+        isHardwareAecSupported = audioSessionController.isHardwareAecSupported,
+        phase = LiveTranslatePhase.LISTENING,
+        errorMessage = null,
+      )
+    }
+    if (!isAsrRecordingOrPending) {
+      startContinuousAsrListening(clearTranscript = true)
+    }
+  }
+
+  fun pauseListening() {
+    cancelAsrListening()
+    cancelActiveInferenceAndTts(markInterrupted = true)
+    audioSessionController.deactivate()
+    _uiState.update {
+      it.copy(
+        isSessionListening = false,
+        isEchoCancellationActive = false,
+        phase = LiveTranslatePhase.PAUSED,
+        liveTranscript = "",
+        audioLevel = 0f,
+      )
+    }
+  }
+
+  fun toggleTurnExpanded(turnId: String) {
+    _uiState.update { current ->
+      current.copy(
+        turns =
+          current.turns.map { turn ->
+            if (turn.id == turnId) turn.copy(isExpanded = !turn.isExpanded) else turn
+          }
+      )
+    }
+  }
+
+  fun replayTurnTranslation(turn: LiveTranslateTurn) {
+    if (turn.translatedText.isBlank()) return
+    val current = _uiState.value
+    if (current.replayingTurnId == turn.id && current.isSpeakingTts) {
+      stopTtsPlayback()
+      if (!current.isSessionListening && !current.isRunningInference) {
+        audioSessionController.deactivate()
+        _uiState.update { it.copy(phase = LiveTranslatePhase.PAUSED) }
+      }
+      return
+    }
+    speakSingleTurnOutLoud(
+      turnId = turn.id,
+      text = turn.translatedText,
+      targetLanguage = turn.targetLanguage,
+    )
+  }
+
+  internal fun onUserBargeInDetected(newlySpokenText: String) {
+    cancelActiveInferenceAndTts(markInterrupted = true)
+    val nowMs = SystemClock.elapsedRealtime()
+    val changed = silenceEndpointDetector.onUserTranscriptUpdated(newlySpokenText, nowMs)
+    _uiState.update {
+      it.copy(
+        phase = LiveTranslatePhase.LISTENING,
+        liveTranscript = newlySpokenText,
+      )
+    }
+    if (changed || silenceSubmitJob?.isActive != true) {
+      scheduleSilenceAutoSubmit()
+    }
+  }
+
+  private fun cancelActiveInferenceAndTts(markInterrupted: Boolean) {
+    sessionEpoch.incrementAndGet()
+    val wasRunning = _uiState.value.isRunningInference
+    activeInferenceJob?.cancel()
+    activeInferenceJob = null
+    if (wasRunning) {
+      activeInferenceModel?.let { model -> runCatching { model.runtimeHelper.stopResponse(model) } }
+    }
+    activeInferenceModel = null
+    stopTtsPlayback()
+    onRunningStateChangedCallback(false)
+    _uiState.update { current ->
+      current.copy(
+        isRunningInference = false,
+        turns =
+          current.turns.map { turn ->
+            if (turn.isTranslating) {
+              turn.copy(isTranslating = false, wasInterrupted = markInterrupted)
+            } else {
+              turn
+            }
+          },
+      )
+    }
+  }
+
+  internal fun submitCurrentSpokenUtterance() {
+    val model = latestKnownModel ?: return
+    if (isStoppingAsr) return
+    stopAsrForTurnSubmission { spokenText ->
+      val trimmed = spokenText.trim()
+      if (trimmed.isNotEmpty()) {
+        runTranslationTurn(model = model, spokenText = trimmed)
+      } else if (_uiState.value.isSessionListening) {
+        _uiState.update { it.copy(phase = LiveTranslatePhase.LISTENING) }
+        startContinuousAsrListening(clearTranscript = true)
+      }
+    }
+  }
+
+  internal fun runTranslationTurn(model: Model, spokenText: String) {
+    val state = _uiState.value
+    val direction =
+      LiveTranslateLanguageHelper.resolveDirection(
+        utterance = spokenText,
+        theirLanguage = state.theirLanguage,
+        yourLanguage = state.yourLanguage,
+        mode = state.mode,
+        singleLocaleActiveSide =
+          if (isSingleLocaleAsrEngine()) state.activeListeningSide else null,
+        lastSpeakerSide = lastSpeakerSide,
+      )
+    lastSpeakerSide = direction.speakerSide
+
+    val turnId = UUID.randomUUID().toString()
+    val turnEpoch = sessionEpoch.incrementAndGet()
+    val initialTurn =
+      LiveTranslateTurn(
+        id = turnId,
+        sourceLanguage = direction.sourceLanguage,
+        targetLanguage = direction.targetLanguage,
+        speakerSide = direction.speakerSide,
+        sourceText = spokenText,
+        translatedText = "",
+        isTranslating = true,
+        isExpanded = true,
+      )
+
+    _uiState.update { current ->
+      current.copy(
+        phase = LiveTranslatePhase.TRANSLATING,
+        isRunningInference = true,
+        turns = current.turns + initialTurn,
+        errorMessage = null,
+      )
+    }
+    onRunningStateChangedCallback(true)
+
+    val speaksOutLoud = state.mode.speaksOutLoud
+    if (speaksOutLoud) {
+      startStreamingTts(replayingTurnId = turnId)
+    }
+
+    // For two-way single-locale ASR in Conversation mode, alternate next turn's mic language;
+    // for multilingual ASR (Parakeet), restart echo-cancelled listening immediately for barge-in.
+    if (isSingleLocaleAsrEngine() && state.mode.isTwoWay) {
+      val nextSide =
+        if (direction.speakerSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) {
+          LiveTranslateSpeakerSide.YOUR_LANGUAGE
+        } else {
+          LiveTranslateSpeakerSide.THEIR_LANGUAGE
+        }
+      _uiState.update { it.copy(activeListeningSide = nextSide) }
+      prepareAsrEngine()
+    }
+    if (_uiState.value.isSessionListening) {
+      startContinuousAsrListening(clearTranscript = true)
+    }
+
+    val prompt =
+      LiveTranslateLanguageHelper.buildTranslationPrompt(
+        sourceText = spokenText,
+        sourceLanguage = direction.sourceLanguage,
+        targetLanguage = direction.targetLanguage,
+      )
+    activeInferenceModel = model
+
+    activeInferenceJob =
+      viewModelScope.launch(inferenceDispatcher) {
+        ensureActive()
+        model.runtimeHelper.resetConversation(
+          model = model,
+          supportImage = false,
+          supportAudio = false,
+          systemInstruction = Contents.of(DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT),
+        )
+        ensureActive()
+
+        val rawBuilder = StringBuilder()
+        var spokenChars = 0
+
+        try {
+          model.runtimeHelper.runInference(
+            model = model,
+            input = prompt,
+            resultListener = { partialResult, done, _ ->
+              if (sessionEpoch.get() != turnEpoch) return@runInference
+              if (partialResult.isNotEmpty()) {
+                rawBuilder.append(partialResult)
+                val sanitized =
+                  LiveTranslateLanguageHelper.sanitizeTranslationOutput(
+                    rawBuilder.toString(),
+                    spokenText,
+                  )
+                updateTurnText(turnId = turnId, text = sanitized, isTranslating = !done)
+                if (speaksOutLoud && sanitized.length > spokenChars) {
+                  val tail = sanitized.substring(spokenChars)
+                  val chunks =
+                    TtsTextNormalizer.segmentTextForLiveStreaming(
+                      text = tail,
+                      maxUnpunctuatedChars = 160,
+                    )
+                  if (chunks.isNotEmpty()) {
+                    for (chunk in chunks) {
+                      enqueueTranslatedTts(chunk.text, direction.targetLanguage)
+                    }
+                    spokenChars += chunks.last().endIndex
+                  }
+                }
+              }
+              if (done) {
+                activeInferenceModel = null
+                val finalTranslated =
+                  LiveTranslateLanguageHelper.sanitizeTranslationOutput(
+                    rawBuilder.toString(),
+                    spokenText,
+                  )
+                if (speaksOutLoud) {
+                  if (finalTranslated.length > spokenChars) {
+                    val remainder = finalTranslated.substring(spokenChars).trim()
+                    if (remainder.isNotEmpty()) {
+                      enqueueTranslatedTts(remainder, direction.targetLanguage)
+                    }
+                  }
+                  finishStreamingTts()
+                }
+                _uiState.update { current ->
+                  current.copy(
+                    isRunningInference = false,
+                    turns =
+                      current.turns.map { turn ->
+                        if (turn.id == turnId) {
+                          turn.copy(translatedText = finalTranslated, isTranslating = false)
+                        } else {
+                          turn
+                        }
+                      },
+                    phase =
+                      when {
+                        current.isSpeakingTts -> LiveTranslatePhase.SPEAKING
+                        current.isSessionListening -> LiveTranslatePhase.LISTENING
+                        else -> LiveTranslatePhase.PAUSED
+                      },
+                  )
+                }
+                onRunningStateChangedCallback(false)
+              }
+            },
+            cleanUpListener = {
+              if (sessionEpoch.get() != turnEpoch) return@runInference
+              activeInferenceModel = null
+              if (speaksOutLoud) finishStreamingTts()
+              _uiState.update { current ->
+                current.copy(
+                  isRunningInference = false,
+                  turns =
+                    current.turns.map { turn ->
+                      if (turn.id == turnId) turn.copy(isTranslating = false) else turn
+                    },
+                  phase =
+                    when {
+                      current.isSpeakingTts -> LiveTranslatePhase.SPEAKING
+                      current.isSessionListening -> LiveTranslatePhase.LISTENING
+                      else -> LiveTranslatePhase.PAUSED
+                    },
+                )
+              }
+              onRunningStateChangedCallback(false)
+            },
+            onError = { errorMsg ->
+              if (sessionEpoch.get() != turnEpoch) return@runInference
+              activeInferenceModel = null
+              if (speaksOutLoud) stopTtsPlayback()
+              val displayError =
+                errorMsg.trim().ifEmpty { preferencesStore.getString(R.string.livetranslate_error_fallback) }
+              _uiState.update { current ->
+                current.copy(
+                  isRunningInference = false,
+                  errorMessage = displayError,
+                  turns =
+                    current.turns.map { turn ->
+                      if (turn.id == turnId) turn.copy(isTranslating = false) else turn
+                    },
+                  phase =
+                    if (current.isSessionListening) {
+                      LiveTranslatePhase.LISTENING
+                    } else {
+                      LiveTranslatePhase.PAUSED
+                    },
+                )
+              }
+              onRunningStateChangedCallback(false)
+            },
+            coroutineScope = this,
+          )
+        } catch (e: Exception) {
+          if (e is CancellationException && !isActive) throw e
+          activeInferenceModel = null
+          if (speaksOutLoud) stopTtsPlayback()
+          _uiState.update { current ->
+            current.copy(
+              isRunningInference = false,
+              errorMessage =
+                e.message?.takeIf { it.isNotBlank() }
+                  ?: preferencesStore.getString(R.string.livetranslate_error_fallback),
+              turns =
+                current.turns.map { turn ->
+                  if (turn.id == turnId) turn.copy(isTranslating = false) else turn
+                },
+              phase =
+                if (current.isSessionListening) {
+                  LiveTranslatePhase.LISTENING
+                } else {
+                  LiveTranslatePhase.PAUSED
+                },
+            )
+          }
+          onRunningStateChangedCallback(false)
+        }
+      }
+  }
+
+  private fun updateTurnText(turnId: String, text: String, isTranslating: Boolean) {
+    _uiState.update { current ->
+      current.copy(
+        turns =
+          current.turns.map { turn ->
+            if (turn.id == turnId) {
+              turn.copy(translatedText = text, isTranslating = isTranslating)
+            } else {
+              turn
+            }
+          }
+      )
+    }
+  }
+
+  internal fun onTtsPlaybackFinished(playbackEpoch: Long) {
+    if (ttsPlaybackEpoch.get() != playbackEpoch) return
+    val state = _uiState.value
+    if (!state.isRunningInference) {
+      _uiState.update {
+        it.copy(
+          phase =
+            when {
+              it.hasSpeechEngineError && it.mode.speaksOutLoud -> LiveTranslatePhase.ERROR
+              it.isSessionListening -> LiveTranslatePhase.LISTENING
+              else -> LiveTranslatePhase.PAUSED
+            }
+        )
+      }
+      if (state.isSessionListening) {
+        postTtsEchoResetJob?.cancel()
+        postTtsEchoResetJob =
+          viewModelScope.launch {
+            delay(POST_TTS_ECHO_TAIL_MS + 100L)
+            resetAsrSegmentAfterEchoIfIdle()
+          }
+      } else {
+        audioSessionController.deactivate()
+      }
+    }
+  }
+
+  fun clearConversation() {
+    cancelActiveInferenceAndTts(markInterrupted = false)
+    lastSpeakerSide = null
+    synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
+    LiveChatEchoCancellationBridge.resetAll()
+    _uiState.update { it.copy(turns = emptyList(), liveTranscript = "", errorMessage = null) }
+    if (_uiState.value.isSessionListening) {
+      restartAsrCleanly()
+    }
+  }
+
+  internal fun pauseForSpeechEngineFailure() {
+    cancelAsrListening()
+    cancelActiveInferenceAndTts(markInterrupted = false)
+    audioSessionController.deactivate()
+    _uiState.update {
+      it.copy(
+        isSessionListening = false,
+        isEchoCancellationActive = false,
+        phase = LiveTranslatePhase.ERROR,
+      )
+    }
+  }
+
+  fun dismissSpeechEngineError() {
+    _uiState.update { it.copy(isSpeechEngineErrorDismissed = true) }
+  }
+
+  fun reshowSpeechEngineError() {
+    _uiState.update { it.copy(isSpeechEngineErrorDismissed = false) }
+  }
+
+  fun retrySpeechEngine(kind: SpeechEngineKind) {
+    dismissSpeechEngineError()
+    when (kind) {
+      SpeechEngineKind.SPEECH_RECOGNITION -> prepareAsrEngine()
+      SpeechEngineKind.VOICE -> prepareTtsEngine()
+    }
+  }
+
+  fun clearErrorMessage() {
+    _uiState.update { it.copy(errorMessage = null) }
+  }
+
+  fun onAppBackgrounded() {
+    if (_uiState.value.isSessionListening) {
+      pauseListening()
+    } else {
+      stopTtsPlayback()
+      cancelAsrListening()
+      audioSessionController.deactivate()
+    }
+  }
+
+  fun onScreenResume() {
+    prepareTtsEngineIfEvicted()
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    cancelAsrListening()
+    cancelActiveInferenceAndTts(markInterrupted = false)
+    releaseTtsAudioAfterStop()
+    audioSessionController.deactivate()
+  }
+}

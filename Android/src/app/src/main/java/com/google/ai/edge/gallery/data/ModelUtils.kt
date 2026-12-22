@@ -40,6 +40,7 @@ fun Model.getTargetTaskIdsForImportedModel(): Set<String> {
   return buildSet {
     add(BuiltInTaskId.LLM_CHAT)
     add(BuiltInTaskId.LLM_LIVE_CHAT)
+    add(BuiltInTaskId.LLM_LIVE_TRANSLATE)
     add(BuiltInTaskId.LLM_PROMPT_LAB)
     add(BuiltInTaskId.LLM_AGENT_CHAT)
     if (supportImage) {
@@ -175,6 +176,7 @@ object ModelUtils {
             listOf(
               BuiltInTaskId.LLM_CHAT,
               BuiltInTaskId.LLM_LIVE_CHAT,
+              BuiltInTaskId.LLM_LIVE_TRANSLATE,
               BuiltInTaskId.LLM_ASK_IMAGE,
               BuiltInTaskId.LLM_ASK_AUDIO,
             )
@@ -190,6 +192,7 @@ object ModelUtils {
             listOf(
               BuiltInTaskId.LLM_CHAT,
               BuiltInTaskId.LLM_LIVE_CHAT,
+              BuiltInTaskId.LLM_LIVE_TRANSLATE,
               BuiltInTaskId.LLM_ASK_IMAGE,
               BuiltInTaskId.LLM_ASK_AUDIO,
               BuiltInTaskId.LLM_PROMPT_LAB,

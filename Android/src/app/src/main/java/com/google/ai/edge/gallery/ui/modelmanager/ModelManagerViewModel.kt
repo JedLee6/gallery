@@ -294,6 +294,7 @@ private val PREDEFINED_LLM_TASK_ORDER =
   listOf(
     BuiltInTaskId.LLM_CHAT,
     BuiltInTaskId.LLM_LIVE_CHAT,
+    BuiltInTaskId.LLM_LIVE_TRANSLATE,
     BuiltInTaskId.LLM_AGENT_CHAT,
     BuiltInTaskId.SMART_ALBUM,
     BuiltInTaskId.VIDEO_MOMENT_FINDER,
@@ -2686,6 +2687,14 @@ constructor(
                     val liveChatTask = curTasks.find { it.id == BuiltInTaskId.LLM_LIVE_CHAT }
                     if (liveChatTask != null && liveChatTask.models.none { it.name == model.name }) {
                       liveChatTask.models.add(model)
+                    }
+                    val liveTranslateTask =
+                      curTasks.find { it.id == BuiltInTaskId.LLM_LIVE_TRANSLATE }
+                    if (
+                      liveTranslateTask != null &&
+                        liveTranslateTask.models.none { it.name == model.name }
+                    ) {
+                      liveTranslateTask.models.add(model)
                     }
                   }
 

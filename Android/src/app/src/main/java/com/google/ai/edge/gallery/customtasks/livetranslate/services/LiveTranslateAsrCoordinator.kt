@@ -1,0 +1,539 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.customtasks.livetranslate.services
+
+import android.os.SystemClock
+import android.util.Log
+import androidx.lifecycle.viewModelScope
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAsrEvaluation
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatBargeInEvaluator
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
+import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.LiveTranslateViewModel
+import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.TAG
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.asrRecordingErrorCause
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
+import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
+import com.google.ai.edge.gallery.data.supplementary.SpeechModality
+import com.google.ai.edge.gallery.data.supplementary.toSpeechEngineErrorCause
+import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
+import com.google.ai.edge.gallery.services.asr.AsrRecordingOptions
+import com.google.ai.edge.gallery.services.asr.AsrService
+import com.google.ai.edge.gallery.services.asr.AsrServiceError
+import com.google.ai.edge.gallery.services.asr.AsrServiceStatus
+import com.google.ai.edge.gallery.services.asr.AsrSessionSettings
+import com.google.ai.edge.gallery.services.asr.AsrUnavailabilityReason
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
+
+private const val ASR_FINALIZE_TIMEOUT_MS = 3_000L
+
+internal fun LiveTranslateViewModel.prepareAsrEngine() {
+  updateUiState {
+    it.copy(
+      asrReadiness = SpeechEngineReadiness.WARMING,
+      asrErrorCause = null,
+      isSpeechEngineErrorDismissed = false,
+      isSingleLocaleAsr = isSingleLocaleAsrEngine(),
+    )
+  }
+  val previousJob = prepareAsrJob
+  prepareAsrJob = viewModelScope.launch {
+    previousJob?.cancelAndJoin()
+    val (service, errorCause) = prepareSelectedAsrEngine()
+    if (service != null) {
+      activeAsrService = service
+      updateUiState {
+        it.copy(
+          asrReadiness = SpeechEngineReadiness.READY,
+          asrErrorCause = null,
+          isSingleLocaleAsr = isSingleLocaleAsrEngine(),
+        )
+      }
+      onSubsystemReadinessChanged()
+    } else {
+      reportAsrEngineFailure(errorCause ?: SpeechEngineErrorCause.OTHER)
+    }
+  }
+}
+
+internal fun LiveTranslateViewModel.isSingleLocaleAsrEngine(): Boolean {
+  val engineType = selectedAsrEngineType ?: return true
+  if (engineType != AsrEngineType.SPEECH_PROCESSOR) return true
+  val model = speechSelectionUseCase.asrModelFor(engineType, selectedAsrModelID.value)
+  val langs = model?.let { AsrModelRegistry.supportedLanguages(it) }.orEmpty()
+  return langs.size == 1
+}
+
+private suspend fun LiveTranslateViewModel.prepareSelectedAsrEngine():
+  Pair<AsrService?, SpeechEngineErrorCause?> {
+  val modelId = selectedAsrModelID.value
+  val engineType = selectedAsrEngineType
+  val service = engineType?.let { asrServiceProvider.serviceOrNull(it) }
+  if (engineType == null || service == null) {
+    Log.w(TAG, "No ASR engine for selected model '$modelId'")
+    return null to SpeechEngineErrorCause.NOT_SUPPORTED
+  }
+  return try {
+    val languageTag =
+      uiState.value.activeListeningLanguage.toLocale().toLanguageTag().ifBlank { "en-US" }
+    val cause = selectedAsrEngineErrorCause(engineType, service, languageTag)
+    if (cause != null) {
+      return null to cause
+    }
+    val settings =
+      AsrSessionSettings(
+        modelId = modelId,
+        languageCode = languageTag,
+        showInterimResults = true,
+      )
+    val prepared =
+      asrServiceProvider.prepareServiceOrNull(engineType, settings.preparationConfig())
+        ?: return null to SpeechEngineErrorCause.NOT_SUPPORTED
+    prepared to null
+  } catch (e: CancellationException) {
+    throw e
+  } catch (e: Exception) {
+    Log.w(TAG, "Live Translate ASR preparation failed", e)
+    null to SpeechEngineErrorCause.OTHER
+  }
+}
+
+private suspend fun LiveTranslateViewModel.selectedAsrEngineErrorCause(
+  engineType: AsrEngineType,
+  service: AsrService,
+  languageTag: String,
+): SpeechEngineErrorCause? {
+  val installsLanguagePacks = AsrModelRegistry.metadataFor(engineType).installsLanguagePacks
+  val model = speechSelectionUseCase.asrModelFor(engineType, selectedAsrModelID.value)
+  val engineCause =
+    when {
+      model != null -> speechSelectionUseCase.resolveState(model).toSpeechEngineErrorCause()
+      !AsrModelRegistry.isSystemEngine(engineType) &&
+        speechSelectionUseCase.hasRegisteredModels(SpeechModality.ASR) ->
+        SpeechEngineErrorCause.NOT_SUPPORTED
+      else -> null
+    }
+  val languageCause =
+    if (engineCause == null && installsLanguagePacks) {
+      if (model != null) {
+        speechSelectionUseCase.resolveLanguageState(model, languageTag).toSpeechEngineErrorCause()
+      } else {
+        when (service.checkLanguageStatus(languageTag)) {
+          AsrServiceStatus.Ready -> null
+          AsrServiceStatus.NotDownloaded -> SpeechEngineErrorCause.LANGUAGE_NOT_INSTALLED
+          AsrServiceStatus.Unavailable ->
+            if (
+              service.unavailabilityReason ==
+                AsrUnavailabilityReason.SPEECH_SERVICES_OUTDATED_OR_MISSING
+            ) {
+              SpeechEngineErrorCause.SPEECH_SERVICES_OUTDATED
+            } else {
+              SpeechEngineErrorCause.NOT_SUPPORTED
+            }
+          else -> SpeechEngineErrorCause.OTHER
+        }
+      }
+    } else {
+      null
+    }
+  return engineCause ?: languageCause
+}
+
+internal fun LiveTranslateViewModel.reportAsrEngineFailure(cause: SpeechEngineErrorCause) {
+  Log.w(TAG, "Live Translate ASR failed: $cause")
+  updateUiState {
+    it.copy(
+      asrReadiness = SpeechEngineReadiness.ERROR,
+      asrErrorCause = cause,
+      isSpeechEngineErrorDismissed = false,
+    )
+  }
+  pauseForSpeechEngineFailure()
+}
+
+internal val LiveTranslateViewModel.isAsrRecordingOrPending: Boolean
+  get() = uiState.value.isRecordingAsr || asrRecordingJob?.isActive == true
+
+internal fun LiveTranslateViewModel.startContinuousAsrListening(clearTranscript: Boolean = true) {
+  if (!uiState.value.isSessionListening) return
+  if (uiState.value.hasSpeechEngineError) {
+    reshowSpeechEngineError()
+    return
+  }
+  if (isAsrRecordingOrPending) return
+
+  val epoch = asrSessionEpoch.incrementAndGet()
+  isStoppingAsr = false
+  if (clearTranscript) {
+    ignoredEchoPrefix = ""
+    confirmedAsrTranscript = ""
+    latestRawAsrTranscript = ""
+    silenceEndpointDetector.reset()
+    silenceSubmitJob?.cancel()
+    silenceSubmitJob = null
+    updateUiState { it.copy(liveTranscript = "", audioLevel = 0f) }
+  }
+
+  asrRecordingJob?.cancel()
+  asrAmplitudeJob?.cancel()
+  asrRecordingJob = viewModelScope.launch {
+    try {
+      prepareAsrJob?.join()
+      if (
+        asrSessionEpoch.get() != epoch ||
+          isStoppingAsr ||
+          !uiState.value.isSessionListening
+      ) {
+        return@launch
+      }
+      val (service, errorCause) = prepareSelectedAsrEngine()
+      if (service == null) {
+        reportAsrEngineFailure(errorCause ?: SpeechEngineErrorCause.OTHER)
+        return@launch
+      }
+      activeAsrService = service
+      if (
+        asrSessionEpoch.get() != epoch ||
+          isStoppingAsr ||
+          !uiState.value.isSessionListening
+      ) {
+        return@launch
+      }
+
+      updateUiState {
+        it.copy(
+          isRecordingAsr = true,
+          isEchoCancellationActive = true,
+          asrReadiness = SpeechEngineReadiness.READY,
+          asrErrorCause = null,
+          isSingleLocaleAsr = isSingleLocaleAsrEngine(),
+        )
+      }
+
+      asrAmplitudeJob = viewModelScope.launch {
+        service.currentAmplitude.collect { level ->
+          if (asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
+            updateUiState { it.copy(audioLevel = level) }
+            val state = uiState.value
+            val hasPendingTranscript =
+              state.phase == LiveTranslatePhase.LISTENING && state.liveTranscript.isNotBlank()
+            val extended =
+              silenceEndpointDetector.onAudioAmplitude(
+                level = level,
+                hasPendingTranscript = hasPendingTranscript,
+                nowMs = SystemClock.elapsedRealtime(),
+              )
+            if (extended) {
+              scheduleSilenceAutoSubmit()
+            }
+          }
+        }
+      }
+
+      startRecognitionSegment(epoch = epoch, segmentBase = confirmedAsrTranscript)
+    } catch (e: Exception) {
+      if (e is CancellationException) throw e
+      Log.e(TAG, "Failed to start Live Translate ASR listening", e)
+      updateUiState { it.copy(isRecordingAsr = false, audioLevel = 0f) }
+    }
+  }
+}
+
+private suspend fun LiveTranslateViewModel.startRecognitionSegment(
+  epoch: Long,
+  segmentBase: String,
+) {
+  if (
+    asrSessionEpoch.get() != epoch ||
+      !uiState.value.isRecordingAsr ||
+      isStoppingAsr ||
+      !uiState.value.isSessionListening
+  ) {
+    return
+  }
+  val service =
+    activeAsrService ?: selectedAsrEngineType?.let { asrServiceProvider.serviceOrNull(it) } ?: return
+  var latestSegmentText = ""
+  var segmentFailed = false
+
+  service
+    .startRecording(
+      options = AsrRecordingOptions(showInterimResults = true, enableEchoCancellation = true)
+    )
+    .catch { e ->
+      segmentFailed = true
+      val error = e as? AsrServiceError ?: AsrServiceError.Unknown(e.message ?: "ASR error", e)
+      if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@catch
+      if (error is AsrServiceError.NoSpeechDetected && !isStoppingAsr) {
+        if (latestSegmentText.isNotBlank()) {
+          confirmedAsrTranscript = joinTranscript(segmentBase, latestSegmentText)
+        }
+        scheduleNextRecognitionSegmentIfNeeded(epoch)
+      } else {
+        Log.w(TAG, "Live Translate ASR segment error: $error")
+        val engineType = selectedAsrEngineType
+        val installsLanguagePacks =
+          engineType?.let { AsrModelRegistry.metadataFor(it).installsLanguagePacks } == true
+        val engineCause =
+          asrRecordingErrorCause(error = error, installsLanguagePacks = installsLanguagePacks)
+        if (engineCause != null) {
+          reportAsrEngineFailure(engineCause)
+        } else if (!isStoppingAsr && uiState.value.isSessionListening) {
+          delay(250L)
+          scheduleNextRecognitionSegmentIfNeeded(epoch)
+        }
+      }
+    }
+    .collect { segmentText ->
+      if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@collect
+      latestSegmentText = segmentText
+      val cumulative = joinTranscript(segmentBase, segmentText)
+      latestRawAsrTranscript = cumulative
+      handleAsrTranscriptUpdate(cumulative)
+    }
+
+  if (!segmentFailed && asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
+    if (latestSegmentText.isNotBlank()) {
+      confirmedAsrTranscript = joinTranscript(segmentBase, latestSegmentText)
+    }
+    if (!isStoppingAsr && uiState.value.isSessionListening) {
+      scheduleNextRecognitionSegmentIfNeeded(epoch)
+    }
+  }
+}
+
+private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(rawCumulativeText: String) {
+  val isSpeakingOrTail = isTtsSpeakingOrInEchoTail()
+  val recentTts = getRecentSpokenTtsText().trim()
+  val evaluation =
+    LiveChatBargeInEvaluator.evaluateAsrEmission(
+      rawTranscript = rawCumulativeText,
+      ignoredEchoPrefix = ignoredEchoPrefix,
+      isTtsSpeakingOrTail = isSpeakingOrTail,
+      recentSpokenTtsText = recentTts,
+    )
+  when (evaluation) {
+    is LiveChatAsrEvaluation.Ignore -> {
+      ignoredEchoPrefix = evaluation.ignoredEchoPrefix
+    }
+    is LiveChatAsrEvaluation.EchoSuppressed -> {
+      ignoredEchoPrefix = evaluation.ignoredEchoPrefix
+    }
+    is LiveChatAsrEvaluation.BargeIn -> {
+      val state = uiState.value
+      val isBusy =
+        state.phase == LiveTranslatePhase.SPEAKING ||
+          state.phase == LiveTranslatePhase.TRANSLATING ||
+          state.isRunningInference ||
+          state.isSpeakingTts
+      if (isBusy) {
+        onUserBargeInDetected(evaluation.userText)
+      } else {
+        applyNewUserTranscript(evaluation.userText)
+      }
+    }
+    is LiveChatAsrEvaluation.UserSpeech -> {
+      applyNewUserTranscript(evaluation.userText)
+    }
+  }
+}
+
+private fun LiveTranslateViewModel.applyNewUserTranscript(userText: String) {
+  val transcriptChanged =
+    silenceEndpointDetector.onUserTranscriptUpdated(userText, SystemClock.elapsedRealtime())
+  updateUiState {
+    it.copy(
+      phase =
+        if (it.phase == LiveTranslatePhase.SPEAKING || it.phase == LiveTranslatePhase.TRANSLATING) {
+          it.phase
+        } else {
+          LiveTranslatePhase.LISTENING
+        },
+      liveTranscript = userText,
+    )
+  }
+  if (
+    (transcriptChanged || silenceSubmitJob?.isActive != true) &&
+      !uiState.value.isRunningInference
+  ) {
+    scheduleSilenceAutoSubmit()
+  }
+}
+
+internal fun LiveTranslateViewModel.scheduleSilenceAutoSubmit() {
+  silenceSubmitJob?.cancel()
+  silenceSubmitJob =
+    viewModelScope.launch {
+      while (true) {
+        val nowMs = SystemClock.elapsedRealtime()
+        val state = uiState.value
+        if (
+          state.isSessionListening &&
+            state.isRecordingAsr &&
+            state.phase == LiveTranslatePhase.LISTENING &&
+            state.liveTranscript.isNotBlank() &&
+            !state.isRunningInference &&
+            !isStoppingAsr
+        ) {
+          activeAsrService?.currentAmplitude?.value?.let { level ->
+            silenceEndpointDetector.onAudioAmplitude(
+              level = level,
+              hasPendingTranscript = true,
+              nowMs = nowMs,
+            )
+          }
+        }
+        val remainingMs = silenceEndpointDetector.remainingDelayMs(nowMs)
+        if (remainingMs <= 0L) break
+        delay(remainingMs.coerceAtMost(200L))
+      }
+      val state = uiState.value
+      if (
+        state.isSessionListening &&
+          state.isRecordingAsr &&
+          state.liveTranscript.isNotBlank() &&
+          !state.isRunningInference &&
+          !isStoppingAsr
+      ) {
+        submitCurrentSpokenUtterance()
+      }
+    }
+}
+
+internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(onFinalized: (String) -> Unit) {
+  if (isStoppingAsr) return
+  isStoppingAsr = true
+  val epoch = asrSessionEpoch.incrementAndGet()
+  silenceSubmitJob?.cancel()
+  silenceSubmitJob = null
+  val service = activeAsrService
+  val jobToCancel = asrRecordingJob
+  asrAmplitudeJob?.cancel()
+  asrAmplitudeJob = null
+  val fallbackTranscript = computeCleanPendingTranscript()
+  updateUiState { it.copy(isRecordingAsr = false, audioLevel = 0f, isEchoCancellationActive = false) }
+
+  viewModelScope.launch {
+    try {
+      withTimeoutOrNull(ASR_FINALIZE_TIMEOUT_MS) { service?.stopRecording() }
+      jobToCancel?.cancel()
+      withTimeoutOrNull(300L) { jobToCancel?.join() }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "Error stopping Live Translate ASR for turn submission", e)
+    } finally {
+      isStoppingAsr = false
+      if (asrSessionEpoch.get() == epoch) {
+        val finalClean = computeCleanPendingTranscript().ifBlank { fallbackTranscript }
+        ignoredEchoPrefix = ""
+        confirmedAsrTranscript = ""
+        latestRawAsrTranscript = ""
+        silenceEndpointDetector.reset()
+        updateUiState { it.copy(liveTranscript = "") }
+        onFinalized(finalClean)
+      }
+    }
+  }
+}
+
+internal fun LiveTranslateViewModel.cancelAsrListening() {
+  asrSessionEpoch.incrementAndGet()
+  isStoppingAsr = false
+  silenceSubmitJob?.cancel()
+  silenceSubmitJob = null
+  postTtsEchoResetJob?.cancel()
+  postTtsEchoResetJob = null
+  asrAmplitudeJob?.cancel()
+  asrAmplitudeJob = null
+  asrRecordingJob?.cancel()
+  asrRecordingJob = null
+  val service = activeAsrService
+  ignoredEchoPrefix = ""
+  confirmedAsrTranscript = ""
+  latestRawAsrTranscript = ""
+  silenceEndpointDetector.reset()
+  updateUiState {
+    it.copy(
+      isRecordingAsr = false,
+      isEchoCancellationActive = false,
+      audioLevel = 0f,
+      liveTranscript = "",
+    )
+  }
+  applicationScope.launch {
+    try {
+      service?.cancelRecording()
+    } catch (e: Exception) {
+      Log.w(TAG, "Error cancelling Live Translate ASR", e)
+    }
+  }
+}
+
+internal fun LiveTranslateViewModel.resetAsrSegmentAfterEchoIfIdle() {
+  val state = uiState.value
+  if (
+    !state.isSessionListening ||
+      !state.isRecordingAsr ||
+      isStoppingAsr ||
+      state.isRunningInference ||
+      state.isSpeakingTts ||
+      state.liveTranscript.isNotBlank() ||
+      ignoredEchoPrefix.isBlank()
+  ) {
+    return
+  }
+  restartAsrCleanly()
+}
+
+internal fun LiveTranslateViewModel.restartAsrCleanly() {
+  cancelAsrListening()
+  if (uiState.value.isSessionListening) {
+    startContinuousAsrListening(clearTranscript = true)
+  }
+}
+
+private fun LiveTranslateViewModel.scheduleNextRecognitionSegmentIfNeeded(epoch: Long) {
+  asrRecordingJob =
+    viewModelScope.launch {
+      yield()
+      startRecognitionSegment(epoch = epoch, segmentBase = confirmedAsrTranscript)
+    }
+}
+
+private fun LiveTranslateViewModel.computeCleanPendingTranscript(): String {
+  val raw = latestRawAsrTranscript.trim().ifBlank { confirmedAsrTranscript.trim() }
+  val stripped = LiveChatBargeInEvaluator.stripIgnoredPrefix(raw, ignoredEchoPrefix).trim()
+  return stripped.ifBlank { uiState.value.liveTranscript.trim() }
+}
+
+private fun joinTranscript(base: String, segment: String): String {
+  val trimmedBase = base.trim()
+  val trimmedSegment = segment.trim()
+  return when {
+    trimmedBase.isEmpty() -> trimmedSegment
+    trimmedSegment.isEmpty() -> trimmedBase
+    else -> "$trimmedBase $trimmedSegment"
+  }
+}

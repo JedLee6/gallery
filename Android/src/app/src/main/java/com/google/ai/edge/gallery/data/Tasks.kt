@@ -173,23 +173,27 @@ data class Task(
     get() =
       supportsSpeechInput &&
         id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER &&
-        id != BuiltInTaskId.LLM_LIVE_CHAT
+        id != BuiltInTaskId.LLM_LIVE_CHAT &&
+        id != BuiltInTaskId.LLM_LIVE_TRANSLATE
 
   /** Whether the "Auto-play TTS" toggle is shown in this task's Audio tab. */
   val supportsAutoPlayTts: Boolean
     get() =
       supportsReadAloud &&
         id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER &&
-        id != BuiltInTaskId.LLM_LIVE_CHAT
+        id != BuiltInTaskId.LLM_LIVE_CHAT &&
+        id != BuiltInTaskId.LLM_LIVE_TRANSLATE
 
   /**
    * Whether the ASR and TTS language selectors are shown in this task's Audio tab.
    *
-   * XR Language Teacher chooses its native and target languages on its own lesson screen, so its
+   * XR Language Teacher and Live Translate choose their languages on their own screens, so their
    * Audio tab hides the ASR and TTS language dropdowns.
    */
   val showsAudioLanguageSelectors: Boolean
-    get() = id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER
+    get() =
+      id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER &&
+        id != BuiltInTaskId.LLM_LIVE_TRANSLATE
 
   /**
    * Whether the one-time Audio Config onboarding tooltip is shown for this task.
@@ -216,6 +220,7 @@ object BuiltInTaskId {
   const val DECISION_LAB = "decision_lab"
   const val LLM_XR_LANGUAGE_TEACHER = "llm_xr_language_teacher"
   const val LLM_LIVE_CHAT = "llm_live_chat"
+  const val LLM_LIVE_TRANSLATE = "llm_live_translate"
 }
 
 private val allLegacyTaskIds: Set<String> =
@@ -235,6 +240,7 @@ private val speechInputTaskIds: Set<String> =
     BuiltInTaskId.LLM_ASK_AUDIO,
     BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER,
     BuiltInTaskId.LLM_LIVE_CHAT,
+    BuiltInTaskId.LLM_LIVE_TRANSLATE,
     BuiltInTaskId.LLM_AGENT_CHAT,
     BuiltInTaskId.LLM_TEST,
     BuiltInTaskId.LLM_TINY_GARDEN,
@@ -248,6 +254,7 @@ private val readAloudTaskIds: Set<String> =
     BuiltInTaskId.LLM_ASK_AUDIO,
     BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER,
     BuiltInTaskId.LLM_LIVE_CHAT,
+    BuiltInTaskId.LLM_LIVE_TRANSLATE,
     BuiltInTaskId.LLM_AGENT_CHAT,
   )
 

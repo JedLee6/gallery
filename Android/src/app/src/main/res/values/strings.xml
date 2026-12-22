@@ -2382,4 +2382,43 @@
   <string name="livechat_history_delete_all" translatable="true" description="Button to delete all Live Chat history sessions. [CHAR_LIMIT=30]">Clear all</string>
   <string name="livechat_history_active_badge" translatable="true" description="Badge on the current active session in Live Chat history. [CHAR_LIMIT=20]">Current</string>
   <string name="livechat_history_turns_count" translatable="true" description="Format showing number of turns in a saved Live Chat session. [CHAR_LIMIT=25]">%1$d messages</string>
+
+  <!-- Live Translate -->
+  <string name="livetranslate_task_title" translatable="true" description="Title of the Live Translate custom task shown in the task list. [CHAR_LIMIT=30]">Live Translate</string>
+  <string name="livetranslate_task_short_description" translatable="true" description="Short subtitle shown under Live Translate on the home screen task card. [CHAR_LIMIT=60]">Two-way live voice conversation translator</string>
+  <string name="livetranslate_task_description" translatable="true" description="Description of the Live Translate task shown on the model selection screen. [CHAR_LIMIT=240]">Translate real-time spoken conversations between two languages on-device. Take turns speaking with automatic language detection and spoken translations.</string>
+  <string name="livetranslate_model_selection_main_info" translatable="true" description="Tooltip for Main models section in Live Translate model selection. [CHAR_LIMIT=220]">Translates recognized speech accurately between your selected language pair in real time.</string>
+  <string name="livetranslate_model_selection_asr_info" translatable="true" description="Tooltip for ASR models section in Live Translate model selection. [CHAR_LIMIT=220]">Listens continuously with echo cancellation to transcribe spoken turns from either speaker.</string>
+  <string name="livetranslate_model_selection_tts_info" translatable="true" description="Tooltip for TTS models section in Live Translate model selection. [CHAR_LIMIT=220]">Reads translated replies aloud in the target language.</string>
+  <string name="livetranslate_their_language_label" translatable="true" description="Subtitle under the other speaker language button on Live Translate setup. [CHAR_LIMIT=30]">Their language</string>
+  <string name="livetranslate_your_language_label" translatable="true" description="Subtitle under the user language button on Live Translate setup. [CHAR_LIMIT=30]">Your language</string>
+  <string name="livetranslate_mode_listening_title" translatable="true" description="Mode option title for Listening mode in Live Translate. [CHAR_LIMIT=25]">Listening</string>
+  <string name="livetranslate_mode_listening_desc" translatable="true" description="Description of Listening mode in Live Translate. [CHAR_LIMIT=120]">Place your phone on your ear and listen to real-time translations.</string>
+  <string name="livetranslate_mode_conversation_title" translatable="true" description="Mode option title for Conversation mode in Live Translate. [CHAR_LIMIT=25]">Conversation</string>
+  <string name="livetranslate_mode_conversation_desc" translatable="true" description="Description of Conversation mode in Live Translate. [CHAR_LIMIT=120]">Take turns speaking. Translations will play out loud.</string>
+  <string name="livetranslate_mode_text_only_title" translatable="true" description="Mode option title for Text only mode in Live Translate. [CHAR_LIMIT=25]">Text only</string>
+  <string name="livetranslate_mode_text_only_desc" translatable="true" description="Description of Text only mode in Live Translate. [CHAR_LIMIT=120]">Read translations on your phone. Nothing will be played out loud.</string>
+  <string name="livetranslate_start_button" translatable="true" description="Primary CTA button to start Live Translate session. [CHAR_LIMIT=20]">Start</string>
+  <string name="livetranslate_preparing_label" translatable="true" description="Label shown while AI/speech engines warm up before Live Translate can start. [CHAR_LIMIT=40]">Preparing engines…</string>
+  <string name="livetranslate_status_listening" translatable="true" description="Status text when Live Translate microphone is actively listening. [CHAR_LIMIT=30]">Listening…</string>
+  <string name="livetranslate_status_translating" translatable="true" description="Status text while LLM translates the spoken turn. [CHAR_LIMIT=30]">Translating…</string>
+  <string name="livetranslate_status_speaking" translatable="true" description="Status text while TTS plays translated audio out loud. [CHAR_LIMIT=30]">Speaking…</string>
+  <string name="livetranslate_status_paused" translatable="true" description="Status text when Live Translate microphone is paused. [CHAR_LIMIT=30]">Paused</string>
+  <string name="livetranslate_empty_conversation_hint" translatable="true" description="Placeholder hint shown in the active Live Translate conversation before any turn occurs. [CHAR_LIMIT=90]">Take turns speaking in %1$s or %2$s…</string>
+  <string name="livetranslate_empty_listening_hint" translatable="true" description="Placeholder hint shown in Listening mode before any turn occurs. [CHAR_LIMIT=90]">Listening for %1$s to translate into %2$s…</string>
+  <string name="livetranslate_single_asr_speaker_hint" translatable="true" description="Hint explaining how to switch speaker when using a single-language ASR engine. [CHAR_LIMIT=80]">Mic listening for %1$s (tap top language to switch)</string>
+  <string name="livetranslate_language_picker_title" translatable="true" description="Title of the language picker bottom sheet in Live Translate. [CHAR_LIMIT=40]">Select language</string>
+  <string name="livetranslate_mode_picker_title" translatable="true" description="Title of the mode/settings sheet in Live Translate. [CHAR_LIMIT=40]">Translation mode</string>
+  <string name="livetranslate_clear_turns_button" translatable="true" description="Button to clear current Live Translate cards. [CHAR_LIMIT=30]">Clear conversation</string>
+  <string name="livetranslate_swap_languages_cd" translatable="true" description="Content description for swapping Their language and Your language. [CHAR_LIMIT=30]">Swap languages</string>
+  <string name="livetranslate_replay_cd" translatable="true" description="Content description for speaker replay button on a translation card. [CHAR_LIMIT=30]">Play translation</string>
+  <string name="livetranslate_stop_playback_cd" translatable="true" description="Content description for stopping active TTS playback on a card. [CHAR_LIMIT=30]">Stop playback</string>
+  <string name="livetranslate_expand_cd" translatable="true" description="Content description for expanding or collapsing a translation card. [CHAR_LIMIT=35]">Expand or collapse card</string>
+  <string name="livetranslate_pause_cd" translatable="true" description="Content description for pausing Live Translate listening. [CHAR_LIMIT=30]">Pause listening</string>
+  <string name="livetranslate_resume_cd" translatable="true" description="Content description for resuming Live Translate listening. [CHAR_LIMIT=30]">Resume listening</string>
+  <string name="livetranslate_scroll_bottom_cd" translatable="true" description="Content description for jumping to the latest translation card. [CHAR_LIMIT=35]">Scroll to latest</string>
+  <string name="livetranslate_mic_permission_title" translatable="true" description="Title shown when microphone permission is required for Live Translate. [CHAR_LIMIT=45]">Microphone access needed</string>
+  <string name="livetranslate_mic_permission_body" translatable="true" description="Body text explaining why microphone permission is needed in Live Translate. [CHAR_LIMIT=130]">Live Translate needs microphone access to transcribe speech and translate conversations in real time.</string>
+  <string name="livetranslate_error_fallback" translatable="true" description="Fallback error message when translation fails. [CHAR_LIMIT=60]">Could not translate that phrase. Please try again.</string>
+  <string name="livetranslate_unsupported_language_banner" translatable="true" description="Warning shown when selected TTS or ASR engine may not support a chosen language. [CHAR_LIMIT=110]">Selected speech engine may have limited support for %1$s.</string>
 </resources>
