@@ -106,6 +106,9 @@ data class AudioTranscribeTranslationUiState(
   val speechEngineError: SpeechEngineError? = null,
   val translatedSegmentCount: Int = 0,
   val totalSegmentsDiscovered: Int = 0,
+  val isVideoFile: Boolean = false,
+  val videoAspectRatio: Float = 16f / 9f,
+  val quickSwitchForcingAsrModels: List<Model> = emptyList(),
 ) {
   val isBusy: Boolean
     get() =

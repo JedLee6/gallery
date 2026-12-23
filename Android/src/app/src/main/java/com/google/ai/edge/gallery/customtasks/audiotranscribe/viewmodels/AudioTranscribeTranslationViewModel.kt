@@ -80,6 +80,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -89,6 +91,15 @@ import kotlinx.coroutines.withContext
 private const val TAG = "AGAudioTranscribeVM"
 private const val PLAYBACK_TICK_MS = 150L
 private const val SEGMENT_CHANNEL_CAPACITY = 4
+
+/** Abstraction allowing a Compose video player ([ExoPlayer]) to drive transcript playback sync. */
+interface TranscriptPlaybackController {
+  val isPlaying: Boolean
+  val currentPositionMs: Long
+  fun play()
+  fun pause()
+  fun seekTo(positionMs: Long)
+}
 
 @HiltViewModel
 class AudioTranscribeTranslationViewModel
@@ -121,15 +132,25 @@ constructor(
   private var pipelineJob: Job? = null
   private var translationJob: Job? = null
   private var mediaPlayer: MediaPlayer? = null
+  private var externalPlaybackController: TranscriptPlaybackController? = null
   private var playbackTickerJob: Job? = null
+  private var quickSwitchResolveJob: Job? = null
   private var hasInitializedHostSelection = false
 
   init {
     viewModelScope.launch {
-      asrSettingsRepository.selectedModelId.collect {
-        syncAsrEngineMetadata()
-        prepareAsrEngine()
-      }
+      combine(
+          asrSettingsRepository.selectedModelId,
+          AsrModelRegistry.allowlistModelsFlow,
+          speechSelectionUseCase.hasRegisteredModelsFlow(SpeechModality.ASR),
+        ) { modelId, _, hasAsrModels ->
+          modelId to hasAsrModels
+        }
+        .distinctUntilChanged()
+        .collect {
+          syncAsrEngineMetadata()
+          prepareAsrEngine()
+        }
     }
     viewModelScope.launch {
       asrSettingsRepository.selectedLanguageCode.collect { code ->
@@ -244,6 +265,61 @@ constructor(
         asrLanguageCode = resolvedCode,
       )
     }
+    refreshQuickSwitchForcingModels(activeModelId = modelId, activeModelName = model?.name.orEmpty())
+  }
+
+  private fun refreshQuickSwitchForcingModels(activeModelId: String, activeModelName: String) {
+    quickSwitchResolveJob?.cancel()
+    quickSwitchResolveJob =
+      viewModelScope.launch {
+        val forcingModels =
+          withContext(ioDispatcher) {
+            val candidates = mutableListOf<Model>()
+            val seenNames = mutableSetOf<String>()
+
+            for (candidate in AsrModelRegistry.registeredAllowlistModels) {
+              val id = candidate.modelId.ifEmpty { candidate.name }
+              if (
+                candidate.name == activeModelName ||
+                  candidate.modelId == activeModelId ||
+                  candidate.name == activeModelId
+              ) {
+                continue
+              }
+              if (
+                AsrModelRegistry.languageControlMode(id, candidate) ==
+                  AsrLanguageControlMode.AUTO_DETECT_ONLY
+              ) {
+                continue
+              }
+              val path = runCatching { candidate.getPath(context) }.getOrNull().orEmpty()
+              val isDownloaded = path.isNotEmpty() && File(path).let { it.isFile && it.length() > 0L }
+              if (isDownloaded && seenNames.add(candidate.name)) {
+                candidates += candidate
+              }
+            }
+
+            for (candidate in speechSelectionUseCase.selectableModels(SpeechModality.ASR)) {
+              val id = candidate.modelId.ifEmpty { candidate.name }
+              if (
+                candidate.name == activeModelName ||
+                  candidate.modelId == activeModelId ||
+                  candidate.name == activeModelId
+              ) {
+                continue
+              }
+              if (
+                AsrModelRegistry.languageControlMode(id, candidate) !=
+                  AsrLanguageControlMode.AUTO_DETECT_ONLY &&
+                  seenNames.add(candidate.name)
+              ) {
+                candidates += candidate
+              }
+            }
+            candidates.toList()
+          }
+        _uiState.update { it.copy(quickSwitchForcingAsrModels = forcingModels) }
+      }
   }
 
   fun prepareAsrEngine() {
@@ -374,6 +450,18 @@ constructor(
     prepareAsrEngine()
   }
 
+  /** Switches active ASR to a language-forcing model (e.g., Granite Speech 5.0 2B ASR). */
+  fun switchToForcingAsrModel(model: Model) {
+    asrSettingsRepository.setSelectedModel(model)
+    asrServiceProvider.releaseAll(except = asrSettingsRepository.selectedEngineType.value)
+  }
+
+  /** Switches active ASR to the built-in Android System speech recognizer. */
+  fun switchToSystemDefaultAsr() {
+    asrSettingsRepository.setSelectedEngineType(AsrEngineType.SYSTEM_DEFAULT)
+    asrServiceProvider.releaseAll(except = AsrEngineType.SYSTEM_DEFAULT)
+  }
+
   fun onTranslationEnabledChanged(enabled: Boolean) {
     _uiState.update { current ->
       val fallbackModel =
@@ -453,6 +541,8 @@ constructor(
           selectedAudioUri = uri.toString(),
           selectedAudioName = metadata.displayName,
           fileDurationMs = metadata.durationMs,
+          isVideoFile = metadata.isVideo,
+          videoAspectRatio = metadata.videoAspectRatio,
           processedDurationMs = 0L,
           progressFraction = 0f,
           playbackPositionMs = 0L,
@@ -465,7 +555,9 @@ constructor(
           errorMessage = null,
         )
       }
-      prepareMediaPlayer(uri)
+      if (!metadata.isVideo) {
+        prepareMediaPlayer(uri)
+      }
     }
   }
 
@@ -898,7 +990,76 @@ constructor(
     }
   }
 
+  fun attachExternalPlaybackController(controller: TranscriptPlaybackController) {
+    externalPlaybackController = controller
+    if (controller.isPlaying) {
+      startExternalPlaybackTicker()
+    }
+  }
+
+  fun detachExternalPlaybackController(controller: TranscriptPlaybackController) {
+    if (externalPlaybackController === controller) {
+      playbackTickerJob?.cancel()
+      externalPlaybackController = null
+    }
+  }
+
+  fun onExternalPlaybackStateChanged(
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long = 0L,
+  ) {
+    val activeId = findActiveSegmentId(positionMs, _uiState.value.segments)
+    _uiState.update { state ->
+      state.copy(
+        isPlayingAudio = isPlaying,
+        playbackPositionMs = positionMs.coerceAtLeast(0L),
+        activeSegmentId = activeId,
+        fileDurationMs = if (durationMs > 0L) maxOf(state.fileDurationMs, durationMs) else state.fileDurationMs,
+      )
+    }
+    if (isPlaying) {
+      if (playbackTickerJob?.isActive != true) {
+        startExternalPlaybackTicker()
+      }
+    } else {
+      playbackTickerJob?.cancel()
+    }
+  }
+
+  private fun startExternalPlaybackTicker() {
+    playbackTickerJob?.cancel()
+    playbackTickerJob =
+      viewModelScope.launch {
+        while (isActive) {
+          val controller = externalPlaybackController ?: break
+          val playing = runCatching { controller.isPlaying }.getOrDefault(false)
+          val pos = runCatching { controller.currentPositionMs }.getOrDefault(0L)
+          val activeId = findActiveSegmentId(pos, _uiState.value.segments)
+          _uiState.update {
+            it.copy(
+              playbackPositionMs = pos.coerceAtLeast(0L),
+              activeSegmentId = activeId,
+              isPlayingAudio = playing,
+            )
+          }
+          if (!playing) break
+          delay(PLAYBACK_TICK_MS)
+        }
+      }
+  }
+
   fun togglePlayPause() {
+    val external = externalPlaybackController
+    if (external != null) {
+      if (external.isPlaying) {
+        external.pause()
+      } else {
+        external.play()
+        startExternalPlaybackTicker()
+      }
+      return
+    }
     val player = mediaPlayer ?: return
     if (player.isPlaying) {
       pauseMediaPlayer()
@@ -941,8 +1102,15 @@ constructor(
   }
 
   fun seekTo(positionMs: Long) {
-    val player = mediaPlayer ?: return
     val clamped = positionMs.coerceIn(0L, _uiState.value.fileDurationMs.coerceAtLeast(0L))
+    val external = externalPlaybackController
+    if (external != null) {
+      external.seekTo(clamped)
+      val activeId = findActiveSegmentId(clamped, _uiState.value.segments)
+      _uiState.update { it.copy(playbackPositionMs = clamped, activeSegmentId = activeId) }
+      return
+    }
+    val player = mediaPlayer ?: return
     runCatching { player.seekTo(clamped.toInt()) }
     val activeId = findActiveSegmentId(clamped, _uiState.value.segments)
     _uiState.update { it.copy(playbackPositionMs = clamped, activeSegmentId = activeId) }
@@ -954,6 +1122,14 @@ constructor(
 
   fun onSegmentClicked(segment: TranscriptSegment) {
     seekTo(segment.startMs)
+    val external = externalPlaybackController
+    if (external != null) {
+      if (!external.isPlaying) {
+        external.play()
+        startExternalPlaybackTicker()
+      }
+      return
+    }
     if (mediaPlayer != null && !_uiState.value.isPlayingAudio) {
       startMediaPlayer()
     }

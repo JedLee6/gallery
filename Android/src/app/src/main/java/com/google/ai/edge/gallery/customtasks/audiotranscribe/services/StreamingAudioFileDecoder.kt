@@ -40,7 +40,24 @@ private const val DECODE_TIMEOUT_US = 10_000L
 private const val MAX_POST_EOS_OUTPUT_TIMEOUTS = 10
 
 /** Metadata probed quickly from an audio/video `content://` URI without decoding PCM samples. */
-data class AudioFileMetadata(val displayName: String, val durationMs: Long)
+data class AudioFileMetadata(
+  val displayName: String,
+  val durationMs: Long,
+  val isVideo: Boolean = false,
+  val videoAspectRatio: Float = 16f / 9f,
+)
+
+internal fun computeNormalizedVideoAspectRatio(
+  width: Int,
+  height: Int,
+  rotationDegrees: Int = 0,
+): Float {
+  if (width <= 0 || height <= 0) return 16f / 9f
+  val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+  val orientedWidth = if (normalizedRotation == 90 || normalizedRotation == 270) height else width
+  val orientedHeight = if (normalizedRotation == 90 || normalizedRotation == 270) width else height
+  return (orientedWidth.toFloat() / orientedHeight.toFloat()).coerceIn(0.5f, 2.4f)
+}
 
 /**
  * Streams decoded mono 16 kHz float PCM chunks from arbitrarily long audio/video files (`content://`
@@ -74,18 +91,49 @@ constructor(@ApplicationContext private val context: Context) {
       }
     }
 
+    val mimeIsVideo =
+      runCatching { context.contentResolver.getType(uri)?.startsWith("video/", ignoreCase = true) == true }
+        .getOrDefault(false)
     var durationMs = 0L
+    var isVideo = mimeIsVideo
+    var videoAspectRatio = 16f / 9f
     val retriever = MediaMetadataRetriever()
     try {
       retriever.setDataSource(context, uri)
       val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
       durationMs = durStr?.toLongOrNull() ?: 0L
+      val hasVideoMeta =
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO)
+          ?.equals("yes", ignoreCase = true) == true
+      val videoWidth =
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+          ?.toIntOrNull() ?: 0
+      val videoHeight =
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+          ?.toIntOrNull() ?: 0
+      val rotationDegrees =
+        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+          ?.toIntOrNull() ?: 0
+      isVideo = mimeIsVideo || hasVideoMeta || (videoWidth > 0 && videoHeight > 0)
+      if (isVideo && videoWidth > 0 && videoHeight > 0) {
+        videoAspectRatio =
+          computeNormalizedVideoAspectRatio(
+            width = videoWidth,
+            height = videoHeight,
+            rotationDegrees = rotationDegrees,
+          )
+      }
     } catch (e: Exception) {
       Log.w(TAG, "MediaMetadataRetriever failed for $uri", e)
     } finally {
       runCatching { retriever.release() }
     }
-    return AudioFileMetadata(displayName = displayName, durationMs = durationMs)
+    return AudioFileMetadata(
+      displayName = displayName,
+      durationMs = durationMs,
+      isVideo = isVideo,
+      videoAspectRatio = videoAspectRatio,
+    )
   }
 
   /**

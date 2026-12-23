@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -58,6 +60,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -66,9 +70,9 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -92,6 +96,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -102,6 +107,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -112,6 +118,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribePhase
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
@@ -120,6 +133,7 @@ import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatte
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels.AudioTranscribeTranslationViewModel
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels.TranscriptPlaybackController
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPORTED_LANGUAGES
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.getLanguageName
@@ -148,6 +162,101 @@ fun AudioTranscribeTranslationScreen(
   }
   var showTargetLanguageSheet by remember { mutableStateOf(false) }
   var showAutoDetectInfoDialog by remember { mutableStateOf(false) }
+  var showVideoPreview by remember(uiState.selectedAudioUri, uiState.isVideoFile) {
+    mutableStateOf(uiState.isVideoFile)
+  }
+  var isVideoExpanded by remember(uiState.selectedAudioUri) { mutableStateOf(false) }
+  var isExoPlaying by remember(uiState.selectedAudioUri) { mutableStateOf(false) }
+  val exoPlayer =
+    remember(context, uiState.selectedAudioUri, uiState.isVideoFile) {
+      if (uiState.selectedAudioUri != null && uiState.isVideoFile) {
+        ExoPlayer.Builder(context).build()
+      } else {
+        null
+      }
+    }
+
+  LaunchedEffect(exoPlayer, uiState.selectedAudioUri) {
+    val uri = uiState.selectedAudioUri
+    if (exoPlayer != null && uri != null) {
+      isExoPlaying = false
+      exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+      exoPlayer.prepare()
+    }
+  }
+
+  DisposableEffect(exoPlayer, viewModel) {
+    if (exoPlayer == null) {
+      onDispose {}
+    } else {
+      val listener =
+        object : Player.Listener {
+          override fun onIsPlayingChanged(isPlaying: Boolean) {
+            isExoPlaying = isPlaying
+            viewModel.onExternalPlaybackStateChanged(
+              isPlaying = isPlaying,
+              positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+              durationMs = exoPlayer.duration.coerceAtLeast(0L),
+            )
+          }
+
+          override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) {
+              isExoPlaying = false
+            }
+            viewModel.onExternalPlaybackStateChanged(
+              isPlaying = exoPlayer.isPlaying && playbackState != Player.STATE_ENDED,
+              positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+              durationMs = exoPlayer.duration.coerceAtLeast(0L),
+            )
+          }
+
+          override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+          ) {
+            viewModel.onExternalPlaybackStateChanged(
+              isPlaying = exoPlayer.isPlaying,
+              positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+              durationMs = exoPlayer.duration.coerceAtLeast(0L),
+            )
+          }
+        }
+
+      val controller =
+        object : TranscriptPlaybackController {
+          override val isPlaying: Boolean
+            get() = exoPlayer.isPlaying
+
+          override val currentPositionMs: Long
+            get() = exoPlayer.currentPosition.coerceAtLeast(0L)
+
+          override fun play() {
+            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+              exoPlayer.seekTo(0L)
+            }
+            exoPlayer.play()
+          }
+
+          override fun pause() {
+            exoPlayer.pause()
+          }
+
+          override fun seekTo(positionMs: Long) {
+            exoPlayer.seekTo(positionMs.coerceAtLeast(0L))
+          }
+        }
+
+      exoPlayer.addListener(listener)
+      viewModel.attachExternalPlaybackController(controller)
+      onDispose {
+        viewModel.detachExternalPlaybackController(controller)
+        exoPlayer.removeListener(listener)
+        exoPlayer.release()
+      }
+    }
+  }
 
   val pickAudioLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -234,6 +343,8 @@ fun AudioTranscribeTranslationScreen(
       onChooseAsrModel = onChooseAsrModel,
       onAsrLanguageCodeSelected = { viewModel.onAsrLanguageCodeSelected(it) },
       onShowAutoDetectOnlyInfo = { showAutoDetectInfoDialog = true },
+      onSwitchToForcingAsrModel = { viewModel.switchToForcingAsrModel(it) },
+      onSwitchToSystemDefaultAsr = { viewModel.switchToSystemDefaultAsr() },
       onTranslationToggle = { viewModel.onTranslationEnabledChanged(it) },
       onSelectAiModel = { viewModel.onSelectAiModel(it) },
       onChooseAiModelFromManager = onChooseAiModel,
@@ -273,6 +384,38 @@ fun AudioTranscribeTranslationScreen(
         onViewModeSelected = { viewModel.onViewModeSelected(it) },
         onOpenSrtSheet = { viewModel.setShowSrtPreview(true) },
       )
+    }
+
+    if (uiState.isVideoFile && exoPlayer != null) {
+      if (showVideoPreview) {
+        VideoPlayerCard(
+          exoPlayer = exoPlayer,
+          aspectRatio = uiState.videoAspectRatio,
+          isPlaying = isExoPlaying,
+          isExpanded = isVideoExpanded,
+          onTogglePlayPause = { viewModel.togglePlayPause() },
+          onToggleExpand = { isVideoExpanded = !isVideoExpanded },
+          onHideVideo = { showVideoPreview = false },
+        )
+      } else {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+          horizontalArrangement = Arrangement.End,
+        ) {
+          FilterChip(
+            selected = false,
+            onClick = { showVideoPreview = true },
+            leadingIcon = {
+              Icon(
+                imageVector = Icons.Rounded.VideoFile,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+            },
+            label = { Text(stringResource(R.string.audiotranscribe_show_video)) },
+          )
+        }
+      }
     }
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -401,6 +544,133 @@ fun AudioTranscribeTranslationScreen(
   }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun VideoPlayerCard(
+  exoPlayer: ExoPlayer,
+  aspectRatio: Float,
+  isPlaying: Boolean,
+  isExpanded: Boolean,
+  onTogglePlayPause: () -> Unit,
+  onToggleExpand: () -> Unit,
+  onHideVideo: () -> Unit,
+) {
+  val safeAspect = aspectRatio.coerceIn(0.5f, 2.2f)
+  val playerBoxModifier =
+    if (safeAspect >= 1f) {
+      Modifier.fillMaxWidth()
+        .heightIn(min = 120.dp, max = if (isExpanded) 300.dp else 190.dp)
+        .aspectRatio(safeAspect)
+    } else {
+      Modifier.fillMaxWidth().height(if (isExpanded) 280.dp else 180.dp)
+    }
+
+  Surface(
+    color = Color.Black,
+    shape = RoundedCornerShape(16.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+  ) {
+    Box(
+      contentAlignment = Alignment.Center,
+      modifier = playerBoxModifier.clip(RoundedCornerShape(16.dp)),
+    ) {
+      AndroidView(
+        factory = { ctx ->
+          PlayerView(ctx).apply {
+            useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            player = exoPlayer
+          }
+        },
+        update = { view ->
+          if (view.player !== exoPlayer) {
+            view.player = exoPlayer
+          }
+        },
+        modifier = Modifier.fillMaxSize(),
+      )
+
+      // Transparent tap layer keeps play/pause reliable on top of the Android PlayerView surface.
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.matchParentSize().clickable(onClick = onTogglePlayPause),
+      ) {
+        if (!isPlaying) {
+          Surface(
+            color = Color.Black.copy(alpha = 0.55f),
+            shape = CircleShape,
+            modifier = Modifier.size(48.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+              Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(30.dp),
+              )
+            }
+          }
+        }
+      }
+
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier =
+          Modifier.align(Alignment.TopEnd)
+            .padding(8.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.Black.copy(alpha = 0.55f)),
+      ) {
+        IconButton(onClick = onToggleExpand, modifier = Modifier.size(34.dp)) {
+          Icon(
+            imageVector =
+              if (isExpanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+            contentDescription = stringResource(R.string.audiotranscribe_toggle_video_size),
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        IconButton(onClick = onHideVideo, modifier = Modifier.size(34.dp)) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.audiotranscribe_hide_video),
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun formatActiveAsrLanguageSummary(
+  uiState: AudioTranscribeTranslationUiState,
+  activeAsrLang: Language? = resolveSelectedAsrLanguage(uiState),
+): String {
+  val isAutoDetectOnly = uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY
+  val isAutoOrForced = uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED
+  val isAuto =
+    isAutoDetectOnly || (isAutoOrForced && AsrDefaults.isAutoDetectLanguageCode(uiState.asrLanguageCode))
+  return when {
+    isAuto -> stringResource(R.string.asr_language_auto_detect)
+    isAutoOrForced && activeAsrLang != null ->
+      stringResource(
+        R.string.audiotranscribe_force_language_label,
+        getLanguageName(activeAsrLang),
+      )
+    activeAsrLang != null -> getLanguageName(activeAsrLang)
+    else -> uiState.asrLanguageCode
+  }
+}
+
+private fun resolveSelectedAsrLanguage(uiState: AudioTranscribeTranslationUiState): Language? {
+  return uiState.availableAsrLanguages.firstOrNull {
+    it.toLocale().toLanguageTag().equals(uiState.asrLanguageCode, ignoreCase = true)
+  } ?: uiState.availableAsrLanguages.firstOrNull()
+}
+
 @Composable
 private fun SetupAndControlsCard(
   uiState: AudioTranscribeTranslationUiState,
@@ -410,6 +680,8 @@ private fun SetupAndControlsCard(
   onChooseAsrModel: () -> Unit,
   onAsrLanguageCodeSelected: (String) -> Unit,
   onShowAutoDetectOnlyInfo: () -> Unit,
+  onSwitchToForcingAsrModel: (com.google.ai.edge.gallery.data.Model) -> Unit,
+  onSwitchToSystemDefaultAsr: () -> Unit,
   onTranslationToggle: (Boolean) -> Unit,
   onSelectAiModel: (com.google.ai.edge.gallery.data.Model?) -> Unit,
   onChooseAiModelFromManager: () -> Unit,
@@ -448,7 +720,7 @@ private fun SetupAndControlsCard(
                 .background(MaterialTheme.colorScheme.primaryContainer),
           ) {
             Icon(
-              imageVector = Icons.Rounded.AudioFile,
+              imageVector = if (uiState.isVideoFile) Icons.Rounded.VideoFile else Icons.Rounded.AudioFile,
               contentDescription = null,
               tint = MaterialTheme.colorScheme.onPrimaryContainer,
               modifier = Modifier.size(22.dp),
@@ -464,10 +736,11 @@ private fun SetupAndControlsCard(
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
             )
+            val langSummary = formatActiveAsrLanguageSummary(uiState)
             Text(
               text =
                 if (uiState.selectedAudioUri != null && uiState.fileDurationMs > 0L) {
-                  "${SrtFormatter.formatUiTimestamp(uiState.fileDurationMs)} • ${uiState.asrModelName}"
+                  "${SrtFormatter.formatUiTimestamp(uiState.fileDurationMs)} • ${uiState.asrModelName} • $langSummary"
                 } else {
                   stringResource(R.string.audiotranscribe_pick_audio_subtitle)
                 },
@@ -540,100 +813,147 @@ private fun SetupAndControlsCard(
               }
             }
 
-            if (uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY) {
+            Box {
+              val isAutoDetectOnly =
+                uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY
+              val isAutoOrForced =
+                uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED
+              val isAuto =
+                isAutoDetectOnly ||
+                  (isAutoOrForced && AsrDefaults.isAutoDetectLanguageCode(uiState.asrLanguageCode))
+              val activeAsrLang = resolveSelectedAsrLanguage(uiState)
+              val activeLabel = formatActiveAsrLanguageSummary(uiState, activeAsrLang)
+              val highlightForced = !isAuto && isAutoOrForced
               Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.clickable(enabled = !uiState.isBusy) {
-                  onShowAutoDetectOnlyInfo()
-                },
+                color =
+                  if (highlightForced) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                  } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                  },
+                modifier = Modifier.clickable(enabled = !uiState.isBusy) { showAsrLangMenu = true },
               ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                  Text(
-                    text = stringResource(R.string.audiotranscribe_asr_language_label),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                  Text(
-                    text = stringResource(R.string.audiotranscribe_auto_only_badge),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier =
+                    Modifier.widthIn(max = 180.dp).padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                  Column {
+                    Text(
+                      text = stringResource(R.string.audiotranscribe_asr_language_label),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text = activeLabel,
+                      style = MaterialTheme.typography.bodySmall,
+                      fontWeight = FontWeight.Medium,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      color =
+                        if (highlightForced) {
+                          MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                          MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                  }
+                  Spacer(Modifier.width(4.dp))
+                  Icon(
+                    Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
                   )
                 }
               }
-            } else if (
-              uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED ||
-                uiState.availableAsrLanguages.isNotEmpty()
-            ) {
-              Box {
-                val isAuto =
-                  uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED &&
-                    AsrDefaults.isAutoDetectLanguageCode(uiState.asrLanguageCode)
-                val activeAsrLang =
-                  uiState.availableAsrLanguages.firstOrNull {
-                    it.toLocale().toLanguageTag().equals(uiState.asrLanguageCode, ignoreCase = true)
-                  } ?: uiState.availableAsrLanguages.firstOrNull()
-                val activeLabel =
-                  when {
-                    isAuto -> stringResource(R.string.asr_language_auto_detect)
-                    uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED &&
-                      activeAsrLang != null ->
-                      stringResource(
-                        R.string.audiotranscribe_force_language_label,
-                        getLanguageName(activeAsrLang),
-                      )
-                    activeAsrLang != null -> getLanguageName(activeAsrLang)
-                    else -> uiState.asrLanguageCode
-                  }
-                Surface(
-                  shape = RoundedCornerShape(12.dp),
-                  color =
-                    if (!isAuto && uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED) {
-                      MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                      MaterialTheme.colorScheme.surfaceContainer
+              DropdownMenu(
+                expanded = showAsrLangMenu,
+                onDismissRequest = { showAsrLangMenu = false },
+              ) {
+                if (isAutoDetectOnly) {
+                  DropdownMenuItem(
+                    text = {
+                      Column {
+                        Text(
+                          text = stringResource(R.string.asr_language_auto_detect),
+                          fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                          text =
+                            stringResource(
+                              R.string.audiotranscribe_asr_auto_detect_runtime_hint,
+                              uiState.asrModelName.ifBlank { "This model" },
+                            ),
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                      }
                     },
-                  modifier = Modifier.clickable(enabled = !uiState.isBusy) {
-                    showAsrLangMenu = true
-                  },
-                ) {
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                  ) {
-                    Column {
-                      Text(
-                        text = stringResource(R.string.audiotranscribe_asr_language_label),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    trailingIcon = {
+                      Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
                       )
-                      Text(
-                        text = activeLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium,
-                        color =
-                          if (!isAuto && uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                          } else {
-                            MaterialTheme.colorScheme.onSurface
-                          },
-                      )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    onClick = {
+                      showAsrLangMenu = false
+                      onShowAutoDetectOnlyInfo()
+                    },
+                  )
+                  HorizontalDivider()
+                  uiState.quickSwitchForcingAsrModels.forEach { forcingModel ->
+                    DropdownMenuItem(
+                      text = {
+                        Text(
+                          stringResource(
+                            R.string.audiotranscribe_switch_to_forcing_model,
+                            forcingModel.name,
+                          )
+                        )
+                      },
+                      onClick = {
+                        showAsrLangMenu = false
+                        onSwitchToForcingAsrModel(forcingModel)
+                      },
+                    )
                   }
-                }
-                DropdownMenu(
-                  expanded = showAsrLangMenu,
-                  onDismissRequest = { showAsrLangMenu = false },
-                ) {
-                  if (uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED) {
+                  DropdownMenuItem(
+                    text = {
+                      Text(
+                        stringResource(
+                          R.string.audiotranscribe_switch_to_forcing_model,
+                          stringResource(R.string.asr_engine_system_default),
+                        )
+                      )
+                    },
+                    onClick = {
+                      showAsrLangMenu = false
+                      onSwitchToSystemDefaultAsr()
+                    },
+                  )
+                  HorizontalDivider()
+                  DropdownMenuItem(
+                    text = { Text(stringResource(R.string.livechat_switch_asr_model_button)) },
+                    onClick = {
+                      showAsrLangMenu = false
+                      onChooseAsrModel()
+                    },
+                  )
+                } else {
+                  if (isAutoOrForced) {
                     DropdownMenuItem(
                       text = { Text(stringResource(R.string.asr_language_auto_detect)) },
                       trailingIcon = {
                         if (isAuto) {
-                          Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                          Icon(
+                            Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                          )
                         }
                       },
                       onClick = {
@@ -650,7 +970,7 @@ private fun SetupAndControlsCard(
                     DropdownMenuItem(
                       text = {
                         Text(
-                          if (uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED) {
+                          if (isAutoOrForced) {
                             stringResource(
                               R.string.audiotranscribe_force_language_label,
                               getLanguageName(lang),
@@ -662,7 +982,11 @@ private fun SetupAndControlsCard(
                       },
                       trailingIcon = {
                         if (isCurrentForced) {
-                          Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                          Icon(
+                            Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                          )
                         }
                       },
                       onClick = {
@@ -671,6 +995,14 @@ private fun SetupAndControlsCard(
                       },
                     )
                   }
+                  HorizontalDivider()
+                  DropdownMenuItem(
+                    text = { Text(stringResource(R.string.livechat_switch_asr_model_button)) },
+                    onClick = {
+                      showAsrLangMenu = false
+                      onChooseAsrModel()
+                    },
+                  )
                 }
               }
             }

@@ -25,6 +25,9 @@ import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.RuntimeType
 import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** Canonical model identifiers for ASR engines. */
 object AsrModelIdentifier {
@@ -391,6 +394,13 @@ object AsrModelRegistry {
 
   private val allowlistLock = Any()
   private var allowlistAsrModels: List<Model> = emptyList()
+  private val _allowlistModelsFlow = MutableStateFlow<List<Model>>(emptyList())
+
+  /**
+   * Observable stream of supplementary `.litertlm` ASR models registered from the active
+   * allowlist.
+   */
+  val allowlistModelsFlow: StateFlow<List<Model>> = _allowlistModelsFlow.asStateFlow()
 
   /**
    * Allowlist-declared languages (`asrConfig.languages`) of every registered ASR model, keyed by
@@ -411,20 +421,25 @@ object AsrModelRegistry {
    * entry declares replace the built-in language lists.
    */
   fun registerAllowlistModels(models: List<Model>) {
-    synchronized(allowlistLock) {
-      allowlistAsrModels = models.filter {
-        it.modelType == ModelType.ASR && it.backendSpec.runtimeType == RuntimeType.LITERT_LM
-      }
-      allowlistAsrLanguages = buildMap {
-        for (model in models) {
-          if (model.modelType != ModelType.ASR) continue
-          val languages = model.asrProfile?.languages.orEmpty()
-          if (languages.isEmpty()) continue
-          if (model.modelId.isNotEmpty()) put(model.modelId, languages)
-          if (model.name.isNotEmpty()) put(model.name, languages)
+    val filtered =
+      synchronized(allowlistLock) {
+        val litertModels =
+          models.filter {
+            it.modelType == ModelType.ASR && it.backendSpec.runtimeType == RuntimeType.LITERT_LM
+          }
+        allowlistAsrModels = litertModels
+        allowlistAsrLanguages = buildMap {
+          for (model in models) {
+            if (model.modelType != ModelType.ASR) continue
+            val languages = model.asrProfile?.languages.orEmpty()
+            if (languages.isEmpty()) continue
+            if (model.modelId.isNotEmpty()) put(model.modelId, languages)
+            if (model.name.isNotEmpty()) put(model.name, languages)
+          }
         }
+        litertModels
       }
-    }
+    _allowlistModelsFlow.value = filtered
   }
 
   /**

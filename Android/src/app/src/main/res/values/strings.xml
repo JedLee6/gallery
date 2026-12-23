@@ -2473,6 +2473,11 @@
   <string name="livechat_switch_asr_model_button" translatable="true" description="Button label to open ASR model selection. [CHAR_LIMIT=25]">Switch ASR model</string>
   <string name="audiotranscribe_force_language_label" translatable="true" description="Label showing a forced ASR language in Transcribe &amp; Translation. [CHAR_LIMIT=35]">Force: %1$s</string>
   <string name="audiotranscribe_auto_only_badge" translatable="true" description="Badge text when selected ASR model in Transcribe &amp; Translation always auto-detects. [CHAR_LIMIT=30]">Auto-detect only</string>
+  <string name="audiotranscribe_asr_auto_detect_runtime_hint" translatable="true" description="Menu hint explaining why the active ASR model always auto-detects language. [CHAR_LIMIT=95]">%1$s always auto-detects in this runtime</string>
+  <string name="audiotranscribe_switch_to_forcing_model" translatable="true" description="Menu action switching directly to an ASR model that can force a specific language. [CHAR_LIMIT=60]">Use %1$s (Force language)</string>
+  <string name="audiotranscribe_show_video" translatable="true" description="Button label to show the collapsed video player. [CHAR_LIMIT=20]">Show video</string>
+  <string name="audiotranscribe_hide_video" translatable="true" description="Content description for button that collapses the video player. [CHAR_LIMIT=25]">Hide video</string>
+  <string name="audiotranscribe_toggle_video_size" translatable="true" description="Content description for toggling compact vs expanded video preview height. [CHAR_LIMIT=30]">Toggle video size</string>
 
   <!-- Audio Live Caption -->
   <string name="livecaption_task_title" translatable="true" description="Title of the Audio Live Caption task shown on the home screen. [CHAR_LIMIT=32]">Audio Live Caption</string>

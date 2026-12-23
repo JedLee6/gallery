@@ -222,7 +222,8 @@ constructor(
       combine(
           asrSettingsRepository.selectedModelId,
           asrSettingsRepository.selectedLanguageCode,
-        ) { modelId, lang ->
+          AsrModelRegistry.allowlistModelsFlow,
+        ) { modelId, lang, _ ->
           modelId to lang
         }
         .distinctUntilChanged()
