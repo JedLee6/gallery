@@ -66,6 +66,8 @@ internal interface AudioTranscribing : AutoCloseable {
   fun discardStream(): AudioTranscriberResult? = finishStream()
 
   fun prewarm()
+
+  fun setLanguageCode(languageCode: String) {}
 }
 
 /** Default adapter routing calls to the MediaPipe [AudioTranscriber] instance. */
@@ -243,6 +245,7 @@ internal constructor(
           cur.modelFingerprint == fingerprint &&
           _status.value !is AsrServiceStatus.Failed
       if (isReusable) {
+        cur.audioTranscriber.setLanguageCode(config.languageCode)
         val next =
           cur.copy(inFlightPrepare = null, preparedConfig = config, cachedModel = modelMetadata)
         if (engineState.compareAndSet(cur, next)) {
@@ -296,6 +299,7 @@ internal constructor(
         modelFile = modelFile,
         cacheDir = cacheDir,
         candidateBackends = candidateBackends,
+        languageCode = config.languageCode,
         currentGeneration = currentGeneration,
       )
     }
@@ -354,6 +358,7 @@ internal constructor(
         modelFile = modelFile,
         cacheDir = cacheDir,
         candidateBackends = candidateBackends,
+        languageCode = config.languageCode,
         currentGeneration = currentGeneration,
       )
     }
@@ -364,6 +369,7 @@ internal constructor(
     modelFile: File,
     cacheDir: File,
     candidateBackends: List<Delegate>,
+    languageCode: String,
     currentGeneration: Long,
   ): AudioTranscribing {
     for (delegate in candidateBackends) {
@@ -374,6 +380,7 @@ internal constructor(
       try {
         return withContext(engineDispatcher) {
           val instance = genericLlmTranscriberFactory(modelFile, cacheDir, delegate)
+          instance.setLanguageCode(languageCode)
           if (
             !currentCoroutineContext().isActive ||
               engineState.get().prepareGeneration != currentGeneration

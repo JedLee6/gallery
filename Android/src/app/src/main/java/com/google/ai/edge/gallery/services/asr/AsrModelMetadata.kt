@@ -26,11 +26,36 @@ object AsrDefaults {
   /** Default BCP-47 language code for ASR recognition. */
   const val LANGUAGE_CODE = "en-US"
 
+  /** Special language code meaning the ASR model auto-detects the spoken language. */
+  const val AUTO_DETECT_LANGUAGE_CODE = "auto"
+
+  /** Returns whether [code] selects automatic language detection rather than forcing a language. */
+  fun isAutoDetectLanguageCode(code: String?): Boolean =
+    code.isNullOrBlank() || code.equals(AUTO_DETECT_LANGUAGE_CODE, ignoreCase = true)
+
   /** Whether interim (partial) transcription hypotheses are shown by default. */
   const val SHOW_INTERIM_RESULTS = true
 
   /** Default accelerator for on-device ASR models that support hardware acceleration. */
   val BACKEND: Accelerator = Accelerator.GPU
+}
+
+/** How language selection behaves for a particular ASR model/runtime. */
+enum class AsrLanguageControlMode {
+  /** Engine requires a single explicit spoken language (e.g. ML Kit Basic, System ASR). */
+  FORCED_SINGLE,
+
+  /**
+   * Model supports both Auto-detect and forcing a specific spoken language at inference time
+   * (e.g. Granite Speech 5.0 2B).
+   */
+  AUTO_OR_FORCED,
+
+  /**
+   * Model and/or runtime always perform built-in automatic language detection and do not accept a
+   * forced language override (e.g. Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3, ML Kit Advanced).
+   */
+  AUTO_DETECT_ONLY,
 }
 
 /**
@@ -52,6 +77,8 @@ object AsrDefaults {
  *   system-managed engines).
  * @property preferredBackend Default hardware execution target for this model when the caller does
  *   not specify an explicit backend override (`null` for system-managed engines).
+ * @property languageControlMode Whether this model forces a single language, supports toggling
+ *   between auto-detect and forced language, or only supports auto-detection.
  */
 data class AsrModelMetadata(
   val name: String,
@@ -64,4 +91,10 @@ data class AsrModelMetadata(
   val hasFixedLanguageList: Boolean = false,
   val supportedAccelerators: List<Accelerator> = emptyList(),
   val preferredBackend: Accelerator? = null,
+  val languageControlMode: AsrLanguageControlMode =
+    if (isLanguageAutoDetected) {
+      AsrLanguageControlMode.AUTO_DETECT_ONLY
+    } else {
+      AsrLanguageControlMode.FORCED_SINGLE
+    },
 )

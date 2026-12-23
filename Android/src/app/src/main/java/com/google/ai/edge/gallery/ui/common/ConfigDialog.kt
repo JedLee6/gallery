@@ -129,6 +129,7 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.data.BooleanSwitchConfig
 import com.google.ai.edge.gallery.data.BottomSheetSelectorConfig
 import com.google.ai.edge.gallery.data.BottomSheetSelectorItem
@@ -1280,9 +1281,10 @@ private fun AudioLanguageDropdownSection(
   }
 
   var expanded by remember { mutableStateOf(false) }
+  val autoDetectLabel = stringResource(R.string.asr_language_auto_detect)
   val selectedDisplayName =
-    remember(dropdown.selectedLanguageCode) {
-      formatLanguageDisplayName(dropdown.selectedLanguageCode)
+    remember(dropdown.selectedLanguageCode, autoDetectLabel) {
+      formatLanguageDisplayName(dropdown.selectedLanguageCode, autoDetectLabel)
     }
 
   Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1336,7 +1338,9 @@ private fun AudioLanguageDropdownSection(
         val disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
         for (item in dropdown.items) {
           val languageName =
-            remember(item.languageCode) { formatLanguageDisplayName(item.languageCode) }
+            remember(item.languageCode, autoDetectLabel) {
+              formatLanguageDisplayName(item.languageCode, autoDetectLabel)
+            }
           val isCurrent = item.isSelected
           val statusLine =
             if (dropdown.supportsPerLanguageDownload) {
@@ -1638,8 +1642,12 @@ private fun resolveVoiceItemLabel(item: ConfigTtsVoiceItemUiState): String {
   return item.displayName.ifEmpty { item.id }
 }
 
-private fun formatLanguageDisplayName(languageCode: String): String {
+private fun formatLanguageDisplayName(
+  languageCode: String,
+  autoDetectLabel: String = "Auto-detect",
+): String {
   if (languageCode.isBlank()) return ""
+  if (AsrDefaults.isAutoDetectLanguageCode(languageCode)) return autoDetectLabel
   val locale = Locale.forLanguageTag(languageCode)
   return locale.getDisplayName(Locale.getDefault()).ifEmpty { languageCode }
 }

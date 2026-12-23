@@ -52,7 +52,9 @@ import com.google.ai.edge.gallery.di.DefaultDispatcher
 import com.google.ai.edge.gallery.di.IoDispatcher
 import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrService
 import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
@@ -131,9 +133,9 @@ constructor(
     }
     viewModelScope.launch {
       asrSettingsRepository.selectedLanguageCode.collect { code ->
-        val trimmed = code.ifBlank { "en-US" }
+        val trimmed = code.ifBlank { AsrDefaults.LANGUAGE_CODE }
         if (trimmed != _uiState.value.asrLanguageCode) {
-          _uiState.update { it.copy(asrLanguageCode = trimmed) }
+          syncAsrEngineMetadata()
           prepareAsrEngine()
         }
       }
@@ -193,27 +195,51 @@ constructor(
     val metadata = AsrModelRegistry.metadataFor(engineType)
     val displayName =
       model?.displayName?.ifEmpty { model.name } ?: metadata.name
+    val controlMode = AsrModelRegistry.languageControlMode(modelId, model)
     val localeTags =
       model?.let { AsrModelRegistry.supportedLanguages(it) }.orEmpty().ifEmpty {
-        AsrModelRegistry.supportedLanguages(engineType)
+        if (engineType == AsrEngineType.SYSTEM_DEFAULT) {
+          AsrModelRegistry.MLKIT_ADVANCED_SUPPORTED_LOCALES
+        } else {
+          AsrModelRegistry.supportedLanguages(engineType)
+        }
       }
     val languageList =
-      if (metadata.isLanguageAutoDetected || localeTags.isEmpty()) {
+      if (controlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY || localeTags.isEmpty()) {
         emptyList()
       } else {
         mapEngineLocalesToLanguages(localeTags)
       }
-    val currentCode = _uiState.value.asrLanguageCode
+    val rawCode = asrSettingsRepository.selectedLanguageCode.value
     val resolvedCode =
-      if (languageList.isNotEmpty() && languageList.none { it.toLocale().toLanguageTag() == currentCode }) {
-        languageList.first().toLocale().toLanguageTag()
-      } else {
-        currentCode
+      when {
+        controlMode == AsrLanguageControlMode.AUTO_OR_FORCED -> {
+          if (AsrDefaults.isAutoDetectLanguageCode(rawCode)) {
+            AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
+          } else if (languageList.any { it.toLocale().toLanguageTag().equals(rawCode, true) }) {
+            rawCode
+          } else {
+            AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
+          }
+        }
+        controlMode == AsrLanguageControlMode.FORCED_SINGLE -> {
+          if (
+            AsrDefaults.isAutoDetectLanguageCode(rawCode) ||
+              (languageList.isNotEmpty() &&
+                languageList.none { it.toLocale().toLanguageTag().equals(rawCode, true) })
+          ) {
+            languageList.firstOrNull()?.toLocale()?.toLanguageTag() ?: AsrDefaults.LANGUAGE_CODE
+          } else {
+            rawCode
+          }
+        }
+        else -> AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
       }
     _uiState.update {
       it.copy(
         asrModelName = displayName,
         asrEngineType = engineType,
+        asrLanguageControlMode = controlMode,
         availableAsrLanguages = languageList,
         asrLanguageCode = resolvedCode,
       )
@@ -263,7 +289,17 @@ constructor(
       return null to SpeechEngineErrorCause.NOT_SUPPORTED
     }
     return try {
-      val languageTag = _uiState.value.asrLanguageCode.ifBlank { "en-US" }
+      val controlMode = _uiState.value.asrLanguageControlMode
+      val rawLanguageTag = _uiState.value.asrLanguageCode
+      val languageTag =
+        if (
+          controlMode != AsrLanguageControlMode.AUTO_OR_FORCED &&
+            AsrDefaults.isAutoDetectLanguageCode(rawLanguageTag)
+        ) {
+          AsrDefaults.LANGUAGE_CODE
+        } else {
+          rawLanguageTag.ifBlank { AsrDefaults.LANGUAGE_CODE }
+        }
       val cause = checkEngineAndLanguageCause(engineType, modelId, service, languageTag)
       if (cause != null) {
         return null to cause
@@ -329,9 +365,12 @@ constructor(
   }
 
   fun onAsrLanguageSelected(language: Language) {
-    val tag = language.toLocale().toLanguageTag()
-    asrSettingsRepository.setSelectedLanguageCode(tag)
-    _uiState.update { it.copy(asrLanguageCode = tag) }
+    onAsrLanguageCodeSelected(language.toLocale().toLanguageTag())
+  }
+
+  fun onAsrLanguageCodeSelected(languageCode: String) {
+    asrSettingsRepository.setSelectedLanguageCode(languageCode)
+    syncAsrEngineMetadata()
     prepareAsrEngine()
   }
 

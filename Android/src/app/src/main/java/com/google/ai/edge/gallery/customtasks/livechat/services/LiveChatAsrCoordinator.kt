@@ -29,7 +29,9 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.asrRecord
 import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
 import com.google.ai.edge.gallery.data.supplementary.SpeechModality
 import com.google.ai.edge.gallery.data.supplementary.toSpeechEngineErrorCause
+import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrRecordingOptions
 import com.google.ai.edge.gallery.services.asr.AsrService
@@ -82,7 +84,17 @@ private suspend fun LiveChatViewModel.prepareSelectedAsrEngine():
     return null to SpeechEngineErrorCause.NOT_SUPPORTED
   }
   return try {
-    val languageTag = asrSettingsRepository.selectedLanguageCode.value.ifBlank { "en-US" }
+    val rawLanguageTag = asrSettingsRepository.selectedLanguageCode.value
+    val controlMode = uiState.value.asrLanguageControlMode
+    val languageTag =
+      if (
+        controlMode != AsrLanguageControlMode.AUTO_OR_FORCED &&
+          AsrDefaults.isAutoDetectLanguageCode(rawLanguageTag)
+      ) {
+        AsrDefaults.LANGUAGE_CODE
+      } else {
+        rawLanguageTag.ifBlank { AsrDefaults.LANGUAGE_CODE }
+      }
     val cause = selectedAsrEngineErrorCause(engineType, service, languageTag)
     if (cause != null) {
       return null to cause

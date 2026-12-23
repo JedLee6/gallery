@@ -53,6 +53,8 @@ import com.google.ai.edge.gallery.customtasks.livechat.services.startStreamingTt
 import com.google.ai.edge.gallery.customtasks.livechat.services.stopAsrForTurnSubmission
 import com.google.ai.edge.gallery.customtasks.livechat.services.stopTtsPlayback
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.mapEngineLocalesToLanguages
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.PreparedTtsKeys
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.ChatSessionRepository
@@ -63,9 +65,12 @@ import com.google.ai.edge.gallery.di.ApplicationScope
 import com.google.ai.edge.gallery.di.DefaultDispatcher
 import com.google.ai.edge.gallery.di.IoDispatcher
 import com.google.ai.edge.gallery.proto.ChatSessionProto
+import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.runtime.EXTRA_CONTEXT_MULTI_TURN_VISION_SESSION
 import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrService
 import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
@@ -221,7 +226,10 @@ constructor(
           modelId to lang
         }
         .distinctUntilChanged()
-        .collect { prepareAsrEngine() }
+        .collect {
+          syncAsrLanguageMetadata()
+          prepareAsrEngine()
+        }
     }
     viewModelScope.launch {
       combine(
@@ -233,6 +241,67 @@ constructor(
         }
         .distinctUntilChanged()
         .collect { prepareTtsEngine() }
+    }
+  }
+
+  fun setAsrLanguageCode(languageCode: String) {
+    val prev = asrSettingsRepository.selectedLanguageCode.value
+    asrSettingsRepository.setSelectedLanguageCode(languageCode)
+    syncAsrLanguageMetadata()
+    if (
+      prev != languageCode &&
+        _uiState.value.isLiveSessionActive &&
+        _uiState.value.asrLanguageControlMode == AsrLanguageControlMode.FORCED_SINGLE
+    ) {
+      viewModelScope.launch {
+        cancelAsrListening()
+        prepareAsrJob?.join()
+        if (_uiState.value.isLiveSessionActive) {
+          startContinuousAsrListening(clearTranscript = false)
+        }
+      }
+    }
+  }
+
+  private fun syncAsrLanguageMetadata() {
+    val modelId = asrSettingsRepository.selectedModelId.value
+    val engineType = AsrModelRegistry.resolveEngineType(modelId) ?: AsrEngineType.SYSTEM_DEFAULT
+    val model = speechSelectionUseCase.asrModelFor(engineType, modelId)
+    val metadata = AsrModelRegistry.metadataFor(engineType)
+    val displayName =
+      model?.displayName?.ifEmpty { model.name } ?: metadata.name
+    val controlMode = AsrModelRegistry.languageControlMode(modelId, model)
+    val localeTags =
+      model?.let { AsrModelRegistry.supportedLanguages(it) }.orEmpty().ifEmpty {
+        if (engineType == AsrEngineType.SYSTEM_DEFAULT) {
+          AsrModelRegistry.MLKIT_ADVANCED_SUPPORTED_LOCALES
+        } else {
+          AsrModelRegistry.supportedLanguages(engineType)
+        }
+      }
+    val languages =
+      if (controlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY || localeTags.isEmpty()) {
+        emptyList()
+      } else {
+        mapEngineLocalesToLanguages(localeTags)
+      }
+    val rawCode = asrSettingsRepository.selectedLanguageCode.value
+    val resolvedCode =
+      when {
+        controlMode == AsrLanguageControlMode.AUTO_OR_FORCED &&
+          AsrDefaults.isAutoDetectLanguageCode(rawCode) -> AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
+        controlMode == AsrLanguageControlMode.FORCED_SINGLE &&
+          AsrDefaults.isAutoDetectLanguageCode(rawCode) ->
+          languages.firstOrNull()?.toLocale()?.toLanguageTag() ?: AsrDefaults.LANGUAGE_CODE
+        else -> rawCode.ifBlank { AsrDefaults.LANGUAGE_CODE }
+      }
+    _uiState.update {
+      it.copy(
+        asrModelDisplayName = displayName,
+        asrLanguageCode = resolvedCode,
+        asrLanguageControlMode = controlMode,
+        availableAsrLanguages = languages,
+      )
     }
   }
 

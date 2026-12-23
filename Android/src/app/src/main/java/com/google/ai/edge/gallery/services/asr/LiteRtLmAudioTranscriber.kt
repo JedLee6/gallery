@@ -27,6 +27,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult
 import com.google.mediapipe.tasks.core.Delegate
 import java.io.File
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -71,13 +72,19 @@ internal class LiteRtLmAudioTranscriber(
   private val backend: AudioLlmTranscriberBackend,
   private val sampleRateHz: Int = SpeechProcessorAsrService.SAMPLE_RATE_HZ,
   private val maxSegmentSamples: Int = MAX_SEGMENT_SAMPLES,
-  private val prompt: String = DEFAULT_TRANSCRIPTION_PROMPT,
+  private val prompt: String? = null,
+  initialLanguageCode: String = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE,
   private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : AudioTranscribing {
 
+  @Volatile private var forcedLanguageCode: String = initialLanguageCode
   private var bufferedSamples = FloatArray(INITIAL_BUFFER_CAPACITY)
   private var bufferedCount = 0
   private var closed = false
+
+  override fun setLanguageCode(languageCode: String) {
+    forcedLanguageCode = languageCode
+  }
 
   override fun transcribe(audioSamples: FloatArray, endOfStream: Boolean): AudioTranscriberResult {
     if (closed) {
@@ -105,7 +112,8 @@ internal class LiteRtLmAudioTranscriber(
     }
 
     val wavBytes = encodePcm16Wav(segmentSamples, sampleRateHz)
-    val rawTranscript = backend.transcribeWav(wavBytes, prompt)
+    val effectivePrompt = prompt ?: buildTranscriptionPrompt(forcedLanguageCode)
+    val rawTranscript = backend.transcribeWav(wavBytes, effectivePrompt)
     val cleaned = cleanTranscript(rawTranscript)
     if (cleaned.isEmpty()) {
       return emptyResult()
@@ -147,6 +155,22 @@ internal class LiteRtLmAudioTranscriber(
   companion object {
     internal const val DEFAULT_TRANSCRIPTION_PROMPT =
       "transcribe the speech with proper punctuation and capitalization."
+
+    /**
+     * Builds the Granite Speech 5.0 instruction prompt: generic auto-detect when [languageCode] is
+     * `"auto"`/blank, or explicit single-language steering when a BCP-47 language tag is forced.
+     */
+    internal fun buildTranscriptionPrompt(languageCode: String?): String {
+      if (AsrDefaults.isAutoDetectLanguageCode(languageCode)) {
+        return DEFAULT_TRANSCRIPTION_PROMPT
+      }
+      val locale = Locale.forLanguageTag(languageCode!!.trim())
+      val englishLanguageName = locale.getDisplayLanguage(Locale.ENGLISH).trim()
+      if (englishLanguageName.isBlank() || englishLanguageName.equals("und", ignoreCase = true)) {
+        return DEFAULT_TRANSCRIPTION_PROMPT
+      }
+      return "The speech is in $englishLanguageName. Transcribe it exactly with proper punctuation and capitalization; do not translate."
+    }
     internal const val MAX_NUM_TOKENS = 2048
     internal const val MAX_SEGMENT_SAMPLES = 20 * 16_000
     internal const val MIN_SPEECH_SAMPLES = 2_400 // 150 ms at 16 kHz

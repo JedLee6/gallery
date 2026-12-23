@@ -25,6 +25,9 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEng
 import com.google.ai.edge.gallery.data.SpeechEngineError
 import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
 import com.google.ai.edge.gallery.data.SpeechEngineKind
+import com.google.ai.edge.gallery.proto.Language
+import com.google.ai.edge.gallery.services.asr.AsrDefaults
+import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -138,6 +141,10 @@ data class LiveChatUiState(
   val ttsErrorCause: SpeechEngineErrorCause? = null,
   val isSpeechEngineErrorDismissed: Boolean = false,
   val errorMessage: String? = null,
+  val asrModelDisplayName: String = "",
+  val asrLanguageCode: String = AsrDefaults.LANGUAGE_CODE,
+  val asrLanguageControlMode: AsrLanguageControlMode = AsrLanguageControlMode.FORCED_SINGLE,
+  val availableAsrLanguages: List<Language> = emptyList(),
 ) {
   val hasSpeechEngineError: Boolean
     get() =

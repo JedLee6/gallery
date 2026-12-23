@@ -2458,4 +2458,19 @@
   <string name="audiotranscribe_srt_copied" translatable="true" description="Confirmation toast when SRT content is copied. [CHAR_LIMIT=40]">SRT copied to clipboard</string>
   <string name="audiotranscribe_srt_preview_title" translatable="true" description="Title for the SRT export bottom sheet. [CHAR_LIMIT=40]">SubRip (.srt) Subtitles</string>
   <string name="audiotranscribe_preparing_ai_model" translatable="true" description="Status while AI translation model loads. [CHAR_LIMIT=45]">Loading AI model…</string>
+
+  <!-- Forced ASR Language Support -->
+  <string name="asr_language_auto_detect" translatable="true" description="Dropdown label selecting automatic language detection instead of forcing a single language. [CHAR_LIMIT=35]">Auto-detect (automatic)</string>
+  <string name="asr_config_language_note_auto_or_forced" translatable="true" description="Note shown below ASR language selector when the model supports both Auto-detect and forcing a specific language. [CHAR_LIMIT=95]">* Choose Auto-detect or force a specific spoken language.</string>
+  <string name="asr_config_language_note_auto_only_runtime" translatable="true" description="Note shown below ASR languages when the model/runtime only supports automatic detection. [CHAR_LIMIT=105]">* Always detects spoken language automatically in the current runtime.</string>
+  <string name="livechat_asr_language_auto_chip" translatable="true" description="Compact chip label in Live Chat when ASR is set to Auto-detect. [CHAR_LIMIT=28]">ASR: Auto-detect</string>
+  <string name="livechat_asr_language_forced_chip" translatable="true" description="Compact chip label in Live Chat when forcing a specific ASR language. [CHAR_LIMIT=32]">ASR: %1$s (Forced)</string>
+  <string name="livechat_asr_language_single_chip" translatable="true" description="Compact chip label in Live Chat for single-language ASR engines. [CHAR_LIMIT=28]">ASR: %1$s</string>
+  <string name="livechat_asr_language_sheet_title" translatable="true" description="Title of the ASR language selection bottom sheet in Live Chat. [CHAR_LIMIT=45]">Speech recognition language</string>
+  <string name="livechat_asr_language_auto_desc" translatable="true" description="Subtitle under Auto-detect option in ASR language sheet. [CHAR_LIMIT=90]">Let %1$s automatically identify which language you speak.</string>
+  <string name="livechat_asr_language_forced_header" translatable="true" description="Header above list of languages users can force for ASR. [CHAR_LIMIT=40]">Force a specific language</string>
+  <string name="livechat_asr_language_auto_only_notice" translatable="true" description="Explanation shown when selected ASR model only supports automatic language detection in current runtime. [CHAR_LIMIT=280]">%1$s always uses built-in automatic language detection in this runtime (Qwen3-ASR and Parakeet do not expose a forced-language option in MediaPipe AudioTranscriber). Switch to Granite Speech 5.0 2B, ML Kit ASR (Basic), or System Default to force a specific language.</string>
+  <string name="livechat_switch_asr_model_button" translatable="true" description="Button label to open ASR model selection. [CHAR_LIMIT=25]">Switch ASR model</string>
+  <string name="audiotranscribe_force_language_label" translatable="true" description="Label showing a forced ASR language in Transcribe &amp; Translation. [CHAR_LIMIT=35]">Force: %1$s</string>
+  <string name="audiotranscribe_auto_only_badge" translatable="true" description="Badge text when selected ASR model in Transcribe &amp; Translation always auto-detects. [CHAR_LIMIT=30]">Auto-detect only</string>
 </resources>

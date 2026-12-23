@@ -30,6 +30,7 @@ import com.google.ai.edge.gallery.data.supplementary.SpeechSelectionUseCase
 import com.google.ai.edge.gallery.data.supplementary.SpeechUnavailabilityReason
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import com.google.ai.edge.gallery.services.asr.AsrModelIdentifier
 import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrServiceStatus
@@ -462,15 +463,23 @@ private fun buildAsrLanguageDropdown(
     selectedAsrModel?.let { AsrModelRegistry.engineTypeForModelId(it.modelId) }
       ?: selectedAsrEngineType
   val metadata = AsrModelRegistry.metadataFor(builtInEngine)
+  val controlMode =
+    if (isSystemDefaultAsr) {
+      AsrLanguageControlMode.FORCED_SINGLE
+    } else {
+      AsrModelRegistry.languageControlMode(selectedAsrModelId, selectedAsrModel)
+    }
 
-  val isAutoDetectModel = !isSystemDefaultAsr && metadata.isLanguageAutoDetected
-
-  val languageCodes: List<String> =
+  val baseLanguageCodes: List<String> =
     when {
       isSystemDefaultAsr || AsrModelIdentifier.isSystemEngine(metadata.modelId) ->
         (listOf(AsrDefaults.LANGUAGE_CODE) +
             AsrModelRegistry.MLKIT_ADVANCED_SUPPORTED_LOCALES +
-            listOfNotNull(selectedAsrLanguageCode.takeIf { it.isNotEmpty() }))
+            listOfNotNull(
+              selectedAsrLanguageCode.takeIf {
+                it.isNotEmpty() && !AsrDefaults.isAutoDetectLanguageCode(it)
+              }
+            ))
           .distinct()
       metadata.hasFixedLanguageList ->
         selectedAsrModel?.let { AsrModelRegistry.supportedLanguages(it) }?.ifEmpty { null }
@@ -485,19 +494,37 @@ private fun buildAsrLanguageDropdown(
         }
     }.filterNot(String::isPseudoLocale)
 
-  val supportsPerLanguageDownload = metadata.installsLanguagePacks
-  val isSelectionEnabled = !isAutoDetectModel
-  val descriptionRes =
-    if (isAutoDetectModel) {
-      R.string.asr_config_language_note_auto_detect
+  val languageCodes: List<String> =
+    if (controlMode == AsrLanguageControlMode.AUTO_OR_FORCED) {
+      (listOf(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE) + baseLanguageCodes).distinct()
     } else {
-      R.string.asr_config_language_note_single
+      baseLanguageCodes
+    }
+
+  val supportsPerLanguageDownload = metadata.installsLanguagePacks
+  val isSelectionEnabled = controlMode != AsrLanguageControlMode.AUTO_DETECT_ONLY
+  val descriptionRes =
+    when (controlMode) {
+      AsrLanguageControlMode.AUTO_DETECT_ONLY ->
+        if (builtInEngine == AsrEngineType.SPEECH_PROCESSOR) {
+          R.string.asr_config_language_note_auto_only_runtime
+        } else {
+          R.string.asr_config_language_note_auto_detect
+        }
+      AsrLanguageControlMode.AUTO_OR_FORCED -> R.string.asr_config_language_note_auto_or_forced
+      AsrLanguageControlMode.FORCED_SINGLE -> R.string.asr_config_language_note_single
     }
 
   val effectiveLanguageCode =
-    selectedAsrLanguageCode.takeIf { it.isNotEmpty() && it in languageCodes }
-      ?: languageCodes.firstOrNull()
-      ?: AsrDefaults.LANGUAGE_CODE
+    when {
+      controlMode == AsrLanguageControlMode.AUTO_OR_FORCED &&
+        AsrDefaults.isAutoDetectLanguageCode(selectedAsrLanguageCode) ->
+        AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
+      selectedAsrLanguageCode.isNotEmpty() && selectedAsrLanguageCode in languageCodes ->
+        selectedAsrLanguageCode
+      controlMode == AsrLanguageControlMode.AUTO_OR_FORCED -> AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
+      else -> languageCodes.firstOrNull() ?: AsrDefaults.LANGUAGE_CODE
+    }
 
   val items = languageCodes.mapNotNull { code ->
     val packStatus =

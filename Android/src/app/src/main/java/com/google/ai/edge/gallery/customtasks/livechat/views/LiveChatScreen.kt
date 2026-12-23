@@ -27,6 +27,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,9 +52,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
@@ -61,17 +66,22 @@ import androidx.compose.material.icons.rounded.SubtitlesOff
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -117,7 +127,11 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
 import com.google.ai.edge.gallery.customtasks.livechat.models.liveChatInitSteps
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.getLanguageName
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
 import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.services.asr.AsrDefaults
+import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import com.google.ai.edge.gallery.ui.common.CameraAccessDeniedOverlay
 import com.google.ai.edge.gallery.ui.common.LiveCameraView
 import com.google.ai.edge.gallery.ui.common.OnAppBackgroundedEffect
@@ -147,6 +161,7 @@ fun LiveChatScreen(
   bottomPadding: Dp,
   uiState: LiveChatUiState,
   viewModel: LiveChatViewModel,
+  onChooseAsrModel: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val micPermission = rememberPermissionAccessState(PermissionAccessKind.MICROPHONE)
@@ -155,6 +170,7 @@ fun LiveChatScreen(
 
   var showTextInput by rememberSaveable { mutableStateOf(false) }
   var showSubtitles by rememberSaveable { mutableStateOf(true) }
+  var showAsrLanguageSheet by rememberSaveable { mutableStateOf(false) }
   var textDraft by rememberSaveable { mutableStateOf("") }
   var isCameraDeniedInView by remember { mutableStateOf(false) }
   var autoStartedForModel by remember { mutableStateOf(false) }
@@ -466,6 +482,15 @@ fun LiveChatScreen(
           )
         }
 
+        // Compact ASR language / Auto-detect vs Forced Language pill.
+        LiveChatAsrLanguagePill(
+          uiState = uiState,
+          overCamera = isCameraActive,
+          onClick = { showAsrLanguageSheet = true },
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+
         // Bottom Voice & Camera Control Dock.
         LiveChatControlDock(
           uiState = uiState,
@@ -507,6 +532,256 @@ fun LiveChatScreen(
           asrReadiness = uiState.asrReadiness,
           ttsReadiness = uiState.ttsReadiness,
         )
+      }
+    }
+
+    if (showAsrLanguageSheet) {
+      LiveChatAsrLanguageSheet(
+        uiState = uiState,
+        onSelectAutoDetect = {
+          viewModel.setAsrLanguageCode(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE)
+          showAsrLanguageSheet = false
+        },
+        onSelectForcedLanguage = { code ->
+          viewModel.setAsrLanguageCode(code)
+          showAsrLanguageSheet = false
+        },
+        onSwitchAsrModel = {
+          showAsrLanguageSheet = false
+          onChooseAsrModel()
+        },
+        onDismiss = { showAsrLanguageSheet = false },
+      )
+    }
+  }
+}
+
+@Composable
+private fun LiveChatAsrLanguagePill(
+  uiState: LiveChatUiState,
+  overCamera: Boolean,
+  onClick: () -> Unit,
+) {
+  val chipLabel =
+    when (uiState.asrLanguageControlMode) {
+      AsrLanguageControlMode.AUTO_DETECT_ONLY -> stringResource(R.string.audiotranscribe_auto_only_badge)
+      AsrLanguageControlMode.AUTO_OR_FORCED ->
+        if (AsrDefaults.isAutoDetectLanguageCode(uiState.asrLanguageCode)) {
+          stringResource(R.string.livechat_asr_language_auto_chip)
+        } else {
+          val langName =
+            uiState.availableAsrLanguages
+              .firstOrNull { it.toLocale().toLanguageTag().equals(uiState.asrLanguageCode, true) }
+              ?.let { getLanguageName(it) } ?: uiState.asrLanguageCode
+          stringResource(R.string.livechat_asr_language_forced_chip, langName)
+        }
+      AsrLanguageControlMode.FORCED_SINGLE -> {
+        val langName =
+          uiState.availableAsrLanguages
+            .firstOrNull { it.toLocale().toLanguageTag().equals(uiState.asrLanguageCode, true) }
+            ?.let { getLanguageName(it) } ?: uiState.asrLanguageCode
+        stringResource(R.string.livechat_asr_language_single_chip, langName)
+      }
+    }
+  val isForcedActive =
+    uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED &&
+      !AsrDefaults.isAutoDetectLanguageCode(uiState.asrLanguageCode)
+
+  Surface(
+    onClick = onClick,
+    shape = CircleShape,
+    color =
+      when {
+        isForcedActive -> MaterialTheme.colorScheme.secondaryContainer
+        overCamera -> Color.Black.copy(alpha = 0.60f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+      },
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          if (isForcedActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+          else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+      ),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Language,
+        contentDescription = null,
+        tint =
+          when {
+            isForcedActive -> MaterialTheme.colorScheme.primary
+            overCamera -> Color.White
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+          },
+        modifier = Modifier.size(15.dp),
+      )
+      Text(
+        text = chipLabel,
+        style = MaterialTheme.typography.labelMedium,
+        color =
+          when {
+            isForcedActive -> MaterialTheme.colorScheme.onSecondaryContainer
+            overCamera -> Color.White
+            else -> MaterialTheme.colorScheme.onSurface
+          },
+      )
+      Icon(
+        imageVector = Icons.Rounded.ExpandMore,
+        contentDescription = null,
+        tint =
+          when {
+            overCamera && !isForcedActive -> Color.White.copy(alpha = 0.8f)
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+          },
+        modifier = Modifier.size(15.dp),
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LiveChatAsrLanguageSheet(
+  uiState: LiveChatUiState,
+  onSelectAutoDetect: () -> Unit,
+  onSelectForcedLanguage: (String) -> Unit,
+  onSwitchAsrModel: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = stringResource(R.string.livechat_asr_language_sheet_title),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+      )
+      if (uiState.asrModelDisplayName.isNotBlank()) {
+        Text(
+          text = uiState.asrModelDisplayName,
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+        )
+      }
+
+      if (uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY) {
+        Surface(
+          color = MaterialTheme.colorScheme.surfaceContainerHigh,
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text =
+              stringResource(
+                R.string.livechat_asr_language_auto_only_notice,
+                uiState.asrModelDisplayName.ifBlank { "This model" },
+              ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(14.dp),
+          )
+        }
+        FilledTonalButton(onClick = onSwitchAsrModel, modifier = Modifier.fillMaxWidth()) {
+          Text(stringResource(R.string.livechat_switch_asr_model_button))
+        }
+      } else {
+        if (uiState.asrLanguageControlMode == AsrLanguageControlMode.AUTO_OR_FORCED) {
+          val isAuto = AsrDefaults.isAutoDetectLanguageCode(uiState.asrLanguageCode)
+          Surface(
+            onClick = onSelectAutoDetect,
+            shape = RoundedCornerShape(14.dp),
+            color =
+              if (isAuto) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+              else MaterialTheme.colorScheme.surfaceContainerLow,
+            border =
+              BorderStroke(
+                1.dp,
+                if (isAuto) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+              ),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = stringResource(R.string.asr_language_auto_detect),
+                  style = MaterialTheme.typography.bodyLarge,
+                  fontWeight = if (isAuto) FontWeight.SemiBold else FontWeight.Medium,
+                )
+                Text(
+                  text =
+                    stringResource(
+                      R.string.livechat_asr_language_auto_desc,
+                      uiState.asrModelDisplayName.ifBlank { "ASR" },
+                    ),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              if (isAuto) {
+                Icon(
+                  imageVector = Icons.Rounded.Check,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
+          }
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+          Text(
+            text = stringResource(R.string.livechat_asr_language_forced_header),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+          items(uiState.availableAsrLanguages) { lang ->
+            val tag = lang.toLocale().toLanguageTag()
+            val selected =
+              !AsrDefaults.isAutoDetectLanguageCode(uiState.asrLanguageCode) &&
+                tag.equals(uiState.asrLanguageCode, ignoreCase = true)
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .clickable { onSelectForcedLanguage(tag) }
+                  .padding(horizontal = 14.dp, vertical = 12.dp),
+            ) {
+              Text(
+                text = getLanguageName(lang),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color =
+                  if (selected) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.onSurface,
+              )
+              if (selected) {
+                Icon(
+                  imageVector = Icons.Rounded.Check,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+              }
+            }
+          }
+        }
       }
     }
   }

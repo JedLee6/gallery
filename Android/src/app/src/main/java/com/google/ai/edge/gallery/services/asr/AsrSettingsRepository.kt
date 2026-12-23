@@ -114,13 +114,25 @@ open class AsrSettingsRepository(
     update { builder ->
       builder.selectedModelId = AsrModelRegistry.modelId(engineType)
       builder.isExplicitlySelected = true
-      when {
-        metadata.isLanguageAutoDetected -> {
+      when (metadata.languageControlMode) {
+        AsrLanguageControlMode.AUTO_DETECT_ONLY -> {
           builder.selectedLanguageCode = AsrDefaults.LANGUAGE_CODE
         }
-        supportedLanguages.isNotEmpty() &&
-          languageCodeOf(builder.selectedLanguageCode) !in supportedLanguages -> {
-          builder.selectedLanguageCode = supportedLanguages.first()
+        AsrLanguageControlMode.AUTO_OR_FORCED -> {
+          val cur = languageCodeOf(builder.selectedLanguageCode)
+          if (!AsrDefaults.isAutoDetectLanguageCode(cur) && cur !in supportedLanguages) {
+            builder.selectedLanguageCode = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
+          }
+        }
+        AsrLanguageControlMode.FORCED_SINGLE -> {
+          val cur = languageCodeOf(builder.selectedLanguageCode)
+          if (
+            AsrDefaults.isAutoDetectLanguageCode(cur) ||
+              (supportedLanguages.isNotEmpty() && cur !in supportedLanguages)
+          ) {
+            builder.selectedLanguageCode =
+              supportedLanguages.firstOrNull() ?: AsrDefaults.LANGUAGE_CODE
+          }
         }
       }
     }
@@ -130,7 +142,9 @@ open class AsrSettingsRepository(
    * Updates the selected supplementary ASR [model] and marks the selection as explicit.
    *
    * Delegates to [setSelectedEngineType] when [model] maps to a known [AsrEngineType]. If the
-   * current language is not supported by [model], switches to the first language [model] supports.
+   * current language is not supported by [model], switches to the first language [model] supports,
+   * or defaults to [AsrDefaults.AUTO_DETECT_LANGUAGE_CODE] for models supporting both auto-detect
+   * and forced languages (such as Granite Speech 5.0 2B).
    */
   fun setSelectedModel(model: Model) {
     val engineType = AsrModelRegistry.engineTypeForModelId(model.modelId)
@@ -140,14 +154,36 @@ open class AsrSettingsRepository(
     }
     val supportedLanguages = AsrModelRegistry.supportedLanguages(model)
     val identifier = model.name.ifEmpty { model.modelId }
+    val controlMode = AsrModelRegistry.languageControlMode(identifier, model)
+    val prevIdentifier = _selectedModelId.value
     update { builder ->
       builder.selectedModelId = identifier
       builder.isExplicitlySelected = true
-      if (
-        supportedLanguages.isNotEmpty() &&
-          languageCodeOf(builder.selectedLanguageCode) !in supportedLanguages
-      ) {
-        builder.selectedLanguageCode = supportedLanguages.first()
+      when (controlMode) {
+        AsrLanguageControlMode.AUTO_OR_FORCED -> {
+          val cur = languageCodeOf(builder.selectedLanguageCode)
+          if (prevIdentifier != identifier || (!AsrDefaults.isAutoDetectLanguageCode(cur) && cur !in supportedLanguages)) {
+            builder.selectedLanguageCode = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
+          }
+        }
+        AsrLanguageControlMode.FORCED_SINGLE -> {
+          val cur = languageCodeOf(builder.selectedLanguageCode)
+          if (
+            AsrDefaults.isAutoDetectLanguageCode(cur) ||
+              (supportedLanguages.isNotEmpty() && cur !in supportedLanguages)
+          ) {
+            builder.selectedLanguageCode =
+              supportedLanguages.firstOrNull() ?: AsrDefaults.LANGUAGE_CODE
+          }
+        }
+        AsrLanguageControlMode.AUTO_DETECT_ONLY -> {
+          if (
+            supportedLanguages.isNotEmpty() &&
+              languageCodeOf(builder.selectedLanguageCode) !in supportedLanguages
+          ) {
+            builder.selectedLanguageCode = supportedLanguages.first()
+          }
+        }
       }
     }
   }

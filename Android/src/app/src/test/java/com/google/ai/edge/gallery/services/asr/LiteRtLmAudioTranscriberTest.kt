@@ -124,4 +124,39 @@ class LiteRtLmAudioTranscriberTest {
     )
     assertFalse(LiteRtLmAudioTranscriber.hasVoiceEnergy(FloatArray(3200)))
   }
+
+  @Test
+  fun forcedLanguageCode_updatesPromptDynamicallyBetweenAutoAndForced() {
+    val prompts = mutableListOf<String>()
+    val transcriber =
+      LiteRtLmAudioTranscriber(
+        backend =
+          AudioLlmTranscriberBackend { _, prompt ->
+            prompts += prompt
+            "ok"
+          }
+      )
+
+    val speech = FloatArray(3200) { if (it % 2 == 0) 0.25f else -0.25f }
+
+    // Default auto-detect
+    transcriber.transcribe(speech, endOfStream = true)
+    assertEquals(LiteRtLmAudioTranscriber.DEFAULT_TRANSCRIPTION_PROMPT, prompts.last())
+
+    // Force German without reconstructing transcriber
+    transcriber.setLanguageCode("de-DE")
+    transcriber.transcribe(speech, endOfStream = true)
+    assertTrue(prompts.last().contains("The speech is in German."))
+    assertTrue(prompts.last().contains("do not translate"))
+
+    // Force Japanese
+    transcriber.setLanguageCode("ja-JP")
+    transcriber.transcribe(speech, endOfStream = true)
+    assertTrue(prompts.last().contains("The speech is in Japanese."))
+
+    // Switch back to Auto-detect
+    transcriber.setLanguageCode(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE)
+    transcriber.transcribe(speech, endOfStream = true)
+    assertEquals(LiteRtLmAudioTranscriber.DEFAULT_TRANSCRIPTION_PROMPT, prompts.last())
+  }
 }

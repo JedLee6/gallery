@@ -149,6 +149,9 @@ class LiveChatTask @Inject constructor(@ApplicationContext private val context: 
       bottomPadding = customTaskData.bottomPadding,
       uiState = uiState,
       viewModel = viewModel,
+      onChooseAsrModel = {
+        customTaskData.navigateToModelSelection(ModelSelectionTarget.ASR_MODEL)
+      },
     )
 
     if (showHistorySheet) {

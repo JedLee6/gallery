@@ -22,7 +22,9 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toEnglish
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.SpeechEngineError
 import com.google.ai.edge.gallery.proto.Language
+import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -86,7 +88,8 @@ data class AudioTranscribeTranslationUiState(
   val asrReadiness: SpeechEngineReadiness = SpeechEngineReadiness.WARMING,
   val asrModelName: String = "",
   val asrEngineType: AsrEngineType = AsrEngineType.SYSTEM_DEFAULT,
-  val asrLanguageCode: String = "en-US",
+  val asrLanguageCode: String = AsrDefaults.LANGUAGE_CODE,
+  val asrLanguageControlMode: AsrLanguageControlMode = AsrLanguageControlMode.FORCED_SINGLE,
   val availableAsrLanguages: List<Language> = emptyList(),
   val translationEnabled: Boolean = false,
   val selectedAiModel: Model? = null,

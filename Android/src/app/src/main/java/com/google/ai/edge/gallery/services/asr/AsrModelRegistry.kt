@@ -506,6 +506,46 @@ object AsrModelRegistry {
     return emptyList()
   }
 
+  /** Returns `true` if [nameOrId] refers to an instruction-steerable Granite Speech ASR model. */
+  fun isGraniteSpeechModel(nameOrId: String?): Boolean =
+    nameOrId?.contains("granite", ignoreCase = true) == true
+
+  /**
+   * Resolves how language selection works for an ASR [model] or identifier ([modelIdOrName]).
+   *
+   * - Granite Speech 5.0 2B (`AUTO_OR_FORCED`): executed via LiteRT-LM conversation prompts, so the
+   *   app can either let it auto-detect or force a specific spoken language.
+   * - Qwen3-ASR 0.6B & Parakeet TDT 0.6B v3 (`AUTO_DETECT_ONLY`): executed via MediaPipe
+   *   `AudioTranscriber` (`OmniSpeechProcessor`), which has no language-forcing option in
+   *   `tasks-audio:1.2.0` and always auto-detects spoken language.
+   * - ML Kit Basic, System Default, and single-language models (`FORCED_SINGLE`): operate in a
+   *   selected single language.
+   */
+  fun languageControlMode(modelIdOrName: String?, model: Model? = null): AsrLanguageControlMode {
+    val resolvedId = model?.modelId.orEmpty().ifEmpty { modelIdOrName.orEmpty() }
+    val resolvedName = model?.name.orEmpty().ifEmpty { modelIdOrName.orEmpty() }
+    return when {
+      resolvedId == AsrModelIdentifier.MLKIT_BASIC -> AsrLanguageControlMode.FORCED_SINGLE
+      resolvedId == AsrModelIdentifier.SYSTEM_DEFAULT -> AsrLanguageControlMode.FORCED_SINGLE
+      resolvedId == AsrModelIdentifier.MLKIT_ADVANCED -> AsrLanguageControlMode.AUTO_DETECT_ONLY
+      isGraniteSpeechModel(resolvedId) || isGraniteSpeechModel(resolvedName) ->
+        AsrLanguageControlMode.AUTO_OR_FORCED
+      else -> {
+        val langs =
+          when {
+            model != null -> supportedLanguages(model)
+            resolvedId.isNotEmpty() -> supportedLanguagesForModelName(resolvedId)
+            else -> emptyList()
+          }
+        if (langs.size == 1 && !AsrDefaults.isAutoDetectLanguageCode(langs.first())) {
+          AsrLanguageControlMode.FORCED_SINGLE
+        } else {
+          AsrLanguageControlMode.AUTO_DETECT_ONLY
+        }
+      }
+    }
+  }
+
   /** Builds the [AsrModelMetadata] for [SystemSpeechAsrService]. */
   fun systemDefaultModel(): AsrModelMetadata =
     AsrModelMetadata(
@@ -582,6 +622,11 @@ object AsrModelRegistry {
       val isGemma =
         resolvedName.contains("gemma", ignoreCase = true) ||
           modelFile.name.contains("gemma", ignoreCase = true)
+      val isGranite =
+        isGraniteSpeechModel(resolvedName) ||
+          isGraniteSpeechModel(resolvedModelId) ||
+          isGraniteSpeechModel(modelFile.name)
+      val controlMode = languageControlMode(resolvedModelId, matchedAllowlistModel)
       val accelerators =
         matchedAllowlistModel.backendSpec.accelerators.ifEmpty {
           if (isGemma) listOf(Accelerator.GPU) else listOf(Accelerator.GPU, Accelerator.CPU)
@@ -590,31 +635,37 @@ object AsrModelRegistry {
         name = resolvedName,
         modelId = resolvedModelId,
         engineType = AsrEngineType.SPEECH_PROCESSOR,
-        isLanguageAutoDetected = true,
+        isLanguageAutoDetected = !isGranite && controlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY,
         requiresRepositoryModel = false,
         supportedLanguages = supportedLanguages(matchedAllowlistModel),
         supportedAccelerators = accelerators,
         preferredBackend = AsrSessionSettings.preferredBackend(matchedAllowlistModel),
+        languageControlMode = if (isGranite) AsrLanguageControlMode.AUTO_OR_FORCED else controlMode,
       )
     }
 
     val isGemma = modelFile.name.contains("gemma", ignoreCase = true)
+    val isGranite = isGraniteSpeechModel(modelFile.name)
     val displayName =
       when {
         modelFile.name.contains("parakeet", ignoreCase = true) -> PARAKEET_ASR_MODEL_NAME
         isGemma -> GEMMA_ASR_MODEL_NAME
         else -> modelFile.name
       }
+    val controlMode =
+      if (isGranite) AsrLanguageControlMode.AUTO_OR_FORCED
+      else AsrLanguageControlMode.AUTO_DETECT_ONLY
     return AsrModelMetadata(
       name = displayName,
       modelId = AsrModelIdentifier.SPEECH_PROCESSOR,
       engineType = AsrEngineType.SPEECH_PROCESSOR,
-      isLanguageAutoDetected = true,
+      isLanguageAutoDetected = controlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY,
       requiresRepositoryModel = false,
       supportedLanguages = supportedLanguagesForModelName(modelFile.name),
       supportedAccelerators =
         if (isGemma) listOf(Accelerator.GPU) else listOf(Accelerator.GPU, Accelerator.CPU),
       preferredBackend = Accelerator.GPU,
+      languageControlMode = controlMode,
     )
   }
 
