@@ -174,7 +174,8 @@ data class Task(
       supportsSpeechInput &&
         id != BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER &&
         id != BuiltInTaskId.LLM_LIVE_CHAT &&
-        id != BuiltInTaskId.LLM_LIVE_TRANSLATE
+        id != BuiltInTaskId.LLM_LIVE_TRANSLATE &&
+        id != BuiltInTaskId.LLM_LIVE_CAPTION
 
   /** Whether the "Auto-play TTS" toggle is shown in this task's Audio tab. */
   val supportsAutoPlayTts: Boolean
@@ -222,6 +223,7 @@ object BuiltInTaskId {
   const val LLM_LIVE_CHAT = "llm_live_chat"
   const val LLM_LIVE_TRANSLATE = "llm_live_translate"
   const val LLM_AUDIO_TRANSCRIBE_TRANSLATION = "llm_audio_transcribe_translation"
+  const val LLM_LIVE_CAPTION = "llm_live_caption"
 }
 
 private val allLegacyTaskIds: Set<String> =
@@ -242,6 +244,7 @@ private val speechInputTaskIds: Set<String> =
     BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER,
     BuiltInTaskId.LLM_LIVE_CHAT,
     BuiltInTaskId.LLM_LIVE_TRANSLATE,
+    BuiltInTaskId.LLM_LIVE_CAPTION,
     BuiltInTaskId.LLM_AGENT_CHAT,
     BuiltInTaskId.LLM_TEST,
     BuiltInTaskId.LLM_TINY_GARDEN,
@@ -256,6 +259,7 @@ private val readAloudTaskIds: Set<String> =
     BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER,
     BuiltInTaskId.LLM_LIVE_CHAT,
     BuiltInTaskId.LLM_LIVE_TRANSLATE,
+    BuiltInTaskId.LLM_LIVE_CAPTION,
     BuiltInTaskId.LLM_AGENT_CHAT,
   )
 

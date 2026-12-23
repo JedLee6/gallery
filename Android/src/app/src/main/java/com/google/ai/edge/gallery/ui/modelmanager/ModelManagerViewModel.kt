@@ -296,6 +296,7 @@ private val PREDEFINED_LLM_TASK_ORDER =
     BuiltInTaskId.LLM_LIVE_CHAT,
     BuiltInTaskId.LLM_LIVE_TRANSLATE,
     BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION,
+    BuiltInTaskId.LLM_LIVE_CAPTION,
     BuiltInTaskId.LLM_AGENT_CHAT,
     BuiltInTaskId.SMART_ALBUM,
     BuiltInTaskId.VIDEO_MOMENT_FINDER,
@@ -2704,6 +2705,14 @@ constructor(
                         audioTranscribeTask.models.none { it.name == model.name }
                     ) {
                       audioTranscribeTask.models.add(model)
+                    }
+                    val liveCaptionTask =
+                      curTasks.find { it.id == BuiltInTaskId.LLM_LIVE_CAPTION }
+                    if (
+                      liveCaptionTask != null &&
+                        liveCaptionTask.models.none { it.name == model.name }
+                    ) {
+                      liveCaptionTask.models.add(model)
                     }
                   }
 

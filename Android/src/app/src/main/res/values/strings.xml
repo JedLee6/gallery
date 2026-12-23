@@ -2473,4 +2473,50 @@
   <string name="livechat_switch_asr_model_button" translatable="true" description="Button label to open ASR model selection. [CHAR_LIMIT=25]">Switch ASR model</string>
   <string name="audiotranscribe_force_language_label" translatable="true" description="Label showing a forced ASR language in Transcribe &amp; Translation. [CHAR_LIMIT=35]">Force: %1$s</string>
   <string name="audiotranscribe_auto_only_badge" translatable="true" description="Badge text when selected ASR model in Transcribe &amp; Translation always auto-detects. [CHAR_LIMIT=30]">Auto-detect only</string>
+
+  <!-- Audio Live Caption -->
+  <string name="livecaption_task_title" translatable="true" description="Title of the Audio Live Caption task shown on the home screen. [CHAR_LIMIT=32]">Audio Live Caption</string>
+  <string name="livecaption_task_short_description" translatable="true" description="Short subtitle shown under Audio Live Caption on home screen. [CHAR_LIMIT=65]">Screen audio live captions &amp; floating translation</string>
+  <string name="livecaption_task_description" translatable="true" description="Description of Audio Live Caption shown on model selection screen. [CHAR_LIMIT=260]">Share your screen to capture live device audio and transcribe it with your chosen ASR model inside a draggable, resizeable semi-transparent floating window. Optionally choose an AI model to translate captions into any target language.</string>
+  <string name="livecaption_model_selection_asr_info" translatable="true" description="Tooltip for required ASR model section in Audio Live Caption. [CHAR_LIMIT=220]">Required. Transcribes live device audio captured via screen sharing.</string>
+  <string name="livecaption_model_selection_main_info" translatable="true" description="Tooltip for optional AI translation model section in Audio Live Caption. [CHAR_LIMIT=240]">Optional. Choose an AI model to translate live captions into your target language. Skip for captions only.</string>
+  <string name="livecaption_asr_label" translatable="true" description="Label for ASR speech recognition engine card. [CHAR_LIMIT=30]">Speech recognition</string>
+  <string name="livecaption_asr_language_label" translatable="true" description="Label for spoken ASR language selector. [CHAR_LIMIT=30]">Spoken language</string>
+  <string name="livecaption_translate_toggle" translatable="true" description="Switch label enabling optional AI caption translation. [CHAR_LIMIT=40]">Translate captions with AI</string>
+  <string name="livecaption_ai_model_label" translatable="true" description="Label for optional AI model dropdown. [CHAR_LIMIT=30]">AI model</string>
+  <string name="livecaption_ai_model_none" translatable="true" description="Placeholder when no AI model is chosen. [CHAR_LIMIT=40]">None (tap to choose)</string>
+  <string name="livecaption_target_language_label" translatable="true" description="Label for translation target language row. [CHAR_LIMIT=30]">Target language</string>
+  <string name="livecaption_overlay_settings_title" translatable="true" description="Header for floating caption window settings. [CHAR_LIMIT=40]">Floating window</string>
+  <string name="livecaption_opacity_label" translatable="true" description="Slider label for floating window background opacity. [CHAR_LIMIT=32]">Opacity (%1$d%%)</string>
+  <string name="livecaption_font_size_label" translatable="true" description="Label for floating window text size selector. [CHAR_LIMIT=25]">Text size</string>
+  <string name="livecaption_display_mode_label" translatable="true" description="Label for floating caption display mode chips. [CHAR_LIMIT=25]">Caption view</string>
+  <string name="livecaption_mode_bilingual" translatable="true" description="Bilingual caption view chip label. [CHAR_LIMIT=20]">Both</string>
+  <string name="livecaption_mode_original" translatable="true" description="Original-only caption view chip label. [CHAR_LIMIT=20]">Original</string>
+  <string name="livecaption_mode_translated" translatable="true" description="Translated-only caption view chip label. [CHAR_LIMIT=20]">Translation</string>
+  <string name="livecaption_size_small" translatable="true" description="Small caption font label. [CHAR_LIMIT=12]">Small</string>
+  <string name="livecaption_size_medium" translatable="true" description="Medium caption font label. [CHAR_LIMIT=12]">Medium</string>
+  <string name="livecaption_size_large" translatable="true" description="Large caption font label. [CHAR_LIMIT=12]">Large</string>
+  <string name="livecaption_permission_audio_ok" translatable="true" description="Badge when microphone/playback capture permission is granted. [CHAR_LIMIT=30]">Audio permission ready</string>
+  <string name="livecaption_permission_audio_needed" translatable="true" description="Badge when RECORD_AUDIO permission is required. [CHAR_LIMIT=35]">Audio permission needed</string>
+  <string name="livecaption_permission_overlay_ok" translatable="true" description="Badge when draw-over-apps permission is granted. [CHAR_LIMIT=35]">Floating overlay ready</string>
+  <string name="livecaption_permission_overlay_needed" translatable="true" description="Badge when SYSTEM_ALERT_WINDOW permission is required. [CHAR_LIMIT=40]">Grant floating overlay access</string>
+  <string name="livecaption_start_button" translatable="true" description="Primary CTA button to request screen share and start Live Caption. [CHAR_LIMIT=42]">Share Screen &amp; Start Live Caption</string>
+  <string name="livecaption_stop_button" translatable="true" description="Button to stop Live Caption and screen capture. [CHAR_LIMIT=30]">Stop Live Caption</string>
+  <string name="livecaption_pause_button" translatable="true" description="Button to pause Live Caption recognition. [CHAR_LIMIT=20]">Pause</string>
+  <string name="livecaption_resume_button" translatable="true" description="Button to resume Live Caption recognition. [CHAR_LIMIT=20]">Resume</string>
+  <string name="livecaption_show_overlay_button" translatable="true" description="Button to show or recenter the floating caption window. [CHAR_LIMIT=30]">Show Floating Window</string>
+  <string name="livecaption_empty_title" translatable="true" description="Empty state headline when no captions have been captured yet. [CHAR_LIMIT=45]">Ready to caption device audio</string>
+  <string name="livecaption_empty_subtitle" translatable="true" description="Empty state body explaining screen sharing and floating overlay. [CHAR_LIMIT=180]">Tap &quot;Share Screen &amp; Start Live Caption&quot; below, then play any video, meeting, or audio in another app. Drag the floating window anywhere or resize it from the bottom-right corner.</string>
+  <string name="livecaption_waiting_audio" translatable="true" description="Placeholder inside floating window while waiting for device audio. [CHAR_LIMIT=60]">Listening for device audio… Drag or resize corner</string>
+  <string name="livecaption_paused_overlay_text" translatable="true" description="Banner inside floating window while captioning is paused. [CHAR_LIMIT=45]">Live Caption paused</string>
+  <string name="livecaption_status_capturing" translatable="true" description="Active status chip in Live Caption screen. [CHAR_LIMIT=35]">Capturing device audio</string>
+  <string name="livecaption_status_paused" translatable="true" description="Paused status chip in Live Caption screen. [CHAR_LIMIT=25]">Captioning paused</string>
+  <string name="livecaption_notification_title" translatable="true" description="Foreground notification title while Audio Live Caption runs. [CHAR_LIMIT=40]">Audio Live Caption active</string>
+  <string name="livecaption_notification_text" translatable="true" description="Foreground notification body while Audio Live Caption runs. [CHAR_LIMIT=80]">Capturing device audio for live floating captions.</string>
+  <string name="livecaption_notification_stop" translatable="true" description="Foreground notification action button to stop Live Caption. [CHAR_LIMIT=16]">Stop</string>
+  <string name="livecaption_clear_button" translatable="true" description="Button to clear captured caption history. [CHAR_LIMIT=20]">Clear</string>
+  <string name="livecaption_copy_button" translatable="true" description="Button to copy captured captions to clipboard. [CHAR_LIMIT=20]">Copy</string>
+  <string name="livecaption_copied_toast" translatable="true" description="Toast after copying captions to clipboard. [CHAR_LIMIT=35]">Captions copied</string>
+  <string name="livecaption_overlay_permission_rationale" translatable="true" description="Message shown when floating overlay permission is missing. [CHAR_LIMIT=140]">Enable &quot;Display over other apps&quot; so Live Caption can float over other apps.</string>
+  <string name="livecaption_capture_error_unsupported" translatable="true" description="Error when device or app blocks internal playback capture. [CHAR_LIMIT=160]">Unable to capture device playback audio. Ensure screen sharing was approved and the playing app allows audio capture.</string>
 </resources>
