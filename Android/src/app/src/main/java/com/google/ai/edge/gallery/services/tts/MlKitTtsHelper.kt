@@ -38,6 +38,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.channelFlow
@@ -537,6 +538,75 @@ internal fun MlKitTtsEngine.synthesisAttempt(
   // See the class KDoc: a single serial dispatcher keeps `speak()` order equal to collect order.
   return flow.flowOn(synthesisDispatcher)
 }
+
+/**
+ * Collects raw 24 kHz 16-bit mono PCM bytes for [text] by sequentially collecting each clause from
+ * [MlKitSpeechSynthesizer.synthesize] on [MlKitTtsEngine.synthesisDispatcher].
+ */
+internal suspend fun MlKitTtsEngine.synthesizeAttemptToPcm(
+  text: String,
+  config: TtsConfig?,
+): ByteArray =
+  withContext(synthesisDispatcher) {
+    val targetLocale =
+      config?.languageCode?.let(::resolveSupportedLocale)
+        ?: MlKitTtsModels.normalizeLocale(currentLocale)
+    val warmed =
+      warmedLocales[targetLocale]
+        ?: throw TtsServiceError.EngineUnavailable(
+          "ML Kit TTS (${TtsModelIdentifier.ML_KIT}) not prepared for locale" +
+            " ${targetLocale.toLanguageTag()}; call prepare() before synthesizeToPcm()"
+        )
+    var voice = warmed.voice
+    if (config?.voiceId != null && warmed.supportedVoices.isNotEmpty()) {
+      findVoice(warmed.supportedVoices, config.voiceId)?.let { resolvedVoice ->
+        voice = resolvedVoice
+        warmed.voice = resolvedVoice
+      }
+    }
+    val clauses =
+      TtsTextNormalizer.splitIntoClauses(text).let { split ->
+        if (split.size <= 1) listOf(text) else split
+      }
+    val synthClient = acquireSynthesizer(targetLocale)
+    setEngineStatus(TtsServiceStatus.Synthesizing)
+    val pcmOut = ByteArrayOutputStream()
+    try {
+      for ((index, clause) in clauses.withIndex()) {
+        currentCoroutineContext().ensureActive()
+        val request =
+          SpeechSynthesizerRequest(
+            input = SpeechSynthesizerRequest.Input.Text(clause, voice),
+            audioAttributes = speechAudioAttributes,
+            queueMode =
+              if (index == 0) SpeechSynthesizerRequest.QueueMode.QUEUE_FLUSH
+              else SpeechSynthesizerRequest.QueueMode.QUEUE_ADD,
+          )
+        synthClient.synthesize(request).collect { response ->
+          when (response) {
+            is SpeechSynthesizerResponse.AudioAvailable -> {
+              pcmOut.write(response.audio)
+            }
+            is SpeechSynthesizerResponse.Error -> {
+              if (response.errorCode == TextToSpeech.ERROR_NOT_INSTALLED_YET) {
+                warmedUpVoices -= MlKitTtsEngine.WarmedVoice(targetLocale, voice.name)
+              }
+              throw synthesisErrorFor(response.errorCode, targetLocale, voice)
+            }
+            else -> {}
+          }
+        }
+      }
+      pcmOut.toByteArray()
+    } catch (e: CancellationException) {
+      runCatching { synthClient.stop() }
+      throw e
+    } finally {
+      if (warmedLocales.isNotEmpty() && activeCompletions.isEmpty()) {
+        setEngineStatus(TtsServiceStatus.Ready)
+      }
+    }
+  }
 
 /**
  * Fails with [TtsServiceError.DownloadStalled] when this download reports nothing for

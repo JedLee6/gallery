@@ -123,6 +123,7 @@ import com.google.ai.edge.gallery.data.AppBarActionType
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Category
 import com.google.ai.edge.gallery.data.CategoryInfo
+import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.ui.common.RevealingText
 import com.google.ai.edge.gallery.ui.common.TaskIcon
@@ -460,6 +461,11 @@ fun HomeScreen(
                   )
                 }
 
+                val ttsModelCount =
+                  remember(uiState.supplementaryModels) {
+                    uiState.supplementaryModels.count { it.modelType == ModelType.TTS } + 1
+                  }
+
                 // Task list in a horizontal pager. Each page shows the list of tasks for the
                 // category.
                 TaskList(
@@ -467,6 +473,7 @@ fun HomeScreen(
                   sortedCategories = sortedCategories,
                   tasksByCategories = uiState.tasksByCategory,
                   featuredDecisionLabTask = featuredDecisionLabTask,
+                  ttsModelCount = ttsModelCount,
                   enableAnimation = enableAnimation,
                   navigateToTaskScreen = navigateToTaskScreen,
                 )
@@ -756,6 +763,7 @@ private fun TaskList(
   sortedCategories: List<CategoryInfo>,
   tasksByCategories: Map<String, List<Task>>,
   featuredDecisionLabTask: Task?,
+  ttsModelCount: Int,
   enableAnimation: Boolean,
   navigateToTaskScreen: (Task) -> Unit,
 ) {
@@ -847,6 +855,8 @@ private fun TaskList(
             animate =
               (pageIndex == 0 || pageIndex == 1) && !initialAnimationDone && enableAnimation,
             onClick = { navigateToTaskScreen(tasks[i]) },
+            modelCountOverride =
+              if (tasks[i].id == BuiltInTaskId.LLM_TEXT_TO_SPEECH) ttsModelCount else null,
             modifier = Modifier.weight(1f),
             square = true,
           )
@@ -859,6 +869,8 @@ private fun TaskList(
               animate =
                 (pageIndex == 0 || pageIndex == 1) && !initialAnimationDone && enableAnimation,
               onClick = { navigateToTaskScreen(tasks[i + 1]) },
+              modelCountOverride =
+                if (tasks[i + 1].id == BuiltInTaskId.LLM_TEXT_TO_SPEECH) ttsModelCount else null,
               modifier = Modifier.weight(1f),
               square = true,
             )
@@ -881,13 +893,16 @@ private fun TaskCard(
   modifier: Modifier = Modifier,
   description: String = "",
   square: Boolean = false,
+  modelCountOverride: Int? = null,
 ) {
   // Observes the model count and updates the model count label with a fade-in/fade-out animation
   // whenever the count changes.
-  val modelCount by remember {
+  val modelCount by remember(modelCountOverride) {
     derivedStateOf {
       val trigger = task.updateTrigger.value
-      if (trigger >= 0) {
+      if (modelCountOverride != null) {
+        modelCountOverride
+      } else if (trigger >= 0) {
         task.models.size
       } else {
         0
@@ -925,7 +940,7 @@ private fun TaskCard(
     else 1f
 
   val descText = if (description.isNotEmpty()) description else task.shortDescription
-  val baseCbTask = stringResource(R.string.cd_task_card, task.label, task.models.size)
+  val baseCbTask = stringResource(R.string.cd_task_card, task.label, modelCount)
   val cbTask = if (descText.isNotEmpty()) "$baseCbTask, $descText" else baseCbTask
   Card(
     modifier =

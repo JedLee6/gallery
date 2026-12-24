@@ -143,7 +143,9 @@ fun SectionedModelSelectionScreen(
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val gates = rememberModelDownloadGates(modelManagerViewModel = modelManagerViewModel)
 
-  // Navigate up when there are no models left.
+  // Navigate up when a main-model task has no models left.
+  val hasMainModelSection =
+    remember(config) { config.sections.any { it.target == ModelSelectionTarget.MAIN_MODEL } }
   val modelCount by remember {
     derivedStateOf {
       val trigger = task.updateTrigger.value
@@ -154,8 +156,8 @@ fun SectionedModelSelectionScreen(
       }
     }
   }
-  LaunchedEffect(modelCount) {
-    if (modelCount == 0) {
+  LaunchedEffect(hasMainModelSection, modelCount) {
+    if (hasMainModelSection && modelCount == 0) {
       navigateUp()
     }
   }

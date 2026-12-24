@@ -711,6 +711,13 @@ class MlKitTtsEngine(
       synthesisAttempt(text, config).retrySynthesisErrorBeforeStart(this, text, config)
     )
 
+  /**
+   * Synthesizes [text] clause-by-clause through ML Kit [SpeechSynthesizer] and returns the raw
+   * 24 kHz mono 16-bit signed linear PCM audio bytes. Call [prepare] first.
+   */
+  suspend fun synthesizeToPcm(text: String, config: TtsConfig? = null): ByteArray =
+    synthesizeAttemptToPcm(text, config)
+
   override fun pause() {
     if (!isPaused) {
       isPaused = true

@@ -2524,4 +2524,33 @@
   <string name="livecaption_copied_toast" translatable="true" description="Toast after copying captions to clipboard. [CHAR_LIMIT=35]">Captions copied</string>
   <string name="livecaption_overlay_permission_rationale" translatable="true" description="Message shown when floating overlay permission is missing. [CHAR_LIMIT=140]">Enable &quot;Display over other apps&quot; so Live Caption can float over other apps.</string>
   <string name="livecaption_capture_error_unsupported" translatable="true" description="Error when device or app blocks internal playback capture. [CHAR_LIMIT=160]">Unable to capture device playback audio. Ensure screen sharing was approved and the playing app allows audio capture.</string>
+
+  <!-- Text to Speech -->
+  <string name="tts_feature_task_title" translatable="true" description="Title of the Text to Speech task shown on the home screen. [CHAR_LIMIT=25]">Text to Speech</string>
+  <string name="tts_feature_task_short_description" translatable="true" description="Short subtitle shown under Text to Speech on home screen. [CHAR_LIMIT=65]">Generate speech audio &amp; save or share</string>
+  <string name="tts_feature_task_description" translatable="true" description="Description of Text to Speech shown on model selection screen. [CHAR_LIMIT=260]">Choose an on-device or system text-to-speech model, pick your speech language, type or paste text to generate audio, preview playback with highlighted words and a draggable progress bar, save to Downloads, or share.</string>
+  <string name="tts_feature_model_selection_info" translatable="true" description="Tooltip explaining the TTS model section on Text to Speech model selection screen. [CHAR_LIMIT=220]">Required. Generates speech audio in your selected language and voice from your text.</string>
+  <string name="tts_feature_engine_label" translatable="true" description="Label for active TTS model chip in Text to Speech screen. [CHAR_LIMIT=25]">TTS model</string>
+  <string name="tts_feature_language_label" translatable="true" description="Label for spoken language dropdown in Text to Speech screen. [CHAR_LIMIT=25]">Speech language</string>
+  <string name="tts_feature_voice_label" translatable="true" description="Label for speaker voice dropdown in Text to Speech screen. [CHAR_LIMIT=20]">Voice</string>
+  <string name="tts_feature_voice_auto" translatable="true" description="Default option for voice dropdown matching selected language. [CHAR_LIMIT=35]">Auto (Default for language)</string>
+  <string name="tts_feature_input_label" translatable="true" description="Label on text input box for generating speech. [CHAR_LIMIT=30]">Text to speak</string>
+  <string name="tts_feature_input_placeholder" translatable="true" description="Placeholder hint inside text input box. [CHAR_LIMIT=90]">Type or paste the text you want converted to speech audio…</string>
+  <string name="tts_feature_char_count" translatable="true" description="Character count indicator under text box. [CHAR_LIMIT=30]">%1$d chars</string>
+  <string name="tts_feature_use_sample" translatable="true" description="Chip button filling a sample sentence into text input. [CHAR_LIMIT=25]">Insert sample</string>
+  <string name="tts_feature_generate_button" translatable="true" description="Primary button generating speech audio from input text. [CHAR_LIMIT=30]">Generate speech</string>
+  <string name="tts_feature_regenerate_button" translatable="true" description="Button regenerating speech audio after already generated. [CHAR_LIMIT=30]">Regenerate speech</string>
+  <string name="tts_feature_cancel_button" translatable="true" description="Button cancelling ongoing speech generation. [CHAR_LIMIT=20]">Cancel</string>
+  <string name="tts_feature_preparing_status" translatable="true" description="Status message while preparing the TTS voice engine. [CHAR_LIMIT=60]">Preparing %1$s…</string>
+  <string name="tts_feature_generating_status" translatable="true" description="Status message while synthesizing speech audio. [CHAR_LIMIT=60]">Generating speech audio…</string>
+  <string name="tts_feature_transcript_title" translatable="true" description="Header of the live highlighted spoken words preview card. [CHAR_LIMIT=35]">Live spoken preview</string>
+  <string name="tts_feature_transcript_hint" translatable="true" description="Hint explaining tapping words seeks playback. [CHAR_LIMIT=45]">Tap any word or drag the slider to jump</string>
+  <string name="tts_feature_save_downloads" translatable="true" description="Button saving generated WAV audio into public Download folder. [CHAR_LIMIT=30]">Save to Downloads</string>
+  <string name="tts_feature_share_audio" translatable="true" description="Button sharing generated WAV audio with other apps. [CHAR_LIMIT=25]">Share audio</string>
+  <string name="tts_feature_saved_downloads_msg" translatable="true" description="Confirmation message when audio is saved into Download folder. [CHAR_LIMIT=80]">Saved to Downloads/%1$s</string>
+  <string name="tts_feature_save_failed_msg" translatable="true" description="Error message if saving audio fails. [CHAR_LIMIT=80]">Couldn\'t save audio to Downloads.</string>
+  <string name="tts_feature_share_chooser_title" translatable="true" description="Android chooser title when sharing generated TTS audio. [CHAR_LIMIT=35]">Share speech audio</string>
+  <string name="tts_feature_empty_audio_error" translatable="true" description="Error shown if synthesis produced no audio bytes. [CHAR_LIMIT=95]">No audio was produced for this text and language. Try another voice or language.</string>
+  <string name="tts_feature_switch_model" translatable="true" description="Action label opening TTS model selection and download screen. [CHAR_LIMIT=25]">Switch model</string>
+  <string name="tts_feature_engine_notice_fallback" translatable="true" description="Banner shown when saved TTS model cannot serve current language and Android system TTS is used. [CHAR_LIMIT=130]">%1$s is unavailable or missing a pack for this language; using Android System TTS.</string>
 </resources>

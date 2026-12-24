@@ -296,6 +296,7 @@ private val PREDEFINED_LLM_TASK_ORDER =
     BuiltInTaskId.LLM_LIVE_CHAT,
     BuiltInTaskId.LLM_LIVE_TRANSLATE,
     BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION,
+    BuiltInTaskId.LLM_TEXT_TO_SPEECH,
     BuiltInTaskId.LLM_LIVE_CAPTION,
     BuiltInTaskId.LLM_AGENT_CHAT,
     BuiltInTaskId.SMART_ALBUM,
@@ -763,7 +764,13 @@ constructor(
         }
       }
     }
-    return uiState.value.supplementaryModels.find { it.name == name }
+    uiState.value.supplementaryModels.find { it.name == name }?.let {
+      return it
+    }
+    if (name == ANDROID_SYSTEM_TTS_MODEL.name) {
+      return ANDROID_SYSTEM_TTS_MODEL
+    }
+    return null
   }
 
   fun getAllModels(): List<Model> {

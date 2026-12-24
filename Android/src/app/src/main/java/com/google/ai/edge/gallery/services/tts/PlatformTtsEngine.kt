@@ -25,9 +25,11 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
 import com.google.ai.edge.gallery.R
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -47,6 +49,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "AGPlatformTtsEngine"
+
+/** Character range paired with the synthesis frame reported by Android `onRangeStart`. */
+data class PlatformWordRange(val charRange: IntRange, val frame: Int)
+
+/** Outcome of rendering speech directly to a WAV file on [PlatformTtsEngine]. */
+data class PlatformFileSynthesisResult(
+  val wavFile: File,
+  val sampleRateHz: Int,
+  val wordRanges: List<PlatformWordRange>,
+)
 
 /**
  * [TtsService] backed by the Android platform `TextToSpeech` engine.
@@ -179,6 +191,9 @@ internal constructor(
 
   private val activeCallbacks = ConcurrentHashMap<String, (TtsPlaybackEvent) -> Unit>()
   private val activeWordRanges = ConcurrentHashMap<String, (IntRange) -> Unit>()
+  private val activeFrameWordRanges = ConcurrentHashMap<String, (IntRange, Int) -> Unit>()
+  private val activeSampleRates = ConcurrentHashMap<String, Int>()
+  private val activeFileCompletions = ConcurrentHashMap<String, () -> Unit>()
   private val activeErrors = ConcurrentHashMap<String, (Throwable) -> Unit>()
   private val activeCompletions = ConcurrentHashMap<String, () -> Unit>()
 
@@ -192,14 +207,30 @@ internal constructor(
         utteranceId?.let { activeCallbacks[it]?.invoke(TtsPlaybackEvent.PLAYBACK_STARTED) }
       }
 
+      override fun onBeginSynthesis(
+        utteranceId: String?,
+        sampleRateInHz: Int,
+        audioFormat: Int,
+        channelCount: Int,
+      ) {
+        if (sampleRateInHz > 0) {
+          utteranceId?.let { activeSampleRates[it] = sampleRateInHz }
+        }
+      }
+
       override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
         if (start < 0 || end <= start) return
-        utteranceId?.let { activeWordRanges[it]?.invoke(start until end) }
+        val range = start until end
+        utteranceId?.let {
+          activeWordRanges[it]?.invoke(range)
+          activeFrameWordRanges[it]?.invoke(range, frame)
+        }
       }
 
       override fun onDone(utteranceId: String?) {
         utteranceId?.let { id ->
           activeCallbacks[id]?.invoke(TtsPlaybackEvent.PLAYBACK_COMPLETED)
+          activeFileCompletions[id]?.invoke()
           activeCompletions[id]?.invoke()
           cleanUp(id)
         }
@@ -275,6 +306,9 @@ internal constructor(
   private fun cleanUp(utteranceId: String) {
     activeCallbacks.remove(utteranceId)
     activeWordRanges.remove(utteranceId)
+    activeFrameWordRanges.remove(utteranceId)
+    activeSampleRates.remove(utteranceId)
+    activeFileCompletions.remove(utteranceId)
     activeErrors.remove(utteranceId)
     activeCompletions.remove(utteranceId)
     if (activeCallbacks.isEmpty()) {
@@ -520,6 +554,80 @@ internal constructor(
     return TtsOutput.DirectPlayback(statusFlow = flow, wordRangeFlow = wordRangeFlow)
   }
 
+  /**
+   * Renders [text] silently into [outputFile] (RIFF/WAVE) via `TextToSpeech.synthesizeToFile`
+   * without playing aloud, recording any `onRangeStart` word boundaries emitted by the platform
+   * engine. Call [prepare] first.
+   */
+  suspend fun synthesizeToFile(
+    text: String,
+    outputFile: File,
+    config: TtsConfig? = null,
+  ): PlatformFileSynthesisResult {
+    val ttsInstance =
+      tts.takeIf { isPrepared }
+        ?: throw TtsServiceError.EngineUnavailable(
+          "Android platform TTS (${config?.modelId ?: TtsModelIdentifier.ANDROID_SYSTEM}) has not" +
+            " been prepared; call prepare() before synthesizeToFile()"
+        )
+    outputFile.parentFile?.mkdirs()
+
+    return speakMutex.withLock {
+      config?.let { applyConfig(it) }
+      val utteranceId = UUID.randomUUID().toString()
+      val recordedRanges = CopyOnWriteArrayList<PlatformWordRange>()
+      suspendCancellableCoroutine { continuation ->
+        activeCallbacks[utteranceId] = {}
+        activeFrameWordRanges[utteranceId] = { range, frame ->
+          recordedRanges.add(PlatformWordRange(charRange = range, frame = frame))
+        }
+        activeErrors[utteranceId] = { error ->
+          cleanUp(utteranceId)
+          if (continuation.isActive) {
+            continuation.resumeWithException(error)
+          }
+        }
+        activeFileCompletions[utteranceId] = {
+          val sampleRate = activeSampleRates[utteranceId] ?: 22_050
+          cleanUp(utteranceId)
+          if (continuation.isActive) {
+            continuation.resume(
+              PlatformFileSynthesisResult(
+                wavFile = outputFile,
+                sampleRateHz = sampleRate,
+                wordRanges = recordedRanges.toList(),
+              )
+            )
+          }
+        }
+        // Only invoked if stop() or onStop() interrupts before onDone().
+        activeCompletions[utteranceId] = {
+          cleanUp(utteranceId)
+          if (continuation.isActive) {
+            continuation.cancel(CancellationException("Platform TTS file synthesis was stopped"))
+          }
+        }
+
+        val params = Bundle().apply {
+          putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+        }
+        val enqueueStatus = ttsInstance.synthesizeToFile(text, params, outputFile, utteranceId)
+        if (enqueueStatus == TextToSpeech.ERROR) {
+          cleanUp(utteranceId)
+          if (continuation.isActive) {
+            continuation.resumeWithException(
+              RuntimeException("Android TextToSpeech.synthesizeToFile failed")
+            )
+          }
+        }
+        continuation.invokeOnCancellation {
+          cleanUp(utteranceId)
+          runCatching { ttsInstance.stop() }
+        }
+      }
+    }
+  }
+
   override fun pause() {
     isPaused = true
     tts?.stop()
@@ -562,6 +670,9 @@ internal constructor(
     val pendingCompletions = activeCompletions.values.toList()
     activeCallbacks.clear()
     activeWordRanges.clear()
+    activeFrameWordRanges.clear()
+    activeSampleRates.clear()
+    activeFileCompletions.clear()
     activeErrors.clear()
     activeCompletions.clear()
     for (completion in pendingCompletions) {
