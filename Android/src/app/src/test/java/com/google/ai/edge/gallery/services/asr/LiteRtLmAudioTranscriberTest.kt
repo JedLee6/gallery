@@ -159,4 +159,72 @@ class LiteRtLmAudioTranscriberTest {
     transcriber.transcribe(speech, endOfStream = true)
     assertEquals(LiteRtLmAudioTranscriber.DEFAULT_TRANSCRIPTION_PROMPT, prompts.last())
   }
+
+  @Test
+  fun qwen3Asr17b_omitsPromptOnAutoAndStripsLanguageTagOutput() {
+    val prompts = mutableListOf<String>()
+    val transcriber =
+      LiteRtLmAudioTranscriber(
+        backend =
+          AudioLlmTranscriberBackend { _, prompt ->
+            prompts += prompt
+            "language English<asr_text>Hello world."
+          },
+        promptStyle = AudioLlmPromptStyle.QWEN3_ASR,
+      )
+    val speech = FloatArray(3200) { if (it % 2 == 0) 0.25f else -0.25f }
+
+    val autoRes = transcriber.transcribe(speech, endOfStream = true)
+    assertEquals("", prompts.last())
+    assertEquals("Hello world.", autoRes.segments().single().transcript())
+
+    transcriber.setLanguageCode("zh-CN")
+    transcriber.transcribe(speech, endOfStream = true)
+    assertEquals("language Chinese<asr_text>", prompts.last())
+
+    assertEquals(
+      "你好世界。",
+      LiteRtLmAudioTranscriber.cleanTranscript("language Chinese<asr_text>你好世界。"),
+    )
+    assertEquals("Test.", LiteRtLmAudioTranscriber.cleanTranscript("language None<asr_text>Test."))
+  }
+
+  @Test
+  fun funAsrNano_usesEmptyDefaultPromptAndForcedLanguageInstructions() {
+    val prompts = mutableListOf<String>()
+    val transcriber =
+      LiteRtLmAudioTranscriber(
+        backend =
+          AudioLlmTranscriberBackend { _, prompt ->
+            prompts += prompt
+            "你好"
+          },
+        promptStyle = AudioLlmPromptStyle.FUN_ASR_NANO,
+      )
+    val speech = FloatArray(3200) { if (it % 2 == 0) 0.25f else -0.25f }
+
+    transcriber.transcribe(speech, endOfStream = true)
+    assertEquals("", prompts.last())
+
+    transcriber.setLanguageCode("zh-CN")
+    transcriber.transcribe(speech, endOfStream = true)
+    assertEquals("语音转写成中文：", prompts.last())
+
+    transcriber.setLanguageCode("en-US")
+    transcriber.transcribe(speech, endOfStream = true)
+    assertEquals("语音转写成英文：", prompts.last())
+
+    transcriber.setLanguageCode("ja-JP")
+    transcriber.transcribe(speech, endOfStream = true)
+    assertEquals("语音转写成日文：", prompts.last())
+
+    assertEquals(
+      AudioLlmPromptStyle.QWEN3_ASR,
+      LiteRtLmAudioTranscriber.resolvePromptStyle("Qwen3-ASR-1.7B.litertlm"),
+    )
+    assertEquals(
+      AudioLlmPromptStyle.FUN_ASR_NANO,
+      LiteRtLmAudioTranscriber.resolvePromptStyle("Fun-ASR-Nano-2512.litertlm"),
+    )
+  }
 }

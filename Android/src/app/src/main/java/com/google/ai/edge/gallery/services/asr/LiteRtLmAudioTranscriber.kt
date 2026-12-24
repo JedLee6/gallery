@@ -40,16 +40,30 @@ internal fun interface AudioLlmTranscriberBackend : AutoCloseable {
   override fun close() {}
 }
 
+/** Prompt/output convention used by an audio-capable LiteRT-LM model bundle. */
+internal enum class AudioLlmPromptStyle(val defaultMaxNumTokens: Int) {
+  GRANITE(defaultMaxNumTokens = 2048),
+  QWEN3_ASR(defaultMaxNumTokens = 1024),
+  FUN_ASR_NANO(defaultMaxNumTokens = 2048),
+}
+
 /** LiteRT-LM [Engine]-backed implementation of [AudioLlmTranscriberBackend]. */
-private class EngineAudioLlmBackend(private val engine: Engine) : AudioLlmTranscriberBackend {
+private class EngineAudioLlmBackend(
+  private val engine: Engine,
+  private val promptStyle: AudioLlmPromptStyle = AudioLlmPromptStyle.GRANITE,
+) : AudioLlmTranscriberBackend {
   override fun transcribeWav(wavBytes: ByteArray, prompt: String): String {
     val config =
       ConversationConfig(samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0))
+    val contentItems =
+      when {
+        prompt.isEmpty() -> listOf(Content.AudioBytes(wavBytes))
+        promptStyle == AudioLlmPromptStyle.FUN_ASR_NANO ->
+          listOf(Content.Text(prompt), Content.AudioBytes(wavBytes))
+        else -> listOf(Content.AudioBytes(wavBytes), Content.Text(prompt))
+      }
     return engine.createConversation(config).use { conversation ->
-      val reply =
-        conversation.sendMessage(
-          Contents.of(listOf(Content.AudioBytes(wavBytes), Content.Text(prompt)))
-        )
+      val reply = conversation.sendMessage(Contents.of(contentItems))
       reply.toString()
     }
   }
@@ -61,8 +75,8 @@ private class EngineAudioLlmBackend(private val engine: Engine) : AudioLlmTransc
 
 /**
  * [AudioTranscribing] adapter for audio-capable LiteRT-LM `generic_model` bundles (such as
- * `granite-speech-5.0-2b.litertlm`) that do not package `Speech2TextMetadata` for MediaPipe's
- * `AudioTranscriber` task.
+ * `granite-speech-5.0-2b.litertlm`, `Qwen3-ASR-1.7B.litertlm`, and `Fun-ASR-Nano-2512.litertlm`)
+ * that do not package `Speech2TextMetadata` for MediaPipe's `AudioTranscriber` task.
  *
  * Buffers 16 kHz mono float PCM frames streamed by [SpeechProcessorAsrService] and encodes each
  * active speech segment (or pause boundary via [finishStream]) as a 16-bit PCM WAV clip passed via
@@ -73,6 +87,7 @@ internal class LiteRtLmAudioTranscriber(
   private val sampleRateHz: Int = SpeechProcessorAsrService.SAMPLE_RATE_HZ,
   private val maxSegmentSamples: Int = MAX_SEGMENT_SAMPLES,
   private val prompt: String? = null,
+  private val promptStyle: AudioLlmPromptStyle = AudioLlmPromptStyle.GRANITE,
   initialLanguageCode: String = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE,
   private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) : AudioTranscribing {
@@ -112,7 +127,7 @@ internal class LiteRtLmAudioTranscriber(
     }
 
     val wavBytes = encodePcm16Wav(segmentSamples, sampleRateHz)
-    val effectivePrompt = prompt ?: buildTranscriptionPrompt(forcedLanguageCode)
+    val effectivePrompt = prompt ?: buildTranscriptionPrompt(forcedLanguageCode, promptStyle)
     val rawTranscript = backend.transcribeWav(wavBytes, effectivePrompt)
     val cleaned = cleanTranscript(rawTranscript)
     if (cleaned.isEmpty()) {
@@ -157,34 +172,79 @@ internal class LiteRtLmAudioTranscriber(
       "transcribe the speech with proper punctuation and capitalization."
 
     /**
-     * Builds the Granite Speech 5.0 instruction prompt: generic auto-detect when [languageCode] is
-     * `"auto"`/blank, or explicit single-language steering when a BCP-47 language tag is forced.
+     * Resolves [AudioLlmPromptStyle] from the bundle filename or model display name.
      */
-    internal fun buildTranscriptionPrompt(languageCode: String?): String {
-      if (AsrDefaults.isAutoDetectLanguageCode(languageCode)) {
-        return DEFAULT_TRANSCRIPTION_PROMPT
+    internal fun resolvePromptStyle(vararg identifiers: String?): AudioLlmPromptStyle {
+      for (id in identifiers) {
+        val lower = id?.lowercase(Locale.ROOT).orEmpty()
+        when {
+          lower.contains("qwen3") -> return AudioLlmPromptStyle.QWEN3_ASR
+          lower.contains("fun-asr") || lower.contains("fun_asr") || lower.contains("funasr") ->
+            return AudioLlmPromptStyle.FUN_ASR_NANO
+        }
       }
-      val locale = Locale.forLanguageTag(languageCode!!.trim())
-      val englishLanguageName = locale.getDisplayLanguage(Locale.ENGLISH).trim()
-      if (englishLanguageName.isBlank() || englishLanguageName.equals("und", ignoreCase = true)) {
-        return DEFAULT_TRANSCRIPTION_PROMPT
+      return AudioLlmPromptStyle.GRANITE
+    }
+
+    /**
+     * Builds the instruction prompt for [promptStyle]:
+     * - Granite: sentence instruction (auto-detect or forced language).
+     * - Qwen3-ASR 1.7B: empty (model template handles auto-detect) or `language <Name><asr_text>`.
+     * - Fun-ASR-Nano: empty (default `语音转写：`) or `语音转写成中文：`/`英文：`/`日文：`.
+     */
+    internal fun buildTranscriptionPrompt(
+      languageCode: String?,
+      promptStyle: AudioLlmPromptStyle = AudioLlmPromptStyle.GRANITE,
+    ): String {
+      val isAuto = AsrDefaults.isAutoDetectLanguageCode(languageCode)
+      val trimmed = languageCode?.trim().orEmpty()
+      val locale = if (isAuto) null else Locale.forLanguageTag(trimmed)
+      val langSubtag = locale?.language?.lowercase(Locale.ROOT).orEmpty()
+      val englishLanguageName =
+        when (langSubtag) {
+          "zh", "cmn" -> "Chinese"
+          "yue" -> "Cantonese"
+          else -> locale?.getDisplayLanguage(Locale.ENGLISH)?.trim().orEmpty()
+        }.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
+
+      return when (promptStyle) {
+        AudioLlmPromptStyle.QWEN3_ASR ->
+          if (englishLanguageName != null) "language $englishLanguageName<asr_text>" else ""
+        AudioLlmPromptStyle.FUN_ASR_NANO ->
+          when (langSubtag) {
+            "zh", "cmn", "yue" -> "语音转写成中文："
+            "en" -> "语音转写成英文："
+            "ja" -> "语音转写成日文："
+            else -> ""
+          }
+        AudioLlmPromptStyle.GRANITE ->
+          if (englishLanguageName != null) {
+            "The speech is in $englishLanguageName. Transcribe it exactly with proper punctuation and capitalization; do not translate."
+          } else {
+            DEFAULT_TRANSCRIPTION_PROMPT
+          }
       }
-      return "The speech is in $englishLanguageName. Transcribe it exactly with proper punctuation and capitalization; do not translate."
     }
     internal const val MAX_NUM_TOKENS = 2048
     internal const val MAX_SEGMENT_SAMPLES = 20 * 16_000
     internal const val MIN_SPEECH_SAMPLES = 2_400 // 150 ms at 16 kHz
     internal const val MIN_SPEECH_RMS = 0.005f
     private const val INITIAL_BUFFER_CAPACITY = 16_000 * 5
+    private const val ASR_TEXT_TAG = "<asr_text>"
 
     private val CONTROL_TOKEN_REGEX = Regex("""<\|[^|>]+?\|>""")
-    private val LEADING_ROLE_REGEX = Regex("""(?is)^(?:assistant|transcript)\s*:\s*""")
+    private val LEADING_ROLE_REGEX = Regex("""(?is)^(?:assistant|transcript|语音转写)\s*[:：]\s*""")
 
     /**
      * Initializes a LiteRT-LM [Engine] for [modelFile] with the LM running on [delegate] (GPU or
      * CPU) and the audio encoder fixed on [Backend.CPU] for operator compatibility.
      */
-    fun open(modelFile: File, cacheDir: File, delegate: Delegate): LiteRtLmAudioTranscriber {
+    fun open(
+      modelFile: File,
+      cacheDir: File,
+      delegate: Delegate,
+      promptStyle: AudioLlmPromptStyle = resolvePromptStyle(modelFile.name),
+    ): LiteRtLmAudioTranscriber {
       val lmBackend: Backend =
         when (delegate) {
           Delegate.GPU -> Backend.GPU()
@@ -201,7 +261,7 @@ internal class LiteRtLmAudioTranscriber(
           modelPath = modelFile.absolutePath,
           backend = lmBackend,
           audioBackend = Backend.CPU(),
-          maxNumTokens = MAX_NUM_TOKENS,
+          maxNumTokens = promptStyle.defaultMaxNumTokens,
           cacheDir = resolvedCacheDir,
         )
       val engine = Engine(engineConfig)
@@ -212,7 +272,10 @@ internal class LiteRtLmAudioTranscriber(
         Log.w(TAG, "Failed to initialize LiteRT-LM audio engine on $delegate", t)
         throw t
       }
-      return LiteRtLmAudioTranscriber(backend = EngineAudioLlmBackend(engine))
+      return LiteRtLmAudioTranscriber(
+        backend = EngineAudioLlmBackend(engine = engine, promptStyle = promptStyle),
+        promptStyle = promptStyle,
+      )
     }
 
     /** Returns whether [samples] contains enough speech duration and acoustic energy to decode. */
@@ -227,9 +290,17 @@ internal class LiteRtLmAudioTranscriber(
       return rms >= MIN_SPEECH_RMS
     }
 
-    /** Strips LiteRT-LM control tokens and collapses extraneous whitespace from [raw]. */
+    /**
+     * Strips Qwen3-ASR `<asr_text>` language prefix, LiteRT-LM control tokens, and collapses
+     * extraneous whitespace from [raw].
+     */
     internal fun cleanTranscript(raw: String): String {
-      var text = CONTROL_TOKEN_REGEX.replace(raw, "").trim()
+      val trimmedRaw = raw.trim()
+      val afterAsrTag =
+        trimmedRaw.indexOf(ASR_TEXT_TAG).let { tagIdx ->
+          if (tagIdx >= 0) trimmedRaw.substring(tagIdx + ASR_TEXT_TAG.length) else trimmedRaw
+        }
+      var text = CONTROL_TOKEN_REGEX.replace(afterAsrTag, "").trim()
       text = LEADING_ROLE_REGEX.replace(text, "").trim()
       return text.replace(Regex("""\s+"""), " ").trim()
     }

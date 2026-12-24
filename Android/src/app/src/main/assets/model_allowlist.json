@@ -542,6 +542,30 @@
       "taskTypes": []
     },
     {
+      "name": "Cohere Transcribe 2.0 ASR",
+      "modelId": "litert-community/cohere-transcribe-2.0",
+      "modelFile": "cohere-transcribe-2.0_int8.litertlm",
+      "description": "Cohere Transcribe 2.0 (2.1B) high-accuracy English on-device ASR model with punctuation.",
+      "sizeInBytes": 2150788112,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "5b3e9238b5635e670c6487eb31eacd88a1d11523",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/cohere-transcribe-2.0",
+      "taskTypes": []
+    },
+    {
       "name": "Qwen3-ASR 0.6B",
       "modelId": "litert-community/Qwen3-ASR-0.6B",
       "modelFile": "qwen3_asr_0.6b_5s_i8.litertlm",
@@ -592,6 +616,149 @@
         "accelerators": "gpu,cpu"
       },
       "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-ASR-0.6B",
+      "taskTypes": []
+    },
+    {
+      "name": "Qwen3-ASR 1.7B",
+      "modelId": "litert-community/Qwen3-ASR-1.7B",
+      "modelFile": "Qwen3-ASR-1.7B.litertlm",
+      "description": "Qwen3-ASR 1.7B high-accuracy on-device ASR model supporting 30 languages and 22 Chinese dialects with auto language detection or forced language decoding.",
+      "sizeInBytes": 2693267456,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "68880f9ce4b968411fca740597edb823b51cb2fe",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "zh-CN",
+          "en-US",
+          "yue-HK",
+          "ar-SA",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "pt-PT",
+          "id-ID",
+          "it-IT",
+          "ko-KR",
+          "ru-RU",
+          "th-TH",
+          "vi-VN",
+          "ja-JP",
+          "tr-TR",
+          "hi-IN",
+          "ms-MY",
+          "nl-NL",
+          "sv-SE",
+          "da-DK",
+          "fi-FI",
+          "pl-PL",
+          "cs-CZ",
+          "fil-PH",
+          "fa-IR",
+          "el-GR",
+          "hu-HU",
+          "mk-MK",
+          "ro-RO"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 1024,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-ASR-1.7B",
+      "taskTypes": []
+    },
+    {
+      "name": "Fun-ASR-Nano-2512",
+      "modelId": "litert-community/Fun-ASR-Nano-2512",
+      "modelFile": "Fun-ASR-Nano-2512.litertlm",
+      "description": "Fun-ASR-Nano-2512 compact multilingual ASR model (SenseVoice encoder + Qwen3-0.6B) for Chinese (dialects/accents), English, and Japanese.",
+      "sizeInBytes": 1256292352,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "d0ec3398c2bff5769d79ddbfeadab5acf0998515",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "zh-CN",
+          "en-US",
+          "ja-JP"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 512,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Fun-ASR-Nano-2512",
+      "taskTypes": []
+    },
+    {
+      "name": "Whisper Large v3 Turbo (int4)",
+      "modelId": "litert-community/whisper-large-v3-turbo",
+      "modelFile": "whisper_large_v3_turbo_30s_i4.tflite",
+      "description": "Whisper Large v3 Turbo (int4 blockwise-64, 30s window) multilingual on-device speech recognition model.",
+      "sizeInBytes": 755273648,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "4e3af6a1597a54b6e47d2899cf4f6c39932b0b7e",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "zh-CN",
+          "yue-HK",
+          "ja-JP",
+          "ko-KR",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "pt-PT",
+          "ru-RU",
+          "it-IT",
+          "nl-NL",
+          "pl-PL",
+          "tr-TR",
+          "ar-SA",
+          "hi-IN",
+          "vi-VN",
+          "th-TH",
+          "id-ID",
+          "ms-MY",
+          "uk-UA",
+          "cs-CZ",
+          "ro-RO",
+          "hu-HU",
+          "el-GR",
+          "sv-SE",
+          "da-DK",
+          "fi-FI",
+          "nb-NO",
+          "he-IL",
+          "fa-IR",
+          "bn-BD",
+          "ta-IN",
+          "te-IN",
+          "ur-PK",
+          "bg-BG",
+          "hr-HR",
+          "sk-SK",
+          "sl-SI",
+          "ca-ES",
+          "sr-RS"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 128,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/whisper-large-v3-turbo",
       "taskTypes": []
     },
     {

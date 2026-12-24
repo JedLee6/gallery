@@ -97,8 +97,10 @@ internal constructor(
   private val transcriberFactory:
     suspend (Context, AudioTranscriber.AudioTranscriberOptions) -> AudioTranscribing,
   private val genericLlmTranscriberFactory:
-    suspend (File, File, Delegate) -> AudioTranscribing =
-    { file, cacheDir, delegate -> LiteRtLmAudioTranscriber.open(file, cacheDir, delegate) },
+    suspend (File, File, Delegate, AudioLlmPromptStyle) -> AudioTranscribing =
+    { file, cacheDir, delegate, style -> LiteRtLmAudioTranscriber.open(file, cacheDir, delegate, style) },
+  private val whisperTranscriberFactory: suspend (Context, File) -> AudioTranscribing =
+    { ctx, file -> WhisperTfliteAudioTranscriber.open(ctx, file) },
   audioRecordFactory: ((sampleRate: Int, bufferBytes: Int) -> AudioRecord)? = null,
   audioChunkSource: (() -> Flow<FloatArray>)? = null,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -294,12 +296,22 @@ internal constructor(
   ): AudioTranscribing {
     val candidateBackends = resolveCandidateBackends(config, modelMetadata)
     val cacheDir = File(context.cacheDir, CACHE_DIRECTORY_NAME).apply { mkdirs() }
+    if (isWhisperTfliteModel(modelFile, modelMetadata)) {
+      return instantiateWhisperTfliteTranscriber(
+        modelFile = modelFile,
+        languageCode = config.languageCode,
+        currentGeneration = currentGeneration,
+      )
+    }
+    val promptStyle =
+      LiteRtLmAudioTranscriber.resolvePromptStyle(modelFile.name, modelMetadata.name, modelMetadata.modelId)
     if (isGenericAudioLlmModel(modelFile, modelMetadata)) {
       return instantiateGenericLlmTranscriber(
         modelFile = modelFile,
         cacheDir = cacheDir,
         candidateBackends = candidateBackends,
         languageCode = config.languageCode,
+        promptStyle = promptStyle,
         currentGeneration = currentGeneration,
       )
     }
@@ -359,10 +371,47 @@ internal constructor(
         cacheDir = cacheDir,
         candidateBackends = candidateBackends,
         languageCode = config.languageCode,
+        promptStyle = promptStyle,
         currentGeneration = currentGeneration,
       )
     }
     throw AsrServiceError.ModelInitializationFailed()
+  }
+
+  private suspend fun instantiateWhisperTfliteTranscriber(
+    modelFile: File,
+    languageCode: String,
+    currentGeneration: Long,
+  ): AudioTranscribing {
+    currentCoroutineContext().ensureActive()
+    if (engineState.get().prepareGeneration != currentGeneration) {
+      throw CancellationException("Preparation superseded or cancelled")
+    }
+    try {
+      return withContext(engineDispatcher) {
+        val instance = whisperTranscriberFactory(context, modelFile)
+        instance.setLanguageCode(languageCode)
+        if (
+          !currentCoroutineContext().isActive ||
+            engineState.get().prepareGeneration != currentGeneration
+        ) {
+          runCatching { instance.close() }
+          throw CancellationException("Preparation superseded or cancelled")
+        }
+        try {
+          warmUpTranscriber(instance)
+        } catch (t: Throwable) {
+          runCatching { instance.close() }
+          throw t
+        }
+        instance
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to initialize Whisper TFLite engine", e)
+      throw AsrServiceError.ModelInitializationFailed(e)
+    }
   }
 
   private suspend fun instantiateGenericLlmTranscriber(
@@ -370,6 +419,7 @@ internal constructor(
     cacheDir: File,
     candidateBackends: List<Delegate>,
     languageCode: String,
+    promptStyle: AudioLlmPromptStyle,
     currentGeneration: Long,
   ): AudioTranscribing {
     for (delegate in candidateBackends) {
@@ -379,7 +429,7 @@ internal constructor(
       }
       try {
         return withContext(engineDispatcher) {
-          val instance = genericLlmTranscriberFactory(modelFile, cacheDir, delegate)
+          val instance = genericLlmTranscriberFactory(modelFile, cacheDir, delegate, promptStyle)
           instance.setLanguageCode(languageCode)
           if (
             !currentCoroutineContext().isActive ||
@@ -407,9 +457,18 @@ internal constructor(
     throw AsrServiceError.ModelInitializationFailed()
   }
 
+  private fun isWhisperTfliteModel(modelFile: File, modelMetadata: AsrModelMetadata): Boolean =
+    AsrModelRegistry.isWhisperTfliteModel(modelFile.name) ||
+      AsrModelRegistry.isWhisperTfliteModel(modelMetadata.name) ||
+      AsrModelRegistry.isWhisperTfliteModel(modelMetadata.modelId)
+
   private fun isGenericAudioLlmModel(modelFile: File, modelMetadata: AsrModelMetadata): Boolean =
-    modelMetadata.name.contains("granite", ignoreCase = true) ||
-      modelFile.name.contains("granite", ignoreCase = true)
+    AsrModelRegistry.isGraniteSpeechModel(modelMetadata.name) ||
+      AsrModelRegistry.isGraniteSpeechModel(modelFile.name) ||
+      AsrModelRegistry.isQwen3Asr17bModel(modelMetadata.name) ||
+      AsrModelRegistry.isQwen3Asr17bModel(modelFile.name) ||
+      AsrModelRegistry.isFunAsrNanoModel(modelMetadata.name) ||
+      AsrModelRegistry.isFunAsrNanoModel(modelFile.name)
 
   private fun isUnsupportedForSpeech2TextException(error: Throwable): Boolean {
     var cursor: Throwable? = error

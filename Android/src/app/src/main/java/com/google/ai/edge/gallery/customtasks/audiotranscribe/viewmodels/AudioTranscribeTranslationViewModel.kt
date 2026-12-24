@@ -575,7 +575,7 @@ constructor(
           phase = AudioTranscribePhase.ERROR,
           errorMessage =
             "System Speech Recognition on Android 12 or older cannot transcribe audio files. " +
-              "Please choose Parakeet, Cohere, Qwen3-ASR, or ML Kit ASR.",
+              "Please choose Parakeet, Cohere, Qwen3-ASR, Fun-ASR, Whisper, or ML Kit ASR.",
         )
       }
       return

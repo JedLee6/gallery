@@ -85,4 +85,58 @@ class AsrLanguageControlModeTest {
     assertTrue(AsrDefaults.isAutoDetectLanguageCode("auto"))
     assertFalse(AsrDefaults.isAutoDetectLanguageCode("de-DE"))
   }
+
+  @Test
+  fun resolvesLanguageControlAndClassificationForNewAsrModels() {
+    val cohere20 =
+      Model(
+        name = "Cohere Transcribe 2.0 ASR",
+        modelId = "litert-community/cohere-transcribe-2.0",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = listOf("en-US")),
+      )
+    val qwen17b =
+      Model(
+        name = "Qwen3-ASR 1.7B",
+        modelId = "litert-community/Qwen3-ASR-1.7B",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = listOf("zh-CN", "en-US", "ja-JP")),
+      )
+    val funAsrNano =
+      Model(
+        name = "Fun-ASR-Nano-2512",
+        modelId = "litert-community/Fun-ASR-Nano-2512",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = listOf("zh-CN", "en-US", "ja-JP")),
+      )
+    val whisperTurbo =
+      Model(
+        name = "Whisper Large v3 Turbo (int4)",
+        modelId = "litert-community/whisper-large-v3-turbo",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = listOf("en-US", "zh-CN", "ja-JP")),
+      )
+
+    assertEquals(
+      AsrLanguageControlMode.FORCED_SINGLE,
+      AsrModelRegistry.languageControlMode(cohere20.modelId, cohere20),
+    )
+    assertEquals(
+      AsrLanguageControlMode.AUTO_OR_FORCED,
+      AsrModelRegistry.languageControlMode(qwen17b.modelId, qwen17b),
+    )
+    assertEquals(
+      AsrLanguageControlMode.AUTO_OR_FORCED,
+      AsrModelRegistry.languageControlMode(funAsrNano.modelId, funAsrNano),
+    )
+    assertEquals(
+      AsrLanguageControlMode.AUTO_OR_FORCED,
+      AsrModelRegistry.languageControlMode(whisperTurbo.modelId, whisperTurbo),
+    )
+
+    assertTrue(AsrModelRegistry.isQwen3Asr17bModel("Qwen3-ASR-1.7B.litertlm"))
+    assertFalse(AsrModelRegistry.isQwen3Asr17bModel("qwen3_asr_0.6b_5s_i8.litertlm"))
+    assertTrue(AsrModelRegistry.isFunAsrNanoModel("Fun-ASR-Nano-2512.litertlm"))
+    assertTrue(AsrModelRegistry.isWhisperTfliteModel("whisper_large_v3_turbo_30s_i4.tflite"))
+  }
 }

@@ -177,18 +177,23 @@ object AsrModelRegistry {
       }
     }
 
-    // Fallback: match any non-empty .litertlm file whose filename contains speech/audio/gemma
+    // Fallback: match any non-empty .litertlm speech/audio/gemma model or standalone Whisper .tflite
     for (dir in candidateDirs) {
       val files = dir.listFiles()?.sortedBy { it.name } ?: continue
       for (file in files) {
-        if (
-          file.isFile &&
-            file.length() > 0L &&
-            file.name.endsWith(".litertlm", ignoreCase = true) &&
+        val isLitertlmSpeech =
+          file.name.endsWith(".litertlm", ignoreCase = true) &&
             (file.name.contains("speech", ignoreCase = true) ||
+              file.name.contains("cohere", ignoreCase = true) ||
+              file.name.contains("qwen3", ignoreCase = true) ||
+              file.name.contains("fun-asr", ignoreCase = true) ||
+              file.name.contains("fun_asr", ignoreCase = true) ||
               (file.name.contains("gemma", ignoreCase = true) &&
                 file.name.contains("audio", ignoreCase = true)))
-        ) {
+        val isWhisperTflite =
+          file.name.endsWith(".tflite", ignoreCase = true) &&
+            file.name.contains("whisper", ignoreCase = true)
+        if (file.isFile && file.length() > 0L && (isLitertlmSpeech || isWhisperTflite)) {
           return file
         }
       }
@@ -491,7 +496,12 @@ object AsrModelRegistry {
     allowlistLanguages(modelName).ifEmpty {
       when {
         modelName.contains("parakeet", ignoreCase = true) -> PARAKEET_TDT_06B_SUPPORTED_LOCALES
-        modelName.contains("multilingual", ignoreCase = true) -> MULTILINGUAL_ASR_SUPPORTED_LOCALES
+        modelName.contains("cohere", ignoreCase = true) -> listOf("en-US")
+        modelName.contains("fun-asr", ignoreCase = true) ||
+          modelName.contains("fun_asr", ignoreCase = true) -> listOf("zh-CN", "en-US", "ja-JP")
+        modelName.contains("multilingual", ignoreCase = true) ||
+          modelName.contains("qwen3", ignoreCase = true) ||
+          modelName.contains("whisper", ignoreCase = true) -> MULTILINGUAL_ASR_SUPPORTED_LOCALES
         else -> listOf(AsrDefaults.LANGUAGE_CODE)
       }
     }
@@ -525,16 +535,49 @@ object AsrModelRegistry {
   fun isGraniteSpeechModel(nameOrId: String?): Boolean =
     nameOrId?.contains("granite", ignoreCase = true) == true
 
+  /** Returns `true` if [nameOrId] refers to Qwen3-ASR 1.7B. */
+  fun isQwen3Asr17bModel(nameOrId: String?): Boolean =
+    nameOrId?.let {
+      (it.contains("qwen3", ignoreCase = true) && it.contains("1.7b", ignoreCase = true))
+    } == true
+
+  /** Returns `true` if [nameOrId] refers to Fun-ASR-Nano-2512. */
+  fun isFunAsrNanoModel(nameOrId: String?): Boolean =
+    nameOrId?.let {
+      it.contains("fun-asr", ignoreCase = true) ||
+        it.contains("fun_asr", ignoreCase = true) ||
+        it.contains("funasr", ignoreCase = true)
+    } == true
+
+  /** Returns `true` if [nameOrId] refers to a standalone Whisper TFLite model (`.tflite`). */
+  fun isWhisperTfliteModel(nameOrId: String?): Boolean =
+    nameOrId?.let {
+      it.endsWith(".tflite", ignoreCase = true) ||
+        it.contains("whisper-large-v3", ignoreCase = true) ||
+        it.contains("whisper_large_v3", ignoreCase = true) ||
+        it.contains("Whisper Large v3 Turbo", ignoreCase = true)
+    } == true
+
+  /**
+   * Returns `true` if the model supports both automatic language detection and explicit language
+   * steering ([AsrLanguageControlMode.AUTO_OR_FORCED]).
+   */
+  fun isLanguageSteerableModel(nameOrId: String?): Boolean =
+    isGraniteSpeechModel(nameOrId) ||
+      isQwen3Asr17bModel(nameOrId) ||
+      isFunAsrNanoModel(nameOrId) ||
+      isWhisperTfliteModel(nameOrId)
+
   /**
    * Resolves how language selection works for an ASR [model] or identifier ([modelIdOrName]).
    *
-   * - Granite Speech 5.0 2B (`AUTO_OR_FORCED`): executed via LiteRT-LM conversation prompts, so the
-   *   app can either let it auto-detect or force a specific spoken language.
+   * - Granite Speech 5.0 2B, Qwen3-ASR 1.7B, Fun-ASR-Nano-2512, Whisper Large v3 Turbo (`AUTO_OR_FORCED`):
+   *   can auto-detect or force a specific spoken language.
    * - Qwen3-ASR 0.6B & Parakeet TDT 0.6B v3 (`AUTO_DETECT_ONLY`): executed via MediaPipe
    *   `AudioTranscriber` (`OmniSpeechProcessor`), which has no language-forcing option in
    *   `tasks-audio:1.2.0` and always auto-detects spoken language.
-   * - ML Kit Basic, System Default, and single-language models (`FORCED_SINGLE`): operate in a
-   *   selected single language.
+   * - ML Kit Basic, System Default, Cohere Transcribe, and single-language models (`FORCED_SINGLE`):
+   *   operate in a selected single language.
    */
   fun languageControlMode(modelIdOrName: String?, model: Model? = null): AsrLanguageControlMode {
     val resolvedId = model?.modelId.orEmpty().ifEmpty { modelIdOrName.orEmpty() }
@@ -543,7 +586,7 @@ object AsrModelRegistry {
       resolvedId == AsrModelIdentifier.MLKIT_BASIC -> AsrLanguageControlMode.FORCED_SINGLE
       resolvedId == AsrModelIdentifier.SYSTEM_DEFAULT -> AsrLanguageControlMode.FORCED_SINGLE
       resolvedId == AsrModelIdentifier.MLKIT_ADVANCED -> AsrLanguageControlMode.AUTO_DETECT_ONLY
-      isGraniteSpeechModel(resolvedId) || isGraniteSpeechModel(resolvedName) ->
+      isLanguageSteerableModel(resolvedId) || isLanguageSteerableModel(resolvedName) ->
         AsrLanguageControlMode.AUTO_OR_FORCED
       else -> {
         val langs =
@@ -637,10 +680,10 @@ object AsrModelRegistry {
       val isGemma =
         resolvedName.contains("gemma", ignoreCase = true) ||
           modelFile.name.contains("gemma", ignoreCase = true)
-      val isGranite =
-        isGraniteSpeechModel(resolvedName) ||
-          isGraniteSpeechModel(resolvedModelId) ||
-          isGraniteSpeechModel(modelFile.name)
+      val isSteerable =
+        isLanguageSteerableModel(resolvedName) ||
+          isLanguageSteerableModel(resolvedModelId) ||
+          isLanguageSteerableModel(modelFile.name)
       val controlMode = languageControlMode(resolvedModelId, matchedAllowlistModel)
       val accelerators =
         matchedAllowlistModel.backendSpec.accelerators.ifEmpty {
@@ -650,17 +693,17 @@ object AsrModelRegistry {
         name = resolvedName,
         modelId = resolvedModelId,
         engineType = AsrEngineType.SPEECH_PROCESSOR,
-        isLanguageAutoDetected = !isGranite && controlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY,
+        isLanguageAutoDetected = !isSteerable && controlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY,
         requiresRepositoryModel = false,
         supportedLanguages = supportedLanguages(matchedAllowlistModel),
         supportedAccelerators = accelerators,
         preferredBackend = AsrSessionSettings.preferredBackend(matchedAllowlistModel),
-        languageControlMode = if (isGranite) AsrLanguageControlMode.AUTO_OR_FORCED else controlMode,
+        languageControlMode = if (isSteerable) AsrLanguageControlMode.AUTO_OR_FORCED else controlMode,
       )
     }
 
     val isGemma = modelFile.name.contains("gemma", ignoreCase = true)
-    val isGranite = isGraniteSpeechModel(modelFile.name)
+    val isSteerable = isLanguageSteerableModel(modelFile.name)
     val displayName =
       when {
         modelFile.name.contains("parakeet", ignoreCase = true) -> PARAKEET_ASR_MODEL_NAME
@@ -668,7 +711,7 @@ object AsrModelRegistry {
         else -> modelFile.name
       }
     val controlMode =
-      if (isGranite) AsrLanguageControlMode.AUTO_OR_FORCED
+      if (isSteerable) AsrLanguageControlMode.AUTO_OR_FORCED
       else AsrLanguageControlMode.AUTO_DETECT_ONLY
     return AsrModelMetadata(
       name = displayName,
