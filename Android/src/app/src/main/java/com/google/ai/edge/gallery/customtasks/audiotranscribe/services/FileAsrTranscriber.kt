@@ -41,6 +41,10 @@ private const val TAG = "AGFileAsrTranscriber"
 private const val PIPE_WRITE_CHUNK_BYTES = 3_200 // 100 ms of 16 kHz mono PCM-16
 private const val EXTERNAL_DRAIN_WAIT_MS = 1_200L
 private const val SEGMENT_TIMEOUT_MS = 120_000L
+private const val SEGMENT_TIMEOUT_MULTIPLIER = 15L
+private const val BYTES_PER_MS = 32L // 16 kHz * 1 channel * 2 bytes/sample = 32 bytes/ms
+private const val SPEECH_PROCESSOR_LEADING_SILENCE_BYTES = 9_600 // 300 ms
+private const val SPEECH_PROCESSOR_TRAILING_SILENCE_BYTES = 19_200 // 600 ms
 
 /**
  * Feeds one bounded pause-split 16 kHz PCM-16 segment to any prepared [AsrService] via
@@ -53,6 +57,11 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
 
   suspend fun transcribeSegment(service: AsrService, pcm16Bytes: ByteArray): String {
     if (pcm16Bytes.isEmpty()) return ""
+    val useSpeechProcessorEnvelope = service.engineType == AsrEngineType.SPEECH_PROCESSOR
+    val pipedPcmBytes =
+      if (useSpeechProcessorEnvelope) wrapWithSilenceEnvelope(pcm16Bytes) else pcm16Bytes
+    val segmentDurationMs = pcm16Bytes.size / BYTES_PER_MS
+    val segmentTimeoutMs = maxOf(SEGMENT_TIMEOUT_MS, segmentDurationMs * SEGMENT_TIMEOUT_MULTIPLIER)
     return coroutineScope {
       val pipe = ParcelFileDescriptor.createPipe()
       val readEnd = pipe[0]
@@ -65,10 +74,10 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
           try {
             ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { output ->
               var offset = 0
-              while (offset < pcm16Bytes.size) {
+              while (offset < pipedPcmBytes.size) {
                 currentCoroutineContext().ensureActive()
-                val count = minOf(PIPE_WRITE_CHUNK_BYTES, pcm16Bytes.size - offset)
-                output.write(pcm16Bytes, offset, count)
+                val count = minOf(PIPE_WRITE_CHUNK_BYTES, pipedPcmBytes.size - offset)
+                output.write(pipedPcmBytes, offset, count)
                 offset += count
               }
               output.flush()
@@ -85,7 +94,7 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
       // may wait for stopRecognition()/stopListening() after EOF, so trigger stopRecording() once
       // pipe output drains if they haven't finalized on their own.
       val drainWatcherJob =
-        if (service.engineType != AsrEngineType.SPEECH_PROCESSOR) {
+        if (!useSpeechProcessorEnvelope) {
           launch {
             writerCompleted.await()
             delay(EXTERNAL_DRAIN_WAIT_MS)
@@ -97,10 +106,13 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
 
       var latestTranscript = ""
       try {
+        // Retain interim/unconfirmed segments for SpeechProcessor models (e.g. Qwen3-ASR's
+        // 5s sliding merger) so short segments or trailing words emitted with isFinal=false
+        // are not discarded when finishStream() closes the segment.
         val flow =
           service.startRecording(
             AsrRecordingOptions(
-              showInterimResults = false,
+              showInterimResults = useSpeechProcessorEnvelope,
               enableEchoCancellation = false,
               externalAudioSource = {
                 handedReadEndToService = true
@@ -108,7 +120,7 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
               },
             )
           )
-        withTimeoutOrNull(SEGMENT_TIMEOUT_MS) {
+        withTimeoutOrNull(segmentTimeoutMs) {
           flow.collect { text ->
             val trimmed = text.trim()
             if (trimmed.isNotEmpty()) {
@@ -128,6 +140,23 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
           runCatching { readEnd.close() }
         }
       }
+    }
+  }
+
+  internal companion object {
+    /**
+     * Pads a pre-cut segment with leading and trailing digital silence so MediaPipe's internal
+     * WebRTC VAD and 5s mel-spectrogram windowing observe clean speech onset/offset transitions.
+     */
+    fun wrapWithSilenceEnvelope(
+      pcm16Bytes: ByteArray,
+      leadingSilenceBytes: Int = SPEECH_PROCESSOR_LEADING_SILENCE_BYTES,
+      trailingSilenceBytes: Int = SPEECH_PROCESSOR_TRAILING_SILENCE_BYTES,
+    ): ByteArray {
+      if (pcm16Bytes.isEmpty()) return pcm16Bytes
+      val out = ByteArray(leadingSilenceBytes + pcm16Bytes.size + trailingSilenceBytes)
+      System.arraycopy(pcm16Bytes, 0, out, leadingSilenceBytes, pcm16Bytes.size)
+      return out
     }
   }
 }

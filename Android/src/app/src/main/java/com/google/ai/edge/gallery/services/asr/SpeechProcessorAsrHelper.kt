@@ -264,6 +264,45 @@ internal suspend fun SpeechProcessorAsrService.awaitPrepareAttempt(attempt: Prep
   }
 }
 
+internal fun reduceTranscriptState(
+  current: TranscriptState,
+  segments: List<AudioTranscriberResult.Segment>?,
+  includeInterim: Boolean,
+): TranscriptState {
+  var finalText = current.finalTranscript
+  var interimText = current.interimTranscript
+  if (segments != null) {
+    val newFinalSegments = mutableListOf<String>()
+    val newInterimSegments = mutableListOf<String>()
+    for (segment in segments) {
+      val trimmed = segment.transcript().trim()
+      if (trimmed.isEmpty()) continue
+      when {
+        segment.isFinal -> {
+          newFinalSegments.add(trimmed)
+          newInterimSegments.clear()
+          interimText = ""
+        }
+        includeInterim -> newInterimSegments.add(trimmed)
+      }
+    }
+    if (newFinalSegments.isNotEmpty()) {
+      finalText = buildString {
+        if (finalText.isNotEmpty()) {
+          append(finalText)
+          append(' ')
+        }
+        append(newFinalSegments.joinToString(" "))
+      }
+    }
+    if (includeInterim && newInterimSegments.isNotEmpty()) {
+      interimText = newInterimSegments.joinToString(" ")
+    }
+  }
+  if (!includeInterim) interimText = ""
+  return TranscriptState(finalTranscript = finalText, interimTranscript = interimText)
+}
+
 /**
  * Accumulates segments from [result] into the session's final and interim transcripts and returns
  * the combined transcript string.
@@ -274,33 +313,7 @@ internal fun SpeechProcessorAsrService.handleTranscriptionResult(
 ): String {
   val segments = result?.segments()
   val updated = transcriptState.updateAndGet { current ->
-    var finalText = current.finalTranscript
-    var interimText = current.interimTranscript
-    if (segments != null) {
-      val newFinalSegments = mutableListOf<String>()
-      for (segment in segments) {
-        val trimmed = segment.transcript().trim()
-        if (trimmed.isEmpty()) continue
-        when {
-          segment.isFinal -> {
-            newFinalSegments.add(trimmed)
-            interimText = ""
-          }
-          includeInterim -> interimText = trimmed
-        }
-      }
-      if (newFinalSegments.isNotEmpty()) {
-        finalText = buildString {
-          if (finalText.isNotEmpty()) {
-            append(finalText)
-            append(' ')
-          }
-          append(newFinalSegments.joinToString(" "))
-        }
-      }
-    }
-    if (!includeInterim) interimText = ""
-    TranscriptState(finalTranscript = finalText, interimTranscript = interimText)
+    reduceTranscriptState(current = current, segments = segments, includeInterim = includeInterim)
   }
   return if (!includeInterim) updated.finalTranscript else updated.combinedTranscript()
 }

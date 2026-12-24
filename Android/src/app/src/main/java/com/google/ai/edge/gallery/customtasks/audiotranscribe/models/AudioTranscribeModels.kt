@@ -147,10 +147,12 @@ class AudioPauseSegmenter(
   private val preRoll = ArrayDeque<ChunkFrame>(preRollChunks + 1)
   private val activeChunks = mutableListOf<ChunkFrame>()
   private var totalSamplesProcessed = 0L
-  private var noiseFloorRms = 0.004f
+  private var noiseFloorRms = INITIAL_NOISE_FLOOR_RMS
   private var inSpeech = false
   private var silentRun = 0
   private var voicedCount = 0
+  private var maxVoicedRms = 0f
+  private var carriedFromSplit = false
   private var lastVoicedIdx = -1
   private var nextSegmentIndex = 0
 
@@ -166,13 +168,19 @@ class AudioPauseSegmenter(
     val rms = computeRms(samples)
 
     val onsetThreshold = maxOf(minSpeechRms, noiseFloorRms * speechMultiplier)
-    val sustainThreshold = onsetThreshold * 0.72f
+    val sustainThreshold = onsetThreshold * SUSTAIN_THRESHOLD_FACTOR
     val threshold = if (inSpeech) sustainThreshold else onsetThreshold
     val isSpeech = rms >= threshold
 
-    if (!isSpeech) {
-      val cappedSample = minOf(rms, noiseFloorRms * 2.5f)
-      noiseFloorRms = (noiseFloorRms * 0.90f) + (cappedSample * 0.10f)
+    // Adapt ambient noise floor only on idle quiet-to-moderate chunks so missed soft speech
+    // or brief loud transients never push the threshold upward and swallow subsequent speech.
+    if (!inSpeech && !isSpeech && rms in MIN_NOISE_SAMPLE_RMS..MAX_NOISE_SAMPLE_RMS) {
+      val alpha = if (rms < noiseFloorRms) NOISE_FLOOR_DECAY_ALPHA else NOISE_FLOOR_RISE_ALPHA
+      noiseFloorRms =
+        (noiseFloorRms * (1f - alpha) + rms * alpha).coerceIn(
+          MIN_NOISE_FLOOR_RMS,
+          MAX_NOISE_FLOOR_RMS,
+        )
     }
 
     val frame =
@@ -188,6 +196,8 @@ class AudioPauseSegmenter(
         preRoll.clear()
         activeChunks.add(frame)
         voicedCount = 1
+        maxVoicedRms = rms
+        carriedFromSplit = false
         silentRun = 0
         lastVoicedIdx = activeChunks.lastIndex
       } else {
@@ -202,6 +212,7 @@ class AudioPauseSegmenter(
     activeChunks.add(frame)
     if (isSpeech) {
       voicedCount++
+      maxVoicedRms = maxOf(maxVoicedRms, rms)
       silentRun = 0
       lastVoicedIdx = activeChunks.lastIndex
     } else {
@@ -230,7 +241,12 @@ class AudioPauseSegmenter(
   }
 
   private fun finalizeActiveSegment(carryTail: Boolean): AudioSpeechSegment? {
-    if (lastVoicedIdx < 0 || voicedCount < minSpeechChunks) {
+    val onsetThreshold = maxOf(minSpeechRms, noiseFloorRms * speechMultiplier)
+    val hasEnoughSpeech =
+      voicedCount >= minSpeechChunks ||
+        carriedFromSplit ||
+        (voicedCount >= 1 && maxVoicedRms >= onsetThreshold * STRONG_SHORT_WORD_MULTIPLIER)
+    if (lastVoicedIdx < 0 || !hasEnoughSpeech) {
       if (!carryTail) resetActiveState()
       return null
     }
@@ -239,6 +255,12 @@ class AudioPauseSegmenter(
     val startMs = activeChunks[startIdx].startMs
     val endMs = activeChunks[inclusiveEndIdx].endMs
     val pcm16 = encodePcm16(activeChunks, inclusiveEndIdx)
+    val trimmedTailChunks =
+      if (inclusiveEndIdx < activeChunks.lastIndex) {
+        activeChunks.subList(inclusiveEndIdx + 1, activeChunks.size).toList()
+      } else {
+        emptyList()
+      }
     val segment =
       AudioSpeechSegment(
         index = nextSegmentIndex++,
@@ -247,6 +269,10 @@ class AudioPauseSegmenter(
         pcm16Bytes = pcm16,
       )
     resetActiveState()
+    // Preserve trailing silent hangover frames in preRoll so rapid restarts keep leading context.
+    for (chunk in trimmedTailChunks.takeLast(preRollChunks)) {
+      preRoll.addLast(chunk)
+    }
     return segment
   }
 
@@ -282,7 +308,9 @@ class AudioPauseSegmenter(
     if (tail.isNotEmpty()) {
       inSpeech = true
       activeChunks.addAll(tail)
+      carriedFromSplit = true
       voicedCount = tail.count { it.isSpeech }
+      maxVoicedRms = tail.maxOf { it.rms }
       lastVoicedIdx = tail.indexOfLast { it.isSpeech }.let { if (it >= 0) it else tail.lastIndex }
       silentRun = if (tail.last().isSpeech) 0 else tail.size - 1 - lastVoicedIdx
     }
@@ -295,6 +323,8 @@ class AudioPauseSegmenter(
     preRoll.clear()
     silentRun = 0
     voicedCount = 0
+    maxVoicedRms = 0f
+    carriedFromSplit = false
     lastVoicedIdx = -1
   }
 
@@ -319,15 +349,25 @@ class AudioPauseSegmenter(
   companion object {
     const val DEFAULT_SAMPLE_RATE_HZ = 16_000
     const val CHUNK_SAMPLES = 1_600 // 100 ms at 16 kHz
-    const val DEFAULT_MIN_SPEECH_RMS = 0.014f
-    const val DEFAULT_SPEECH_MULTIPLIER = 3.0f
+    const val DEFAULT_MIN_SPEECH_RMS = 0.0045f // ~ -47 dBFS: captures quiet speech without clipping
+    const val DEFAULT_SPEECH_MULTIPLIER = 2.0f
     const val DEFAULT_PRE_ROLL_CHUNKS = 3
-    const val DEFAULT_MIN_SPEECH_CHUNKS = 3
+    const val DEFAULT_MIN_SPEECH_CHUNKS = 2
     const val DEFAULT_PAUSE_HANGOVER_CHUNKS = 6 // 600 ms speaking pause triggers a segment split
     const val DEFAULT_SOFT_SPLIT_CHUNKS = 140 // 14 s soft threshold looks for brief 200 ms breaths
     const val DEFAULT_MICRO_PAUSE_CHUNKS = 2
     const val DEFAULT_MAX_SEGMENT_CHUNKS = 180 // 18 s hard cap keeps ASR/SRT blocks readable
     const val DEFAULT_TRAILING_KEEP_CHUNKS = 2
+
+    private const val INITIAL_NOISE_FLOOR_RMS = 0.002f
+    private const val MIN_NOISE_FLOOR_RMS = 0.001f
+    private const val MAX_NOISE_FLOOR_RMS = 0.009f
+    private const val MIN_NOISE_SAMPLE_RMS = 0.0002f
+    private const val MAX_NOISE_SAMPLE_RMS = 0.012f
+    private const val NOISE_FLOOR_RISE_ALPHA = 0.06f
+    private const val NOISE_FLOOR_DECAY_ALPHA = 0.15f
+    private const val SUSTAIN_THRESHOLD_FACTOR = 0.65f
+    private const val STRONG_SHORT_WORD_MULTIPLIER = 1.35f
 
     fun computeRms(samples: FloatArray): Float {
       if (samples.isEmpty()) return 0f

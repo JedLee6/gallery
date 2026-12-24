@@ -103,6 +103,42 @@ class AudioPauseSegmenterAndSrtTest {
   }
 
   @Test
+  fun segmenterPreservesQuietSpeechAndDoesNotRunawayWithAmbientNoise() {
+    val segmenter = AudioPauseSegmenter()
+    val segments = mutableListOf<AudioSpeechSegment>()
+
+    // 2 s elevated room/background noise (~0.011 RMS) followed by normal conversational speech
+    // (~0.025 RMS) and quiet soft speech (~0.0065 RMS) after a quiet pause.
+    repeat(20) { segments += segmenter.processChunk(chunkWithAmplitude(0.011f)) }
+    repeat(10) { segments += segmenter.processChunk(chunkWithAmplitude(0.025f)) }
+    repeat(8) { segments += segmenter.processChunk(chunkWithAmplitude(0.001f)) }
+    repeat(10) { segments += segmenter.processChunk(chunkWithAmplitude(0.0065f)) }
+    segments += segmenter.flush()
+
+    assertEquals(2, segments.size)
+    assertTrue(segments[0].pcm16Bytes.isNotEmpty())
+    assertTrue(segments[1].pcm16Bytes.isNotEmpty())
+  }
+
+  @Test
+  fun segmenterPreservesShortSingleWordAndHardSplitTail() {
+    val segmenter = AudioPauseSegmenter()
+    val segments = mutableListOf<AudioSpeechSegment>()
+
+    // Brief strong 100ms word surrounded by silence (e.g. "Yes" / "Wait").
+    repeat(5) { segments += segmenter.processChunk(chunkWithAmplitude(0.001f)) }
+    segments += segmenter.processChunk(chunkWithAmplitude(0.08f))
+    repeat(7) { segments += segmenter.processChunk(chunkWithAmplitude(0.001f)) }
+
+    // Continuous speech crossing 18s hard split with a tiny 200ms tail after split.
+    repeat(182) { segments += segmenter.processChunk(chunkWithAmplitude(0.15f)) }
+    segments += segmenter.flush()
+
+    assertEquals(3, segments.size)
+    assertEquals(18_200L + 1_300L, segments.last().endMs)
+  }
+
+  @Test
   fun srtFormatterFormatsOverOneHourTimestampsAndModes() {
     assertEquals("00:00:00,000", SrtFormatter.formatSrtTimestamp(0L))
     assertEquals("01:01:01,005", SrtFormatter.formatSrtTimestamp(3_661_005L))
