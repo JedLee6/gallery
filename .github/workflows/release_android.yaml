@@ -61,7 +61,7 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease \
             -Dorg.gradle.jvmargs="-Xmx4096m -Dfile.encoding=UTF-8" \
-            -Dkotlin.daemon.jvm.options="-Xmx4096m" \
+            -Dkotlin.daemon.jvm.options="-Xmx2048m" \
             --max-workers=2 \
             --no-daemon \
             --console=plain
