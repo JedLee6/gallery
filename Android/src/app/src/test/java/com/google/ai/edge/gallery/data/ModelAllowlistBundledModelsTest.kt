@@ -1,0 +1,170 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.data
+
+import com.google.ai.edge.gallery.ui.modelmanager.mergeMissingBundledModels
+import com.google.gson.Gson
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ModelAllowlistBundledModelsTest {
+
+  private fun resolveRepoFile(relativeFromAndroidApp: String, relativeFromRepoRoot: String): File {
+    val candidates =
+      listOf(
+        File(relativeFromAndroidApp),
+        File("../../$relativeFromRepoRoot"),
+        File(relativeFromRepoRoot),
+      )
+    return candidates.firstOrNull { it.isFile }
+      ?: error("Missing file in ${candidates.map { it.path }}")
+  }
+
+  private fun loadAllowlist(file: File): ModelAllowlist =
+    Gson().fromJson(file.readText(), ModelAllowlist::class.java)
+
+  @Test
+  fun bundledAndMirrorAllowlists_areIdenticalAndContainNewMultimodalLlms() {
+    val bundledFile =
+      resolveRepoFile(
+        relativeFromAndroidApp = "src/main/assets/model_allowlist.json",
+        relativeFromRepoRoot = "Android/src/app/src/main/assets/model_allowlist.json",
+      )
+    val mirrorFile =
+      resolveRepoFile(
+        relativeFromAndroidApp = "../../../model_allowlists/1_0_24.json",
+        relativeFromRepoRoot = "model_allowlists/1_0_24.json",
+      )
+
+    assertEquals(bundledFile.readText(), mirrorFile.readText())
+
+    val allowlist = loadAllowlist(bundledFile)
+    val byName = allowlist.models.associateBy { it.name }
+
+    val gemmaE2b = byName["Gemma-4-E2B-it"]
+    assertNotNull(gemmaE2b)
+    assertNull(gemmaE2b!!.toModel(soc = "")!!.minDeviceMemoryInGb)
+
+    val gemmaE4b = byName["Gemma-4-E4B-it"]
+    assertNotNull(gemmaE4b)
+    assertNull(gemmaE4b!!.toModel(soc = "")!!.minDeviceMemoryInGb)
+    // Even if a remote allowlist specifies minDeviceMemoryInGb, toModel() strips it for Gemma 4.
+    assertNull(gemmaE4b.copy(minDeviceMemoryInGb = 12).toModel(soc = "")!!.minDeviceMemoryInGb)
+
+    val gemma12b = byName["Gemma-4-12B-it"]
+    assertNotNull(gemma12b)
+    val gemma12bModel = gemma12b!!.toModel(soc = "")!!
+    assertEquals(
+      "https://huggingface.co/litert-community/gemma-4-12B-it-litert-lm/resolve/605165c0f60f56592983fdf2a4a46af608ff37a0/gemma-4-12B-it.litertlm?download=true",
+      gemma12bModel.downloadInfo.url,
+    )
+    assertEquals(6_883_278_368L, gemma12bModel.downloadInfo.sizeInBytes)
+    assertNull(gemma12bModel.minDeviceMemoryInGb)
+    assertTrue(gemma12bModel.supportImage)
+    assertTrue(gemma12bModel.supportAudio)
+    assertTrue(gemma12bModel.capabilities.contains(ModelCapability.LLM_THINKING))
+    assertTrue(gemma12bModel.capabilities.contains(ModelCapability.SPECULATIVE_DECODING))
+    assertTrue(gemma12b.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_CHAT))
+    assertTrue(gemma12b.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_ASK_IMAGE))
+    assertTrue(gemma12b.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_ASK_AUDIO))
+
+    val gemma26b = byName["Gemma-4-26B-A4B-it"]
+    assertNotNull(gemma26b)
+    val gemma26bModel = gemma26b!!.toModel(soc = "")!!
+    assertEquals(
+      "https://huggingface.co/litert-community/gemma-4-26B-A4B-it-litert-lm/resolve/788bd329d7d49457da2750fc83897fb99abce641/gemma-4-26B-A4B-it.litertlm?download=true",
+      gemma26bModel.downloadInfo.url,
+    )
+    assertEquals(16_906_960_896L, gemma26bModel.downloadInfo.sizeInBytes)
+    assertNull(gemma26bModel.minDeviceMemoryInGb)
+    assertTrue(gemma26bModel.supportImage)
+    assertFalse(gemma26bModel.supportAudio)
+    assertTrue(gemma26bModel.capabilities.contains(ModelCapability.LLM_THINKING))
+    assertTrue(gemma26bModel.capabilities.contains(ModelCapability.SPECULATIVE_DECODING))
+    assertTrue(gemma26b.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_ASK_IMAGE))
+    assertFalse(gemma26b.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_ASK_AUDIO))
+
+    val qwenVl = byName["Qwen3.5-2B-VL"]
+    assertNotNull(qwenVl)
+    val qwenVlModel = qwenVl!!.toModel(soc = "")!!
+    assertEquals(
+      "https://huggingface.co/litert-community/Qwen3.5-2B/resolve/fdb1d1b6e0386a28c8261c1bfba0c82f2cb7e680/Qwen3.5-2B-VL_int8.litertlm?download=true",
+      qwenVlModel.downloadInfo.url,
+    )
+    assertEquals(3_152_429_056L, qwenVlModel.downloadInfo.sizeInBytes)
+    assertEquals(8, qwenVlModel.minDeviceMemoryInGb)
+    assertTrue(qwenVlModel.supportImage)
+    assertFalse(qwenVlModel.supportAudio)
+    assertEquals(1, qwenVlModel.maxImageCount)
+    assertEquals(listOf(Accelerator.CPU, Accelerator.GPU), qwenVlModel.backendSpec.accelerators)
+    assertEquals(Accelerator.CPU, qwenVlModel.backendSpec.visionAccelerator)
+    assertTrue(qwenVl.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_CHAT))
+    assertTrue(qwenVl.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_ASK_IMAGE))
+
+    val qwenText = byName["Qwen3.5-2B"]
+    assertNotNull(qwenText)
+    val qwenTextModel = qwenText!!.toModel(soc = "")!!
+    assertEquals(
+      "https://huggingface.co/litert-community/Qwen3.5-2B/resolve/fdb1d1b6e0386a28c8261c1bfba0c82f2cb7e680/Qwen3.5-2B_int8_fp16_gpu_composite_v0200.litertlm?download=true",
+      qwenTextModel.downloadInfo.url,
+    )
+    assertEquals(2_043_740_160L, qwenTextModel.downloadInfo.sizeInBytes)
+    assertEquals(6, qwenTextModel.minDeviceMemoryInGb)
+    assertFalse(qwenTextModel.supportImage)
+    assertFalse(qwenTextModel.supportAudio)
+    assertEquals(listOf(Accelerator.GPU, Accelerator.CPU), qwenTextModel.backendSpec.accelerators)
+    assertTrue(qwenText.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_CHAT))
+    assertFalse(qwenText.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_ASK_IMAGE))
+  }
+
+  @Test
+  fun mergeMissingBundledModels_preservesForkLlmsAndSharedRepoVariantsWithoutDuplicating() {
+    val bundledFile =
+      resolveRepoFile(
+        relativeFromAndroidApp = "src/main/assets/model_allowlist.json",
+        relativeFromRepoRoot = "Android/src/app/src/main/assets/model_allowlist.json",
+      )
+    val bundled = loadAllowlist(bundledFile)
+    val remoteWithoutForkModels =
+      ModelAllowlist(
+        models =
+          listOfNotNull(
+            bundled.models.find { it.name == "Gemma-4-E2B-it" },
+            bundled.models.find { it.name == "Qwen3.5-2B" },
+          )
+      )
+
+    val merged =
+      mergeMissingBundledModels(
+        allowlist = remoteWithoutForkModels,
+        bundledAllowlist = bundled,
+      )
+    val names = merged.models.map { it.name }
+
+    assertEquals(1, names.count { it == "Gemma-4-E2B-it" })
+    assertEquals(1, names.count { it == "Qwen3.5-2B" })
+    assertTrue(names.contains("Gemma-4-12B-it"))
+    assertTrue(names.contains("Gemma-4-26B-A4B-it"))
+    // Same modelId as Qwen3.5-2B, different modelFile -> still preserved cleanly.
+    assertTrue(names.contains("Qwen3.5-2B-VL"))
+  }
+}

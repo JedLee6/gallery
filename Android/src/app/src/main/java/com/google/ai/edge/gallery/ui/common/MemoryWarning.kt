@@ -63,26 +63,51 @@ fun ModelNotAvailableMemoryAlert(onDismissed: () -> Unit, modifier: Modifier = M
   )
 }
 
+/** Returns true if [model] belongs to the Gemma 4 family. */
+internal fun isGemma4Model(model: Model): Boolean =
+  isGemma4ModelIdentifier(name = model.name, modelId = model.modelId)
+
+/** Returns true if [name] or [modelId] identifies a Gemma 4 model. */
+internal fun isGemma4ModelIdentifier(name: String, modelId: String = ""): Boolean {
+  val normalizedName = name.trim().lowercase()
+  val normalizedId = modelId.trim().lowercase()
+  return normalizedName.contains("gemma-4") ||
+    normalizedName.contains("gemma 4") ||
+    normalizedId.contains("gemma-4") ||
+    normalizedId.contains("gemma 4")
+}
+
+internal fun isMemoryLowForDeviceMemBytes(model: Model, deviceMemBytes: Long): Boolean {
+  // Never gate Gemma 4 models by device RAM so users can run them on any device.
+  if (isGemma4Model(model)) {
+    return false
+  }
+  val minDeviceMemoryInGb = model.minDeviceMemoryInGb ?: return false
+  val deviceMemInGb = deviceMemBytes / BYTES_IN_GB
+  return deviceMemInGb < minDeviceMemoryInGb
+}
+
 /** Checks if the device's memory is lower than the required minimum for the given model. */
 fun isMemoryLow(context: Context, model: Model): Boolean {
+  if (isGemma4Model(model)) {
+    return false
+  }
+  val minDeviceMemoryInGb = model.minDeviceMemoryInGb ?: return false
   val activityManager =
     context.getSystemService(android.app.Activity.ACTIVITY_SERVICE) as? ActivityManager
-  val minDeviceMemoryInGb = model.minDeviceMemoryInGb
-  return if (activityManager != null && minDeviceMemoryInGb != null) {
-    val memoryInfo = ActivityManager.MemoryInfo()
-    activityManager.getMemoryInfo(memoryInfo)
-    var deviceMemInGb = memoryInfo.totalMem / BYTES_IN_GB
-    // API 34+ uses advertisedMem instead of totalMem for better accuracy.
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      deviceMemInGb = memoryInfo.advertisedMem / BYTES_IN_GB
-    }
-    Log.d(
-      TAG,
-      "Device memory (GB): $deviceMemInGb. " +
-        "Model's required min device memory (GB): $minDeviceMemoryInGb.",
-    )
-    deviceMemInGb < minDeviceMemoryInGb
-  } else {
-    false
+      ?: return false
+  val memoryInfo = ActivityManager.MemoryInfo()
+  activityManager.getMemoryInfo(memoryInfo)
+  var deviceMemBytes = memoryInfo.totalMem
+  // API 34+ uses advertisedMem instead of totalMem for better accuracy.
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+    deviceMemBytes = memoryInfo.advertisedMem
   }
+  val deviceMemInGb = deviceMemBytes / BYTES_IN_GB
+  Log.d(
+    TAG,
+    "Device memory (GB): $deviceMemInGb. " +
+      "Model's required min device memory (GB): $minDeviceMemoryInGb.",
+  )
+  return isMemoryLowForDeviceMemBytes(model = model, deviceMemBytes = deviceMemBytes)
 }

@@ -20,6 +20,7 @@ import android.os.Build
 import android.util.Log
 import com.google.ai.edge.gallery.common.isPixel10
 import com.google.ai.edge.gallery.common.isPixelDevice
+import com.google.ai.edge.gallery.ui.common.isGemma4ModelIdentifier
 import com.google.gson.annotations.SerializedName
 
 private const val TAG = "AGModelAllowlist"
@@ -342,11 +343,17 @@ data class AllowedModel(
       } else {
         bestForTaskTypes ?: emptyList()
       }
+    val effectiveMinDeviceMemoryInGb =
+      if (isGemma4ModelIdentifier(name = name, modelId = modelId)) {
+        null
+      } else {
+        minDeviceMemoryInGb
+      }
     return Model(
       name = name,
       modelId = modelId,
       info = finalDescription,
-      minDeviceMemoryInGb = minDeviceMemoryInGb,
+      minDeviceMemoryInGb = effectiveMinDeviceMemoryInGb,
       configs = configs,
       showRunAgainButton = showRunAgainButton,
       learnMoreUrl = resolvedLearnMoreUrl,

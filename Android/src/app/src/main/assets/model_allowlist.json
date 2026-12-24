@@ -6,7 +6,6 @@
       "modelFile": "gemma-4-E2B-it.litertlm",
       "description": "A variant of Gemma 4 E2B ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/docs/api/kotlin/getting_started.md). It supports multi-modality input, with up to 32K context length.",
       "sizeInBytes": 2588147712,
-      "minDeviceMemoryInGb": 8,
       "commitHash": "6e5c4f1e395deb959c494953478fa5cec4b8008f",
       "llmSupportImage": true,
       "llmSupportAudio": true,
@@ -52,7 +51,6 @@
       "modelFile": "gemma-4-E4B-it.litertlm",
       "description": "A variant of Gemma 4 E4B ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/docs/api/kotlin/getting_started.md). It supports multi-modality input, with up to 32K context length.",
       "sizeInBytes": 3659530240,
-      "minDeviceMemoryInGb": 12,
       "commitHash": "28299f30ee4d43294517a4ac93abd6163412f07f",
       "llmSupportImage": true,
       "llmSupportAudio": true,
@@ -91,6 +89,120 @@
         }
       ],
       "updateInfo": "The updated model now leverages Gemma 4's built-in Multi Token Prediction (MTP) for faster decode on select workloads. You can enable or disable MTP using a new toggle in chat configuration."
+    },
+    {
+      "name": "Gemma-4-12B-it",
+      "modelId": "litert-community/gemma-4-12B-it-litert-lm",
+      "modelFile": "gemma-4-12B-it.litertlm",
+      "description": "A variant of Gemma 4 12B ready for deployment using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/docs/api/kotlin/getting_started.md). It supports text, vision, and audio input, as well as Multi-Token Prediction (MTP), with up to 32K context length.",
+      "sizeInBytes": 6883278368,
+      "commitHash": "605165c0f60f56592983fdf2a4a46af608ff37a0",
+      "llmSupportImage": true,
+      "llmSupportAudio": true,
+      "capabilities": ["llm_thinking", "speculative_decoding"],
+      "defaultConfig": {
+        "topK": 64,
+        "topP": 0.95,
+        "temperature": 1.0,
+        "maxContextLength": 32000,
+        "maxTokens": 4000,
+        "accelerators": "gpu,cpu",
+        "visionAccelerator": "gpu"
+      },
+      "taskTypes": [
+        "llm_chat",
+        "llm_prompt_lab",
+        "llm_agent_chat",
+        "llm_ask_image",
+        "llm_ask_audio"
+      ],
+      "capabilityToTaskTypes": {
+        "llm_thinking": ["llm_chat", "llm_ask_image", "llm_ask_audio"],
+        "speculative_decoding": ["llm_chat", "llm_ask_image", "llm_ask_audio", "llm_prompt_lab"]
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/gemma-4-12B-it-litert-lm"
+    },
+    {
+      "name": "Gemma-4-26B-A4B-it",
+      "modelId": "litert-community/gemma-4-26B-A4B-it-litert-lm",
+      "modelFile": "gemma-4-26B-A4B-it.litertlm",
+      "description": "Gemma 4 26B (A4B) Mixture-of-Experts model ready for deployment using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/docs/api/kotlin/getting_started.md), with 4B active parameters per token. Supports text, vision input, and Multi-Token Prediction (MTP) on high-memory devices.",
+      "sizeInBytes": 16906960896,
+      "commitHash": "788bd329d7d49457da2750fc83897fb99abce641",
+      "llmSupportImage": true,
+      "llmSupportAudio": false,
+      "capabilities": ["llm_thinking", "speculative_decoding"],
+      "defaultConfig": {
+        "topK": 64,
+        "topP": 0.95,
+        "temperature": 1.0,
+        "maxContextLength": 32000,
+        "maxTokens": 4000,
+        "accelerators": "gpu,cpu",
+        "visionAccelerator": "gpu"
+      },
+      "taskTypes": [
+        "llm_chat",
+        "llm_prompt_lab",
+        "llm_agent_chat",
+        "llm_ask_image"
+      ],
+      "capabilityToTaskTypes": {
+        "llm_thinking": ["llm_chat", "llm_ask_image"],
+        "speculative_decoding": ["llm_chat", "llm_ask_image", "llm_prompt_lab"]
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/gemma-4-26B-A4B-it-litert-lm"
+    },
+    {
+      "name": "Qwen3.5-2B-VL",
+      "modelId": "litert-community/Qwen3.5-2B",
+      "modelFile": "Qwen3.5-2B-VL_int8.litertlm",
+      "description": "Qwen3.5-2B multimodal vision-language model (2.27B hybrid GatedDeltaNet + ViT) quantized to int8 for LiteRT-LM. Supports text and one 512x512 image per turn with a 4096-token context window.",
+      "sizeInBytes": 3152429056,
+      "minDeviceMemoryInGb": 8,
+      "commitHash": "fdb1d1b6e0386a28c8261c1bfba0c82f2cb7e680",
+      "llmSupportImage": true,
+      "llmSupportAudio": false,
+      "llmMaxImageCount": 1,
+      "defaultConfig": {
+        "topK": 20,
+        "topP": 0.8,
+        "temperature": 0.7,
+        "maxTokens": 4096,
+        "accelerators": "cpu,gpu",
+        "visionAccelerator": "cpu"
+      },
+      "taskTypes": [
+        "llm_chat",
+        "llm_prompt_lab",
+        "llm_agent_chat",
+        "llm_ask_image"
+      ],
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3.5-2B"
+    },
+    {
+      "name": "Qwen3.5-2B",
+      "modelId": "litert-community/Qwen3.5-2B",
+      "modelFile": "Qwen3.5-2B_int8_fp16_gpu_composite_v0200.litertlm",
+      "description": "Qwen3.5-2B hybrid GatedDeltaNet text model optimized for LiteRT-LM v0.20+ GPU execution (int8 weights with fp16 activations) and 4096-token context.",
+      "sizeInBytes": 2043740160,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "fdb1d1b6e0386a28c8261c1bfba0c82f2cb7e680",
+      "llmSupportImage": false,
+      "llmSupportAudio": false,
+      "defaultConfig": {
+        "topK": 20,
+        "topP": 1.0,
+        "temperature": 1.0,
+        "maxTokens": 4096,
+        "accelerators": "gpu,cpu"
+      },
+      "taskTypes": [
+        "llm_chat",
+        "llm_prompt_lab",
+        "llm_agent_chat"
+      ],
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3.5-2B"
     },
     {
       "name": "EmbeddingGemma-2",

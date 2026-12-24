@@ -2568,26 +2568,13 @@ constructor(
                 return@launch
               }
 
-              // Preserve bundled community ASR and MediaPipe TTS models even when a remote allowlist is fetched.
-              val bundledSpeechModels =
-                readBundledModelAllowlistFromAssets()?.models.orEmpty().filter {
-                  (it.modelType == ModelType.ASR || it.modelType == ModelType.TTS) &&
-                    it.runtimeType == null
-                }
-              if (bundledSpeechModels.isNotEmpty()) {
-                val existingKeys =
-                  modelAllowlist.models
-                    .flatMap { listOfNotNull(it.name.ifBlank { null }, it.modelId.ifBlank { null }) }
-                    .toSet()
-                val extraSpeechModels =
-                  bundledSpeechModels.filter {
-                    it.name !in existingKeys && it.modelId !in existingKeys
-                  }
-                if (extraSpeechModels.isNotEmpty()) {
-                  modelAllowlist =
-                    modelAllowlist.copy(models = modelAllowlist.models + extraSpeechModels)
-                }
-              }
+              // Preserve fork-bundled models (LLM, ASR, and TTS) even when a remote or cached
+              // upstream allowlist is loaded.
+              modelAllowlist =
+                mergeMissingBundledModels(
+                  allowlist = modelAllowlist,
+                  bundledAllowlist = readBundledModelAllowlistFromAssets(),
+                )
 
               Log.d(TAG, "Allowlist: $modelAllowlist")
 
@@ -3115,6 +3102,41 @@ constructor(
     storageManager.getModelDownloadStatus(model)
 
   fun isModelDownloaded(model: Model): Boolean = storageManager.isModelDownloaded(model)
+}
+
+/**
+ * Merges any non-AICore models defined in the APK's bundled allowlist that are missing from the
+ * active [allowlist] (for instance when the app fetches an upstream remote allowlist or reads an
+ * older cached disk copy).
+ *
+ * Uniqueness is checked by model name and by `(modelId, modelFile)` pair so multi-variant repos
+ * sharing one `modelId` (e.g. text-only vs VL bundles) remain distinct.
+ */
+@VisibleForTesting
+internal fun mergeMissingBundledModels(
+  allowlist: ModelAllowlist,
+  bundledAllowlist: ModelAllowlist?,
+): ModelAllowlist {
+  val bundledModels =
+    bundledAllowlist?.models.orEmpty().filter { it.runtimeType == null && it.name.isNotBlank() }
+  if (bundledModels.isEmpty()) {
+    return allowlist
+  }
+  val existingNames = allowlist.models.mapNotNull { it.name.ifBlank { null } }.toSet()
+  val existingRepoFiles =
+    allowlist.models
+      .mapNotNull { model -> model.modelId.ifBlank { null }?.let { id -> id to model.modelFile } }
+      .toSet()
+  val missingModels =
+    bundledModels.filter { bundled ->
+      bundled.name !in existingNames &&
+        (bundled.modelId.isBlank() || (bundled.modelId to bundled.modelFile) !in existingRepoFiles)
+    }
+  return if (missingModels.isEmpty()) {
+    allowlist
+  } else {
+    allowlist.copy(models = allowlist.models + missingModels)
+  }
 }
 
 private fun getAllowlistUrl(version: String): String {
