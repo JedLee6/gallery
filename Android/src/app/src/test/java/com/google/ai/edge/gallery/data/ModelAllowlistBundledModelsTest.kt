@@ -134,6 +134,24 @@ class ModelAllowlistBundledModelsTest {
     assertEquals(listOf(Accelerator.GPU, Accelerator.CPU), qwenTextModel.backendSpec.accelerators)
     assertTrue(qwenText.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_CHAT))
     assertFalse(qwenText.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_ASK_IMAGE))
+
+    val paddle = byName["PaddleOCR-VL-1.6"]
+    assertNotNull(paddle)
+    val paddleModel = paddle!!.toModel(soc = "")!!
+    assertEquals(
+      "https://huggingface.co/litert-community/PaddleOCR-VL-1.6/resolve/e90af8da87ceb3595aa089d34baa56219780076f/PaddleOCR-VL-1.6.litertlm?download=true",
+      paddleModel.downloadInfo.url,
+    )
+    assertEquals(1_390_542_848L, paddleModel.downloadInfo.sizeInBytes)
+    assertTrue(paddleModel.supportImage)
+    assertFalse(paddleModel.supportAudio)
+    assertTrue(paddle.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_OFFLINE_LENS))
+
+    val paddleInt8 = byName["PaddleOCR-VL-1.6 (INT8)"]
+    assertNotNull(paddleInt8)
+    val paddleInt8Model = paddleInt8!!.toModel(soc = "")!!
+    assertEquals(1_040_351_232L, paddleInt8Model.downloadInfo.sizeInBytes)
+    assertTrue(paddleInt8.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_OFFLINE_LENS))
   }
 
   @Test
@@ -166,5 +184,7 @@ class ModelAllowlistBundledModelsTest {
     assertTrue(names.contains("Gemma-4-26B-A4B-it"))
     // Same modelId as Qwen3.5-2B, different modelFile -> still preserved cleanly.
     assertTrue(names.contains("Qwen3.5-2B-VL"))
+    assertTrue(names.contains("PaddleOCR-VL-1.6"))
+    assertTrue(names.contains("PaddleOCR-VL-1.6 (INT8)"))
   }
 }

@@ -225,6 +225,7 @@ object BuiltInTaskId {
   const val LLM_AUDIO_TRANSCRIBE_TRANSLATION = "llm_audio_transcribe_translation"
   const val LLM_TEXT_TO_SPEECH = "llm_text_to_speech"
   const val LLM_LIVE_CAPTION = "llm_live_caption"
+  const val LLM_OFFLINE_LENS = "llm_offline_lens"
 }
 
 private val allLegacyTaskIds: Set<String> =

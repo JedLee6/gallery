@@ -47,6 +47,9 @@ fun Model.getTargetTaskIdsForImportedModel(): Set<String> {
     add(BuiltInTaskId.LLM_AGENT_CHAT)
     if (supportImage) {
       add(BuiltInTaskId.LLM_ASK_IMAGE)
+      if (name.contains("paddleocr", ignoreCase = true)) {
+        add(BuiltInTaskId.LLM_OFFLINE_LENS)
+      }
     }
     if (supportAudio) {
       add(BuiltInTaskId.LLM_ASK_AUDIO)

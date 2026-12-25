@@ -205,6 +205,57 @@
       "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3.5-2B"
     },
     {
+      "name": "PaddleOCR-VL-1.6",
+      "modelId": "litert-community/PaddleOCR-VL-1.6",
+      "modelFile": "PaddleOCR-VL-1.6.litertlm",
+      "description": "PaddleOCR-VL-1.6 (0.9B) document parsing & text spotting vision-language model supporting 109 languages with grounded box localization (fp16 decoder + int8 vision encoder, 560x560 input, 4096 context).",
+      "sizeInBytes": 1390542848,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "e90af8da87ceb3595aa089d34baa56219780076f",
+      "llmSupportImage": true,
+      "llmSupportAudio": false,
+      "llmMaxImageCount": 1,
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 4096,
+        "accelerators": "gpu,cpu",
+        "visionAccelerator": "gpu"
+      },
+      "taskTypes": [
+        "llm_offline_lens"
+      ],
+      "bestForTaskTypes": [
+        "llm_offline_lens"
+      ],
+      "learnMoreUrl": "https://huggingface.co/litert-community/PaddleOCR-VL-1.6"
+    },
+    {
+      "name": "PaddleOCR-VL-1.6 (INT8)",
+      "modelId": "litert-community/PaddleOCR-VL-1.6",
+      "modelFile": "PaddleOCR-VL-1.6_decoder_int8.litertlm",
+      "description": "Compact INT8-decoder variant of PaddleOCR-VL-1.6 (0.9B) for faster CPU/GPU decoding and lower RAM usage across 109 languages.",
+      "sizeInBytes": 1040351232,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "e90af8da87ceb3595aa089d34baa56219780076f",
+      "llmSupportImage": true,
+      "llmSupportAudio": false,
+      "llmMaxImageCount": 1,
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 4096,
+        "accelerators": "gpu,cpu",
+        "visionAccelerator": "gpu"
+      },
+      "taskTypes": [
+        "llm_offline_lens"
+      ],
+      "learnMoreUrl": "https://huggingface.co/litert-community/PaddleOCR-VL-1.6"
+    },
+    {
       "name": "EmbeddingGemma-2",
       "modelId": "litert-community/embeddinggemma-2-740m-litert-lm",
       "modelFile": "embeddinggemma-2-740m.litertlm",

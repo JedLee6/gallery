@@ -2567,4 +2567,44 @@
   <string name="tts_feature_empty_audio_error" translatable="true" description="Error shown if synthesis produced no audio bytes. [CHAR_LIMIT=95]">No audio was produced for this text and language. Try another voice or language.</string>
   <string name="tts_feature_switch_model" translatable="true" description="Action label opening TTS model selection and download screen. [CHAR_LIMIT=25]">Switch model</string>
   <string name="tts_feature_engine_notice_fallback" translatable="true" description="Banner shown when saved TTS model cannot serve current language and Android system TTS is used. [CHAR_LIMIT=130]">%1$s is unavailable or missing a pack for this language; using Android System TTS.</string>
+
+  <!-- Offline Lens (PaddleOCR-VL-1.6) -->
+  <string name="offline_lens_task_title" translatable="true" description="Title of the Offline Lens custom task shown on the home screen. [CHAR_LIMIT=25]">Offline Lens</string>
+  <string name="offline_lens_task_short_description" translatable="true" description="Short subtitle under Offline Lens on home screen. [CHAR_LIMIT=60]">OCR, highlight, listen &amp; translate with PaddleOCR</string>
+  <string name="offline_lens_task_description" translatable="true" description="Description of Offline Lens on the model selection screen. [CHAR_LIMIT=260]">Point the camera or pick any photo/screenshot to spot and highlight all text fully offline with PaddleOCR-VL-1.6. Tap or drag over text to copy, listen aloud in the detected language, or translate with an on-device AI model.</string>
+  <string name="offline_lens_model_section_ocr_title" translatable="true" description="Section heading for PaddleOCR-VL-1.6 model selection. [CHAR_LIMIT=35]">OCR / Spotting models</string>
+  <string name="offline_lens_model_section_ocr_info" translatable="true" description="Tooltip explaining the required PaddleOCR-VL-1.6 model. [CHAR_LIMIT=200]">Required. Runs PaddleOCR-VL-1.6 Spotting: on-device to recognize and locate text regions with polygon coordinates.</string>
+  <string name="offline_lens_model_section_ocr_empty" translatable="true" description="Empty state when no PaddleOCR model is shown. [CHAR_LIMIT=70]">No PaddleOCR-VL-1.6 models available.</string>
+  <string name="offline_lens_model_section_tts_info" translatable="true" description="Tooltip explaining the optional TTS engine in Offline Lens. [CHAR_LIMIT=180]">Optional. Used by the Listen action to read highlighted text aloud in the detected language.</string>
+  <string name="offline_lens_preparing_ocr" translatable="true" description="Status while PaddleOCR-VL-1.6 initializes. [CHAR_LIMIT=45]">Preparing PaddleOCR-VL-1.6…</string>
+  <string name="offline_lens_capture_cd" translatable="true" description="Content description for camera shutter button in Offline Lens. [CHAR_LIMIT=30]">Capture &amp; scan</string>
+  <string name="offline_lens_gallery_cd" translatable="true" description="Content description for gallery photo picker button. [CHAR_LIMIT=30]">Choose photo or screenshot</string>
+  <string name="offline_lens_pick_photo_button" translatable="true" description="Button label to pick photo or screenshot from storage. [CHAR_LIMIT=35]">Choose photo / screenshot</string>
+  <string name="offline_lens_viewfinder_hint" translatable="true" description="Hint above the Offline Lens camera shutter. [CHAR_LIMIT=60]">Tap shutter to snap or pick a screenshot</string>
+  <string name="offline_lens_scanning_progress" translatable="true" description="Scanning indicator with tile count. [CHAR_LIMIT=35]">Spotting text (%1$d/%2$d)…</string>
+  <string name="offline_lens_scanning_single" translatable="true" description="Scanning indicator for single pass. [CHAR_LIMIT=30]">Spotting text…</string>
+  <string name="offline_lens_stop_scan" translatable="true" description="Content description to cancel active OCR scan. [CHAR_LIMIT=25]">Stop scanning</string>
+  <string name="offline_lens_rescan_cd" translatable="true" description="Content description to rescan the current photo. [CHAR_LIMIT=25]">Rescan image</string>
+  <string name="offline_lens_scan_mode_detailed" translatable="true" description="Chip label for tiled high-detail OCR mode. [CHAR_LIMIT=25]">Detailed tiles</string>
+  <string name="offline_lens_scan_mode_fast" translatable="true" description="Chip label for fast single-pass 560x560 OCR mode. [CHAR_LIMIT=25]">Fast pass</string>
+  <string name="offline_lens_back_to_camera_cd" translatable="true" description="Content description for returning from result photo to camera viewfinder. [CHAR_LIMIT=30]">Open camera</string>
+  <string name="offline_lens_blocks_summary" translatable="true" description="Summary pill showing spotted region count and elapsed time. [CHAR_LIMIT=45]">%1$d text regions • %2$.1fs</string>
+  <string name="offline_lens_selected_summary" translatable="true" description="Summary pill when specific regions are highlighted. [CHAR_LIMIT=35]">%1$d of %2$d selected</string>
+  <string name="offline_lens_no_text_found" translatable="true" description="Empty result message when Spotting finds no text. [CHAR_LIMIT=65]">No text spotted. Try Detailed tiles or another angle.</string>
+  <string name="offline_lens_action_select_all" translatable="true" description="Lens action bar label to select all text blocks. [CHAR_LIMIT=18]">Select all</string>
+  <string name="offline_lens_action_clear" translatable="true" description="Lens action bar label to clear selected blocks. [CHAR_LIMIT=18]">Clear</string>
+  <string name="offline_lens_action_copy" translatable="true" description="Lens action bar label to copy text. [CHAR_LIMIT=16]">Copy</string>
+  <string name="offline_lens_action_listen" translatable="true" description="Lens action bar label to speak detected/selected text aloud. [CHAR_LIMIT=16]">Listen</string>
+  <string name="offline_lens_action_stop_audio" translatable="true" description="Lens action bar label to stop TTS playback. [CHAR_LIMIT=16]">Stop</string>
+  <string name="offline_lens_action_translate" translatable="true" description="Lens action bar label to translate selected text. [CHAR_LIMIT=16]">Translate</string>
+  <string name="offline_lens_copied_snackbar" translatable="true" description="Snackbar confirmation after copying spotted text. [CHAR_LIMIT=35]">Copied %1$d characters</string>
+  <string name="offline_lens_extracted_text_title" translatable="true" description="Section heading inside Offline Lens bottom sheet for spotted text. [CHAR_LIMIT=30]">Spotted text</string>
+  <string name="offline_lens_tap_drag_hint" translatable="true" description="Hint explaining touch/drag selection on image highlights. [CHAR_LIMIT=75]">Tap or drag over highlights on the photo to select specific text</string>
+  <string name="offline_lens_translation_title" translatable="true" description="Section heading inside Offline Lens bottom sheet for translation. [CHAR_LIMIT=25]">Translation</string>
+  <string name="offline_lens_translator_model_label" translatable="true" description="Label for local LLM translator dropdown. [CHAR_LIMIT=30]">Translator AI model</string>
+  <string name="offline_lens_no_translator_model_hint" translatable="true" description="Hint when no local chat LLM has been downloaded for offline translation. [CHAR_LIMIT=140]">Download an on-device chat AI model (such as Gemma-4-E2B-it or Qwen3.5-2B) from the home screen to enable offline translation.</string>
+  <string name="offline_lens_translate_overlay_toggle" translatable="true" description="Switch label toggling translated overlay directly over image regions. [CHAR_LIMIT=30]">Overlay on image</string>
+  <string name="offline_lens_translating_status" translatable="true" description="Status message while local LLM translates text. [CHAR_LIMIT=40]">Translating offline…</string>
+  <string name="offline_lens_initializing_translator" translatable="true" description="Status message while local translator LLM initializes. [CHAR_LIMIT=45]">Loading translator AI model…</string>
+  <string name="offline_lens_target_language_sheet_title" translatable="true" description="Title of target translation language picker sheet. [CHAR_LIMIT=35]">Translate to</string>
 </resources>
