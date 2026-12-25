@@ -33,6 +33,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudio
 import com.google.ai.edge.gallery.customtasks.livechat.services.resolveSegmentLanguageAndVoice
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.LensTextSelection
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.LensTileRegion
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensImageTiler
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensOrientationMode
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensScanMode
@@ -40,7 +41,10 @@ import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensSele
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensTextFormatter
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensUiState
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.PaddleOcrSpottingParser
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.ParsedSpottingOutput
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.SpottedTextBlock
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.isPpOcrV6OnnxModel
+import com.google.ai.edge.gallery.customtasks.offlinelens.services.PpOcrV6OnnxEngine
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPORTED_LANGUAGES
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toIsoLanguageCode
@@ -324,10 +328,16 @@ constructor(
       viewModelScope.launch {
         val ready = ensureModelInitialized(ocrModel)
         if (!ready) {
+          val initErr =
+            (ocrModel.initStatusFlow.value as? Model.InitializationStatus.Failed)
+              ?.error
+              ?.message
+              ?.takeIf { it.isNotBlank() }
           _uiState.update {
             it.copy(
               isScanning = false,
-              errorMessage = context.getString(R.string.offline_lens_preparing_ocr),
+              errorMessage =
+                initErr ?: context.getString(R.string.offline_lens_preparing_ocr_named, ocrModel.name),
             )
           }
           updateHostBusyState()
@@ -335,15 +345,26 @@ constructor(
         }
         _uiState.update { it.copy(isOcrModelReady = true) }
 
+        val isOnnx = isPpOcrV6OnnxModel(ocrModel)
+        val scanMode = _uiState.value.scanMode
         val aspectRatio = sourceBitmap.width.toFloat() / sourceBitmap.height.coerceAtLeast(1).toFloat()
         val orientationMode = _uiState.value.orientationMode
         val tiles =
-          OfflineLensImageTiler.planTiles(
-            imageWidth = sourceBitmap.width,
-            imageHeight = sourceBitmap.height,
-            scanMode = _uiState.value.scanMode,
-            orientationMode = orientationMode,
-          )
+          if (isOnnx) {
+            OfflineLensImageTiler.planOnnxTiles(
+              imageWidth = sourceBitmap.width,
+              imageHeight = sourceBitmap.height,
+              scanMode = scanMode,
+              orientationMode = orientationMode,
+            )
+          } else {
+            OfflineLensImageTiler.planTiles(
+              imageWidth = sourceBitmap.width,
+              imageHeight = sourceBitmap.height,
+              scanMode = scanMode,
+              orientationMode = orientationMode,
+            )
+          }
         val startedMs = SystemClock.elapsedRealtime()
         _uiState.update {
           it.copy(
@@ -370,21 +391,13 @@ constructor(
             currentCoroutineContext().ensureActive()
             _uiState.update { it.copy(scanProgressCurrent = index + 1) }
 
-            val tileBitmap =
-              withContext(ioDispatcher) { OfflineLensImageTiler.cropTileBitmap(sourceBitmap, tile) }
-            val rawOutput =
-              try {
-                runSingleSpottingInference(model = ocrModel, image = tileBitmap)
-              } finally {
-                if (tileBitmap !== sourceBitmap && !tileBitmap.isRecycled) {
-                  tileBitmap.recycle()
-                }
-              }
-
             val parsed =
-              PaddleOcrSpottingParser.parse(
-                rawOutput = rawOutput,
-                tileRegion = tile,
+              inferSingleTile(
+                ocrModel = ocrModel,
+                isOnnx = isOnnx,
+                scanMode = scanMode,
+                sourceBitmap = sourceBitmap,
+                tile = tile,
                 idPrefix = "t$index",
               )
             if (parsed.blocks.isNotEmpty()) {
@@ -412,23 +425,13 @@ constructor(
               currentCoroutineContext().ensureActive()
               _uiState.update { it.copy(scanProgressCurrent = tiles.size + rotIdx + 1) }
 
-              val tileBitmap =
-                withContext(ioDispatcher) {
-                  OfflineLensImageTiler.cropTileBitmap(sourceBitmap, tile)
-                }
-              val rawOutput =
-                try {
-                  runSingleSpottingInference(model = ocrModel, image = tileBitmap)
-                } finally {
-                  if (tileBitmap !== sourceBitmap && !tileBitmap.isRecycled) {
-                    tileBitmap.recycle()
-                  }
-                }
-
               val parsed =
-                PaddleOcrSpottingParser.parse(
-                  rawOutput = rawOutput,
-                  tileRegion = tile,
+                inferSingleTile(
+                  ocrModel = ocrModel,
+                  isOnnx = isOnnx,
+                  scanMode = scanMode,
+                  sourceBitmap = sourceBitmap,
+                  tile = tile,
                   idPrefix = "rot${tile.rotationClockwiseDeg}",
                 )
               if (parsed.blocks.isNotEmpty()) {
@@ -448,7 +451,7 @@ constructor(
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
-          Log.w(TAG, "PaddleOCR-VL-1.6 Spotting scan failed", e)
+          Log.w(TAG, "Offline Lens scan failed (${ocrModel.name})", e)
           lastError = e.message?.takeIf { it.isNotBlank() }
         } finally {
           val elapsedMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(1L)
@@ -474,6 +477,46 @@ constructor(
           updateHostBusyState()
         }
       }
+  }
+
+  private suspend fun inferSingleTile(
+    ocrModel: Model,
+    isOnnx: Boolean,
+    scanMode: OfflineLensScanMode,
+    sourceBitmap: Bitmap,
+    tile: LensTileRegion,
+    idPrefix: String,
+  ): ParsedSpottingOutput {
+    val maxTileDim = if (isOnnx) 1600 else 784
+    val tileBitmap =
+      withContext(ioDispatcher) {
+        OfflineLensImageTiler.cropTileBitmap(
+          source = sourceBitmap,
+          tile = tile,
+          maxOutputDimension = maxTileDim,
+        )
+      }
+    return try {
+      if (isOnnx) {
+        val limitSideLen = if (scanMode == OfflineLensScanMode.AUTO_TILED) 960 else 640
+        withContext(inferenceDispatcher) {
+          PpOcrV6OnnxEngine.detectAndRecognize(
+            model = ocrModel,
+            tileBitmap = tileBitmap,
+            tileRegion = tile,
+            idPrefix = idPrefix,
+            limitSideLen = limitSideLen,
+          )
+        }
+      } else {
+        val rawOutput = runSingleSpottingInference(model = ocrModel, image = tileBitmap)
+        PaddleOcrSpottingParser.parse(rawOutput = rawOutput, tileRegion = tile, idPrefix = idPrefix)
+      }
+    } finally {
+      if (tileBitmap !== sourceBitmap && !tileBitmap.isRecycled) {
+        tileBitmap.recycle()
+      }
+    }
   }
 
   private suspend fun runSingleSpottingInference(model: Model, image: Bitmap): String =

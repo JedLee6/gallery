@@ -752,8 +752,17 @@ private fun OfflineLensResultWorkspace(
         color = LENS_PILL_BG.copy(alpha = 0.78f),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
       ) {
+        val modelName = uiState.ocrModel?.name.orEmpty()
+        val langBadgeText =
+          when {
+            modelName.contains("PP-OCRv6_tiny", ignoreCase = true) ->
+              stringResource(R.string.offline_lens_49_langs_badge)
+            modelName.contains("PP-OCRv6", ignoreCase = true) ->
+              stringResource(R.string.offline_lens_50_langs_badge)
+            else -> stringResource(R.string.offline_lens_109_langs_badge)
+          }
         Text(
-          text = stringResource(R.string.offline_lens_109_langs_badge),
+          text = langBadgeText,
           style = MaterialTheme.typography.labelSmall,
           color = Color.White.copy(alpha = 0.8f),
           modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

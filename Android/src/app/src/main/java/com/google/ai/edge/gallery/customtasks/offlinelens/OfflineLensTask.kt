@@ -31,6 +31,8 @@ import com.google.ai.edge.gallery.customtasks.common.CustomTask
 import com.google.ai.edge.gallery.customtasks.common.CustomTaskData
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OFFLINE_LENS_MODEL_SELECTION_CONFIG
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.isOfflineLensOcrModel
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.isPpOcrV6OnnxModel
+import com.google.ai.edge.gallery.customtasks.offlinelens.services.PpOcrV6OnnxEngine
 import com.google.ai.edge.gallery.customtasks.offlinelens.viewmodels.OfflineLensViewModel
 import com.google.ai.edge.gallery.customtasks.offlinelens.views.OfflineLensScreen
 import com.google.ai.edge.gallery.data.BuiltInTaskId
@@ -80,6 +82,10 @@ class OfflineLensTask @Inject constructor(@ApplicationContext private val contex
     systemInstruction: Contents?,
     onDone: (String) -> Unit,
   ) {
+    if (isPpOcrV6OnnxModel(model)) {
+      PpOcrV6OnnxEngine.initialize(context = context, model = model, onDone = onDone)
+      return
+    }
     val isOcr = isOfflineLensOcrModel(model)
     model.runtimeHelper.initialize(
       context = context,
@@ -100,6 +106,10 @@ class OfflineLensTask @Inject constructor(@ApplicationContext private val contex
     model: Model,
     onDone: () -> Unit,
   ) {
+    if (isPpOcrV6OnnxModel(model)) {
+      PpOcrV6OnnxEngine.cleanUp(model = model, onDone = onDone)
+      return
+    }
     model.runtimeHelper.cleanUp(model = model, onDone = onDone)
   }
 

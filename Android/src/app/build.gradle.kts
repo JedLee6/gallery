@@ -191,6 +191,7 @@ dependencies {
   implementation(libs.mlkit.language.id)
   implementation(libs.androidx.pdf.core)
   implementation(libs.androidx.pdf.document.service)
+  implementation(libs.onnxruntime.android)
 }
 
 configurations.all { resolutionStrategy.force("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.0") }

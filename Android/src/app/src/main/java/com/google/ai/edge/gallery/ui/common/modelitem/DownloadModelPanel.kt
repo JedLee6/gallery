@@ -81,7 +81,7 @@ fun DownloadModelPanel(
           return false
         }
         val downloadFailed = downloadStatus == ModelDownloadStatusType.FAILED
-        return !downloadFailed || model.isLiteRtLm
+        return !downloadFailed || model.downloadsViaRepository
       }
 
       val downloadSucceeded = downloadStatus == ModelDownloadStatusType.SUCCEEDED

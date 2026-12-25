@@ -31,6 +31,7 @@
 # Keep MediaPipe, LiteRT, LiteRT-LM, and ML Kit JNI / native bridge classes.
 -keep class com.google.mediapipe.** { *; }
 -keep class com.google.ai.edge.litertlm.** { *; }
+-keep class ai.onnxruntime.** { *; }
 -keep class org.tensorflow.lite.** { *; }
 -keep class com.google.mlkit.** { *; }
 -keepclasseswithmembernames,includedescriptorclasses class * {

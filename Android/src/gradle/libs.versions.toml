@@ -54,6 +54,7 @@ mlkitGenaiSchema = "1.0.0-alpha2"
 mlkitGenaiDecision = "1.0.0-alpha1"
 mlkitLanguageId = "17.0.6"
 androidxPdf = "1.0.0-beta01"
+onnxruntime = "1.32.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -126,6 +127,7 @@ mlkit-genai-decision = { group = "com.google.mlkit", name = "genai-decision", ve
 mlkit-language-id = { group = "com.google.mlkit", name = "language-id", version.ref = "mlkitLanguageId" }
 androidx-pdf-core = { group = "androidx.pdf", name = "pdf-core", version.ref = "androidxPdf" }
 androidx-pdf-document-service = { group = "androidx.pdf", name = "pdf-document-service", version.ref = "androidxPdf" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -2571,10 +2571,10 @@
   <!-- Offline Lens (PaddleOCR-VL-1.6) -->
   <string name="offline_lens_task_title" translatable="true" description="Title of the Offline Lens custom task shown on the home screen. [CHAR_LIMIT=25]">Offline Lens</string>
   <string name="offline_lens_task_short_description" translatable="true" description="Short subtitle under Offline Lens on home screen. [CHAR_LIMIT=60]">OCR, highlight, listen &amp; translate with PaddleOCR</string>
-  <string name="offline_lens_task_description" translatable="true" description="Description of Offline Lens on the model selection screen. [CHAR_LIMIT=260]">Point the camera or pick any photo/screenshot to spot and highlight all text fully offline with PaddleOCR-VL-1.6. Tap or drag over text to copy, listen aloud in the detected language, or translate with an on-device AI model.</string>
-  <string name="offline_lens_model_section_ocr_title" translatable="true" description="Section heading for PaddleOCR-VL-1.6 model selection. [CHAR_LIMIT=35]">OCR / Spotting models</string>
-  <string name="offline_lens_model_section_ocr_info" translatable="true" description="Tooltip explaining the required PaddleOCR-VL-1.6 model. [CHAR_LIMIT=220]">Required. Runs PaddleOCR-VL-1.6 Spotting: on-device across 109 languages automatically with angled text detection.</string>
-  <string name="offline_lens_model_section_ocr_empty" translatable="true" description="Empty state when no PaddleOCR model is shown. [CHAR_LIMIT=70]">No PaddleOCR-VL-1.6 models available.</string>
+  <string name="offline_lens_task_description" translatable="true" description="Description of Offline Lens on the model selection screen. [CHAR_LIMIT=260]">Point the camera or pick any photo/screenshot to spot and highlight all text fully offline with PP-OCRv6 ONNX or PaddleOCR-VL-1.6. Tap words or drag teardrop handles to copy, listen, or translate.</string>
+  <string name="offline_lens_model_section_ocr_title" translatable="true" description="Section heading for Offline Lens OCR model selection. [CHAR_LIMIT=35]">OCR / Spotting models</string>
+  <string name="offline_lens_model_section_ocr_info" translatable="true" description="Tooltip explaining supported Offline Lens OCR models. [CHAR_LIMIT=220]">Required. Choose an official Android-ready PP-OCRv6 ONNX tier (tiny, small, medium) or PaddleOCR-VL-1.6 for fast on-device angled text spotting.</string>
+  <string name="offline_lens_model_section_ocr_empty" translatable="true" description="Empty state when no Offline Lens OCR model is shown. [CHAR_LIMIT=70]">No PP-OCRv6 or PaddleOCR models available.</string>
   <string name="offline_lens_model_section_tts_info" translatable="true" description="Tooltip explaining the optional TTS engine in Offline Lens. [CHAR_LIMIT=180]">Optional. Used by the Listen action to read highlighted text aloud in the detected language.</string>
   <string name="offline_lens_preparing_ocr" translatable="true" description="Status while PaddleOCR-VL-1.6 initializes. [CHAR_LIMIT=45]">Preparing PaddleOCR-VL-1.6…</string>
   <string name="offline_lens_capture_cd" translatable="true" description="Content description for camera shutter button in Offline Lens. [CHAR_LIMIT=30]">Capture &amp; scan</string>
@@ -2611,5 +2611,8 @@
   <string name="offline_lens_orientation_all_angles" translatable="true" description="Orientation chip label to scan upright plus rotated 90/270 degree passes. [CHAR_LIMIT=20]">All angles</string>
   <string name="offline_lens_rotate_cd" translatable="true" description="Content description for rotating photo 90 degrees clockwise and rescanning. [CHAR_LIMIT=35]">Rotate 90 degrees</string>
   <string name="offline_lens_109_langs_badge" translatable="true" description="Informational badge indicating PaddleOCR-VL-1.6 automatically recognizes 109 languages. [CHAR_LIMIT=30]">109 langs (Auto)</string>
+  <string name="offline_lens_50_langs_badge" translatable="true" description="Informational badge indicating PP-OCRv6 small/medium supports 50 languages. [CHAR_LIMIT=30]">50 langs (Auto)</string>
+  <string name="offline_lens_49_langs_badge" translatable="true" description="Informational badge indicating PP-OCRv6 tiny supports 49 languages. [CHAR_LIMIT=30]">49 langs (Auto)</string>
+  <string name="offline_lens_preparing_ocr_named" translatable="true" description="Status while the selected OCR model prepares. [CHAR_LIMIT=50]">Preparing %1$s…</string>
   <string name="offline_lens_selected_chars_summary" translatable="true" description="Summary pill showing selected character count. [CHAR_LIMIT=35]">%1$d chars selected</string>
 </resources>

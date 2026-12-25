@@ -152,6 +152,24 @@ class ModelAllowlistBundledModelsTest {
     val paddleInt8Model = paddleInt8!!.toModel(soc = "")!!
     assertEquals(1_040_351_232L, paddleInt8Model.downloadInfo.sizeInBytes)
     assertTrue(paddleInt8.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_OFFLINE_LENS))
+
+    listOf(
+      Triple("PP-OCRv6_tiny", 4_462_639L, 1_780_590L),
+      Triple("PP-OCRv6_small", 21_159_378L, 9_880_512L),
+      Triple("PP-OCRv6_medium", 76_554_979L, 62_032_837L),
+    ).forEach { (ocrName, recBytes, detBytes) ->
+      val entry = byName[ocrName]
+      assertNotNull(entry)
+      val m = entry!!.toModel(soc = "")!!
+      assertEquals(recBytes, m.downloadInfo.sizeInBytes)
+      assertTrue(m.supportImage)
+      assertTrue(m.downloadsViaRepository)
+      assertEquals("inference.onnx", m.downloadInfo.downloadFileName)
+      assertTrue(entry.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_OFFLINE_LENS))
+      val extraNames = m.downloadInfo.extraDataFiles(BuiltInTaskId.LLM_OFFLINE_LENS).map { it.downloadFileName }
+      assertEquals(listOf("det.onnx", "det.yml", "rec.yml"), extraNames)
+      assertEquals(detBytes, m.downloadInfo.extraDataFiles.first().sizeInBytes)
+    }
   }
 
   @Test
@@ -186,5 +204,8 @@ class ModelAllowlistBundledModelsTest {
     assertTrue(names.contains("Qwen3.5-2B-VL"))
     assertTrue(names.contains("PaddleOCR-VL-1.6"))
     assertTrue(names.contains("PaddleOCR-VL-1.6 (INT8)"))
+    assertTrue(names.contains("PP-OCRv6_tiny"))
+    assertTrue(names.contains("PP-OCRv6_small"))
+    assertTrue(names.contains("PP-OCRv6_medium"))
   }
 }

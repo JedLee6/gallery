@@ -31,6 +31,64 @@ object OfflineLensImageTiler {
   private const val SKEWED_ASPECT_THRESHOLD = 1.38f
   private const val TILE_OVERLAP_FRACTION = 0.18f
   private const val MAX_TILE_OUTPUT_DIMENSION = 784
+  private const val MAX_ONNX_TILE_OUTPUT_DIMENSION = 1600
+
+  /**
+   * Plans tiles tailored for official `PP-OCRv6` ONNX models (which natively accept dynamic inputs up
+   * to ~960px per side, so only ultra-long screenshots need split overlapping bands).
+   */
+  fun planOnnxTiles(
+    imageWidth: Int,
+    imageHeight: Int,
+    scanMode: OfflineLensScanMode,
+    orientationMode: OfflineLensOrientationMode = OfflineLensOrientationMode.AUTO,
+  ): List<LensTileRegion> {
+    val w = imageWidth.coerceAtLeast(1)
+    val h = imageHeight.coerceAtLeast(1)
+    val aspect = maxOf(w, h).toFloat() / minOf(w, h).toFloat()
+
+    val uprightTiles =
+      if (scanMode == OfflineLensScanMode.SINGLE_PASS || aspect < 2.2f) {
+        listOf(LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = true, rotationClockwiseDeg = 0))
+      } else {
+        val isPortrait = h >= w
+        val spans = splitAxisWithOverlap(count = 2, overlapFraction = 0.14f)
+        buildList {
+          add(LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = false, rotationClockwiseDeg = 0))
+          for ((a, b) in spans) {
+            if (isPortrait) {
+              add(
+                LensTileRegion(
+                  left = 0f,
+                  top = a,
+                  right = 1f,
+                  bottom = b,
+                  isDetailTile = true,
+                  rotationClockwiseDeg = 0,
+                )
+              )
+            } else {
+              add(
+                LensTileRegion(
+                  left = a,
+                  top = 0f,
+                  right = b,
+                  bottom = 1f,
+                  isDetailTile = true,
+                  rotationClockwiseDeg = 0,
+                )
+              )
+            }
+          }
+        }
+      }
+
+    return if (orientationMode == OfflineLensOrientationMode.ALL_ANGLES) {
+      uprightTiles + planRotatedSupplementalTiles()
+    } else {
+      uprightTiles
+    }
+  }
 
   /** Plans normalized tiles in `[0f..1f]` space covering the full image without gaps. */
   fun planTiles(
@@ -121,8 +179,12 @@ object OfflineLensImageTiler {
     }
   }
 
-  /** Crops and scales a single [tile] bitmap for LiteRT-LM vision ingestion. */
-  fun cropTileBitmap(source: Bitmap, tile: LensTileRegion): Bitmap {
+  /** Crops and scales a single [tile] bitmap for LiteRT-LM vision or PP-OCRv6 ONNX ingestion. */
+  fun cropTileBitmap(
+    source: Bitmap,
+    tile: LensTileRegion,
+    maxOutputDimension: Int = MAX_TILE_OUTPUT_DIMENSION,
+  ): Bitmap {
     val srcW = source.width.coerceAtLeast(1)
     val srcH = source.height.coerceAtLeast(1)
     val leftPx = (tile.left * srcW).roundToInt().coerceIn(0, srcW - 1)
@@ -140,10 +202,10 @@ object OfflineLensImageTiler {
       }
 
     val longest = maxOf(cropped.width, cropped.height)
-    if (longest <= MAX_TILE_OUTPUT_DIMENSION) {
+    if (longest <= maxOutputDimension) {
       return rotateBitmapIfSmall(source, cropped, tile.rotationClockwiseDeg)
     }
-    val scale = MAX_TILE_OUTPUT_DIMENSION.toFloat() / longest.toFloat()
+    val scale = maxOutputDimension.toFloat() / longest.toFloat()
     val scaledW = (cropped.width * scale).roundToInt().coerceAtLeast(1)
     val scaledH = (cropped.height * scale).roundToInt().coerceAtLeast(1)
     val scaled = cropped.scale(scaledW, scaledH)

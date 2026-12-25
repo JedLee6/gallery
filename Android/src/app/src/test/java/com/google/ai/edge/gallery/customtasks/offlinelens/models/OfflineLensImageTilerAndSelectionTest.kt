@@ -64,14 +64,52 @@ class OfflineLensImageTilerAndSelectionTest {
 
     val fallbackTiles = OfflineLensImageTiler.planRotationFallbackTiles()
     assertEquals(listOf(90, 270, 180), fallbackTiles.map { it.rotationClockwiseDeg })
+
+    val onnxNormal =
+      OfflineLensImageTiler.planOnnxTiles(1600, 1200, OfflineLensScanMode.AUTO_TILED)
+    assertEquals(1, onnxNormal.size)
+
+    val onnxTall =
+      OfflineLensImageTiler.planOnnxTiles(1080, 2600, OfflineLensScanMode.AUTO_TILED)
+    assertEquals(3, onnxTall.size) // 1 coarse + 2 overlapping vertical bands
+
+    val onnxAllAngles =
+      OfflineLensImageTiler.planOnnxTiles(
+        imageWidth = 1600,
+        imageHeight = 1200,
+        scanMode = OfflineLensScanMode.AUTO_TILED,
+        orientationMode = OfflineLensOrientationMode.ALL_ANGLES,
+      )
+    assertEquals(listOf(0, 90, 270), onnxAllAngles.map { it.rotationClockwiseDeg })
   }
 
   @Test
-  fun modelSelectionFilters_acceptOnlyPaddleOcrAndTtsModels() {
+  fun modelSelectionFilters_acceptOnlyPaddleOcrPpOcrV6AndTtsModels() {
     val paddle =
       Model(
         name = "PaddleOCR-VL-1.6",
         modelId = "litert-community/PaddleOCR-VL-1.6",
+        declaredModelType = ModelType.TASK,
+        supportImage = true,
+      )
+    val ppOcrSmall =
+      Model(
+        name = "PP-OCRv6_small",
+        modelId = "PaddlePaddle/PP-OCRv6_small_rec_onnx",
+        declaredModelType = ModelType.TASK,
+        supportImage = true,
+      )
+    val ppOcrTiny =
+      Model(
+        name = "PP-OCRv6_tiny",
+        modelId = "PaddlePaddle/PP-OCRv6_tiny_rec_onnx",
+        declaredModelType = ModelType.TASK,
+        supportImage = true,
+      )
+    val ppOcrMedium =
+      Model(
+        name = "PP-OCRv6_medium",
+        modelId = "PaddlePaddle/PP-OCRv6_medium_rec_onnx",
         declaredModelType = ModelType.TASK,
         supportImage = true,
       )
@@ -95,10 +133,20 @@ class OfflineLensImageTilerAndSelectionTest {
     assertEquals(BuiltInTaskId.LLM_OFFLINE_LENS, "llm_offline_lens")
 
     assertTrue(isOfflineLensOcrModel(paddle))
+    assertFalse(isPpOcrV6OnnxModel(paddle))
+
+    assertTrue(isOfflineLensOcrModel(ppOcrTiny))
+    assertTrue(isOfflineLensOcrModel(ppOcrSmall))
+    assertTrue(isOfflineLensOcrModel(ppOcrMedium))
+    assertTrue(isPpOcrV6OnnxModel(ppOcrTiny))
+    assertTrue(isPpOcrV6OnnxModel(ppOcrSmall))
+    assertTrue(isPpOcrV6OnnxModel(ppOcrMedium))
+
     assertFalse(isOfflineLensOcrModel(gemma))
     assertFalse(isOfflineLensOcrModel(systemTts))
 
     assertTrue(isOfflineLensTtsModel(systemTts))
     assertFalse(isOfflineLensTtsModel(paddle))
+    assertFalse(isOfflineLensTtsModel(ppOcrSmall))
   }
 }
