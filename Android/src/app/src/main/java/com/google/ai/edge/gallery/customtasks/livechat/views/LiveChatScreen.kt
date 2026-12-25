@@ -16,7 +16,15 @@
 
 package com.google.ai.edge.gallery.customtasks.livechat.views
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -24,16 +32,18 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,13 +64,17 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SubtitlesOff
 import androidx.compose.material.icons.rounded.Videocam
@@ -75,12 +89,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -99,9 +115,11 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -115,8 +133,10 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
@@ -124,6 +144,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepSt
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVisionAttachmentSource
 import com.google.ai.edge.gallery.customtasks.livechat.models.liveChatInitSteps
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
@@ -171,11 +192,45 @@ fun LiveChatScreen(
   var showTextInput by rememberSaveable { mutableStateOf(false) }
   var showSubtitles by rememberSaveable { mutableStateOf(true) }
   var showAsrLanguageSheet by rememberSaveable { mutableStateOf(false) }
+  var inspectedAttachmentBitmap by remember { mutableStateOf<Bitmap?>(null) }
   var textDraft by rememberSaveable { mutableStateOf("") }
   var isCameraDeniedInView by remember { mutableStateOf(false) }
   var autoStartedForModel by remember { mutableStateOf(false) }
-  val isCameraActive = selectedModel.supportImage && uiState.isCameraEnabled
+  val isCameraActive =
+    selectedModel.supportImage && uiState.isCameraEnabled && !uiState.isScreenShareEnabled
+  val isScreenShareActive = selectedModel.supportImage && uiState.isScreenShareEnabled
   val showChatBubbles = !isCameraActive || showSubtitles
+
+  val projectionManager = remember {
+    context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+  }
+
+  val screenCaptureLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val data = result.data
+      if (result.resultCode == Activity.RESULT_OK && data != null) {
+        viewModel.onScreenShareConsentGranted(result.resultCode, data)
+      } else {
+        viewModel.setAwaitingScreenShareConsent(false)
+      }
+    }
+
+  val overlayPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+      viewModel.refreshScreenSharePermissions()
+    }
+
+  fun launchScreenShareFlow() {
+    val startCapture = {
+      viewModel.setAwaitingScreenShareConsent(true)
+      screenCaptureLauncher.launch(projectionManager.createScreenCaptureIntent())
+    }
+    if (!micPermission.isGranted) {
+      micPermission.requestOrRun { startCapture() }
+    } else {
+      startCapture()
+    }
+  }
 
   LaunchedEffect(uiState.isCameraEnabled) {
     if (!uiState.isCameraEnabled) {
@@ -391,6 +446,23 @@ fun LiveChatScreen(
             )
           }
         } else {
+          AnimatedVisibility(visible = isScreenShareActive) {
+            LiveChatScreenShareBanner(
+              previewBitmap = uiState.latestScreenCapturePreview,
+              lastCapturedAtMs = uiState.lastScreenCapturedAtMs,
+              hasOverlayPermission = uiState.hasOverlayPermission,
+              onEnableFloatingPill = {
+                val overlayIntent =
+                  Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}"),
+                  )
+                overlayPermissionLauncher.launch(overlayIntent)
+              },
+              onStopScreenShare = { viewModel.stopScreenShare() },
+            )
+          }
+
           Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             androidx.compose.animation.AnimatedVisibility(
               visible = showChatBubbles,
@@ -422,6 +494,7 @@ fun LiveChatScreen(
                     onActiveHighlightLineBounds = { topY, bottomY ->
                       highlightScrollRequests.trySend(topY to bottomY)
                     },
+                    onAttachmentClick = { bitmap -> inspectedAttachmentBitmap = bitmap },
                   )
                 }
                 if (hasStreamingAssistant) {
@@ -514,6 +587,13 @@ fun LiveChatScreen(
             }
           },
           onFlipCamera = { viewModel.toggleCameraFacing() },
+          onToggleScreenShare = {
+            if (uiState.isScreenShareEnabled) {
+              viewModel.stopScreenShare()
+            } else {
+              launchScreenShareFlow()
+            }
+          },
           onToggleKeyboard = { showTextInput = !showTextInput },
         )
 
@@ -551,6 +631,13 @@ fun LiveChatScreen(
           onChooseAsrModel()
         },
         onDismiss = { showAsrLanguageSheet = false },
+      )
+    }
+
+    inspectedAttachmentBitmap?.let { previewBitmap ->
+      LiveChatAttachmentPreviewDialog(
+        bitmap = previewBitmap,
+        onDismiss = { inspectedAttachmentBitmap = null },
       )
     }
   }
@@ -797,6 +884,7 @@ private fun LiveChatTranscriptBubble(
   activeSpokenWordCharRange: IntRange? = null,
   activeSpokenOffsetHint: Int = 0,
   onActiveHighlightLineBounds: (Float, Float) -> Unit = { _, _ -> },
+  onAttachmentClick: (Bitmap) -> Unit = {},
 ) {
   val isUser = turn.isUser
   Row(
@@ -856,6 +944,49 @@ private fun LiveChatTranscriptBubble(
           }
         }
         Spacer(modifier = Modifier.height(2.dp))
+        turn.attachedImage?.takeUnless { it.isRecycled }?.let { bitmap ->
+          val badgeLabel =
+            when (turn.visionSource) {
+              LiveChatVisionAttachmentSource.SCREEN_SHARE ->
+                stringResource(R.string.livechat_screen_share_attachment_label)
+              LiveChatVisionAttachmentSource.CAMERA ->
+                stringResource(R.string.livechat_camera_attachment_label)
+              LiveChatVisionAttachmentSource.NONE -> null
+            }
+          Surface(
+            onClick = { onAttachmentClick(bitmap) },
+            shape = RoundedCornerShape(12.dp),
+            color = Color.Black.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, contentColor.copy(alpha = 0.18f)),
+            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+          ) {
+            Box(modifier = Modifier.heightIn(max = 148.dp)) {
+              Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = badgeLabel,
+                contentScale = ContentScale.Crop,
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .heightIn(min = 84.dp, max = 148.dp)
+                    .clip(RoundedCornerShape(12.dp)),
+              )
+              if (badgeLabel != null) {
+                Surface(
+                  color = Color.Black.copy(alpha = 0.65f),
+                  shape = CircleShape,
+                  modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
+                ) {
+                  Text(
+                    text = badgeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                  )
+                }
+              }
+            }
+          }
+        }
         val sentenceHighlightBg =
           MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.24f else 0.14f)
         val sentenceFallbackBg =
@@ -1026,6 +1157,157 @@ private fun LiveChatTextComposer(
 }
 
 @Composable
+private fun LiveChatScreenShareBanner(
+  previewBitmap: Bitmap?,
+  lastCapturedAtMs: Long,
+  hasOverlayPermission: Boolean,
+  onEnableFloatingPill: () -> Unit,
+  onStopScreenShare: () -> Unit,
+) {
+  var showCapturedBadge by remember { mutableStateOf(false) }
+  LaunchedEffect(lastCapturedAtMs) {
+    if (lastCapturedAtMs > 0L && (System.currentTimeMillis() - lastCapturedAtMs) <= 3_500L) {
+      showCapturedBadge = true
+      kotlinx.coroutines.delay(3_000L)
+      showCapturedBadge = false
+    } else {
+      showCapturedBadge = false
+    }
+  }
+  val recentlyCaptured = showCapturedBadge
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+    modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+      if (previewBitmap != null && !previewBitmap.isRecycled) {
+        val ratio =
+          (previewBitmap.width.toFloat() / previewBitmap.height.coerceAtLeast(1).toFloat())
+            .coerceIn(0.45f, 1.8f)
+        Image(
+          bitmap = previewBitmap.asImageBitmap(),
+          contentDescription = stringResource(R.string.livechat_screen_share_attachment_label),
+          contentScale = ContentScale.Crop,
+          modifier =
+            Modifier.height(44.dp)
+              .aspectRatio(ratio)
+              .clip(RoundedCornerShape(8.dp))
+              .background(Color.Black.copy(alpha = 0.25f)),
+        )
+      } else {
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+          modifier = Modifier.size(40.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Rounded.ScreenShare,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+      }
+
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text =
+            if (recentlyCaptured) {
+              stringResource(R.string.livechat_screen_share_captured_badge)
+            } else {
+              stringResource(R.string.livechat_screen_share_banner_title)
+            },
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = stringResource(R.string.livechat_screen_share_banner_subtitle),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        if (!hasOverlayPermission) {
+          TextButton(
+            onClick = onEnableFloatingPill,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            modifier = Modifier.height(28.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Layers,
+              contentDescription = null,
+              modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = stringResource(R.string.livechat_screen_share_floating_pill_enable),
+              style = MaterialTheme.typography.labelSmall,
+            )
+          }
+        }
+      }
+
+      OutlinedButton(
+        onClick = onStopScreenShare,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.height(34.dp),
+      ) {
+        Text(
+          text = stringResource(R.string.livechat_screen_share_stop_button),
+          style = MaterialTheme.typography.labelSmall,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun LiveChatAttachmentPreviewDialog(
+  bitmap: Bitmap,
+  onDismiss: () -> Unit,
+) {
+  if (bitmap.isRecycled) {
+    onDismiss()
+    return
+  }
+  Dialog(onDismissRequest = onDismiss) {
+    Surface(
+      shape = RoundedCornerShape(18.dp),
+      color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+      Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.End) {
+        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.close),
+          )
+        }
+        Image(
+          bitmap = bitmap.asImageBitmap(),
+          contentDescription = stringResource(R.string.livechat_screen_share_attachment_label),
+          contentScale = ContentScale.Fit,
+          modifier =
+            Modifier.fillMaxWidth()
+              .heightIn(max = 520.dp)
+              .clip(RoundedCornerShape(12.dp)),
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun LiveChatControlDock(
   uiState: LiveChatUiState,
   supportsVision: Boolean,
@@ -1036,12 +1318,29 @@ private fun LiveChatControlDock(
   onToggleSubtitles: () -> Unit,
   onToggleCamera: () -> Unit,
   onFlipCamera: () -> Unit,
+  onToggleScreenShare: () -> Unit,
   onToggleKeyboard: () -> Unit,
 ) {
-  val isCameraActive = supportsVision && uiState.isCameraEnabled
-  val dockHorizontalPadding = if (isCameraActive) 12.dp else 14.dp
-  val dockButtonSpacing = if (isCameraActive) 6.dp else 12.dp
-  val secondaryButtonModifier = if (isCameraActive) Modifier.size(40.dp) else Modifier
+  val isCameraActive = supportsVision && uiState.isCameraEnabled && !uiState.isScreenShareEnabled
+  val isScreenShareActive = supportsVision && uiState.isScreenShareEnabled
+  val dockHorizontalPadding =
+    when {
+      isCameraActive -> 10.dp
+      isScreenShareActive -> 12.dp
+      else -> 14.dp
+    }
+  val dockButtonSpacing =
+    when {
+      isCameraActive -> 3.dp
+      isScreenShareActive -> 6.dp
+      else -> 10.dp
+    }
+  val secondaryButtonModifier =
+    when {
+      isCameraActive -> Modifier.size(36.dp)
+      isScreenShareActive -> Modifier.size(40.dp)
+      else -> Modifier
+    }
 
   Surface(
     shape = RoundedCornerShape(999.dp),
@@ -1055,7 +1354,7 @@ private fun LiveChatControlDock(
       horizontalArrangement = Arrangement.spacedBy(dockButtonSpacing),
     ) {
       if (supportsVision) {
-        if (uiState.isCameraEnabled) {
+        if (isCameraActive) {
           IconButton(onClick = onToggleSubtitles, modifier = secondaryButtonModifier) {
             Icon(
               imageVector =
@@ -1078,23 +1377,36 @@ private fun LiveChatControlDock(
         IconButton(onClick = onToggleCamera, modifier = secondaryButtonModifier) {
           Icon(
             imageVector =
-              if (uiState.isCameraEnabled) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+              if (isCameraActive) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
             contentDescription = stringResource(R.string.livechat_cd_toggle_camera),
             tint =
               when {
                 cameraPermissionDenied -> MaterialTheme.colorScheme.error
-                uiState.isCameraEnabled -> MaterialTheme.colorScheme.primary
+                isCameraActive -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
               },
           )
         }
-        if (uiState.isCameraEnabled) {
+        if (isCameraActive) {
           IconButton(onClick = onFlipCamera, modifier = secondaryButtonModifier) {
             Icon(
               imageVector = Icons.Rounded.Cameraswitch,
               contentDescription = stringResource(R.string.livechat_cd_flip_camera),
             )
           }
+        }
+        IconButton(onClick = onToggleScreenShare, modifier = secondaryButtonModifier) {
+          Icon(
+            imageVector =
+              if (isScreenShareActive) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+            contentDescription = stringResource(R.string.livechat_cd_toggle_screen_share),
+            tint =
+              if (isScreenShareActive) {
+                MaterialTheme.colorScheme.primary
+              } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+              },
+          )
         }
       }
 

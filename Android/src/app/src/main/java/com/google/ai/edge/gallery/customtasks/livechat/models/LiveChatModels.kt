@@ -18,6 +18,7 @@ package com.google.ai.edge.gallery.customtasks.livechat.models
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import androidx.annotation.StringRes
 import androidx.core.content.edit
 import com.google.ai.edge.gallery.R
@@ -71,6 +72,8 @@ data class LiveChatTurn(
   val isUser: Boolean,
   val text: String,
   val wasInterrupted: Boolean = false,
+  val attachedImage: Bitmap? = null,
+  val visionSource: LiveChatVisionAttachmentSource = LiveChatVisionAttachmentSource.NONE,
 )
 
 /** Checklist step displayed while Live Chat initializes its subsystems. */
@@ -127,6 +130,10 @@ data class LiveChatUiState(
   val isHardwareAecSupported: Boolean = false,
   val isCameraEnabled: Boolean = false,
   val useFrontCamera: Boolean = false,
+  val isScreenShareEnabled: Boolean = false,
+  val hasOverlayPermission: Boolean = false,
+  val latestScreenCapturePreview: Bitmap? = null,
+  val lastScreenCapturedAtMs: Long = 0L,
   val liveTranscript: String = "",
   val assistantDialogue: String = "",
   val activeSpokenText: String = "",

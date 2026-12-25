@@ -18,14 +18,16 @@ package com.google.ai.edge.gallery.customtasks.livechat
 
 import com.google.ai.edge.gallery.customtasks.common.CustomTask
 import com.google.ai.edge.gallery.customtasks.livechat.services.AndroidLiveChatAudioSessionController
+import com.google.ai.edge.gallery.customtasks.livechat.services.AndroidLiveChatScreenShareController
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSessionController
+import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatScreenShareController
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 
-/** Hilt module registering the Live Chat custom task and its audio session controller. */
+/** Hilt module registering the Live Chat custom task, audio session controller, and screen share controller. */
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class LiveChatTaskModule {
@@ -33,6 +35,11 @@ abstract class LiveChatTaskModule {
   abstract fun bindLiveChatAudioSessionController(
     impl: AndroidLiveChatAudioSessionController
   ): LiveChatAudioSessionController
+
+  @Binds
+  abstract fun bindLiveChatScreenShareController(
+    impl: AndroidLiveChatScreenShareController
+  ): LiveChatScreenShareController
 
   @Binds
   @IntoSet

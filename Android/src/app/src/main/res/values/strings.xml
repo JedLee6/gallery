@@ -2368,6 +2368,20 @@
   <string name="livechat_cd_show_subtitles" translatable="true" description="Content description for showing chat bubbles as subtitles in Live Chat. [CHAR_LIMIT=30]">Show subtitles</string>
   <string name="livechat_cd_hide_subtitles" translatable="true" description="Content description for hiding chat bubbles in Live Chat. [CHAR_LIMIT=30]">Hide subtitles</string>
   <string name="livechat_cd_flip_camera" translatable="true" description="Content description for switching front/back camera in Live Chat. [CHAR_LIMIT=30]">Switch camera</string>
+  <string name="livechat_cd_toggle_screen_share" translatable="true" description="Content description for toggling screen sharing in Live Chat. [CHAR_LIMIT=35]">Toggle screen share</string>
+  <string name="livechat_screen_share_banner_title" translatable="true" description="Title on the active screen sharing banner in Live Chat. [CHAR_LIMIT=35]">Sharing screen</string>
+  <string name="livechat_screen_share_banner_subtitle" translatable="true" description="Subtitle explaining when screen screenshots are captured and attached. [CHAR_LIMIT=85]">Screenshots attach automatically when you finish talking</string>
+  <string name="livechat_screen_share_captured_badge" translatable="true" description="Short confirmation badge when a screenshot was attached to the turn. [CHAR_LIMIT=35]">Screenshot attached</string>
+  <string name="livechat_screen_share_captured_short" translatable="true" description="Compact floating overlay label shown briefly after screenshot capture. [CHAR_LIMIT=25]">Screen sent</string>
+  <string name="livechat_screen_share_floating_pill_enable" translatable="true" description="Compact chip allowing overlay controls while browsing other apps. [CHAR_LIMIT=25]">Floating controls</string>
+  <string name="livechat_screen_share_stop_button" translatable="true" description="Button label to stop Live Chat screen sharing. [CHAR_LIMIT=20]">Stop sharing</string>
+  <string name="livechat_screen_share_stop_cd" translatable="true" description="Content description for stop sharing button on floating overlay. [CHAR_LIMIT=30]">Stop screen share</string>
+  <string name="livechat_screen_share_return_cd" translatable="true" description="Content description for returning to Live Chat app from floating overlay. [CHAR_LIMIT=30]">Open Live Chat</string>
+  <string name="livechat_screen_share_attachment_label" translatable="true" description="Label on the screenshot thumbnail inside a user chat bubble. [CHAR_LIMIT=25]">Screenshot</string>
+  <string name="livechat_camera_attachment_label" translatable="true" description="Label on the camera frame thumbnail inside a user chat bubble. [CHAR_LIMIT=25]">Camera frame</string>
+  <string name="livechat_screen_share_notification_channel" translatable="true" description="Notification channel name for Live Chat screen sharing. [CHAR_LIMIT=40]">Live Chat screen share</string>
+  <string name="livechat_screen_share_notification_title" translatable="true" description="Ongoing notification title while sharing screen in Live Chat. [CHAR_LIMIT=40]">Live Chat is sharing your screen</string>
+  <string name="livechat_screen_share_notification_text" translatable="true" description="Ongoing notification text explaining screen capture behavior. [CHAR_LIMIT=80]">Captures screen when you finish talking</string>
   <string name="livechat_cd_toggle_keyboard" translatable="true" description="Content description for toggling text input in Live Chat. [CHAR_LIMIT=30]">Type message</string>
   <string name="livechat_cd_new_session" translatable="true" description="Content description for starting a new Live Chat session. [CHAR_LIMIT=30]">New conversation</string>
   <string name="livechat_text_input_hint" translatable="true" description="Placeholder in Live Chat text input field. [CHAR_LIMIT=35]">Type a message…</string>

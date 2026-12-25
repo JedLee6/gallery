@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.customtasks.livechat.viewmodels
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.util.Log
 import androidx.core.graphics.scale
@@ -29,14 +30,17 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatGreetingPi
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatLanguageFormatter
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPreferencesStore
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatScreenShareHelper
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVisionAttachmentSource
 import com.google.ai.edge.gallery.customtasks.livechat.models.withMicMuted
 import com.google.ai.edge.gallery.customtasks.livechat.models.withMicUnmuted
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSessionController
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
+import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatScreenShareController
 import com.google.ai.edge.gallery.customtasks.livechat.services.POST_TTS_ECHO_TAIL_MS
 import com.google.ai.edge.gallery.customtasks.livechat.services.cancelAsrListening
 import com.google.ai.edge.gallery.customtasks.livechat.services.enqueueTtsSegment
@@ -114,6 +118,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TAG = "AGLiveChatViewModel"
 private const val CAMERA_FRAME_WAIT_TIMEOUT_MS = 800L
+private const val MAX_RETAINED_TURN_THUMBNAILS = 12
 
 @HiltViewModel
 class LiveChatViewModel
@@ -128,6 +133,7 @@ constructor(
   internal val chatSessionRepository: ChatSessionRepository,
   internal val pcmAudioPlayer: LiveChatPcmAudioPlayer,
   internal val audioSessionController: LiveChatAudioSessionController,
+  internal val screenShareController: LiveChatScreenShareController,
   @param:DefaultDispatcher internal val inferenceDispatcher: CoroutineDispatcher,
   @param:IoDispatcher internal val ioDispatcher: CoroutineDispatcher,
   @param:ApplicationScope
@@ -216,8 +222,67 @@ constructor(
   private val pendingCameraFrameDeferred = AtomicReference<CompletableDeferred<Bitmap?>?>(null)
   private var onRunningStateChangedCallback: (Boolean) -> Unit = {}
   @Volatile private var entryGreetingPlayed: Boolean = false
+  @Volatile private var isAwaitingScreenShareConsent: Boolean = false
+  @Volatile private var isAppInForegroundInternal: Boolean = true
 
   init {
+    screenShareController.setAppInForeground(true)
+    screenShareController.registerCallbacks(
+      onToggleMic = { toggleMicActive() },
+      onInterruptOrSendNow = { interruptOrSendNow() },
+      onStopScreenShare = {
+        _uiState.update {
+          it.copy(
+            isScreenShareEnabled = false,
+            latestScreenCapturePreview = null,
+          )
+        }
+        if (!isAppInForegroundInternal && _uiState.value.isLiveSessionActive) {
+          pauseLiveSession()
+        }
+      },
+    )
+    viewModelScope.launch {
+      screenShareController.isScreenShareActive.collect { active ->
+        _uiState.update {
+          it.copy(
+            isScreenShareEnabled = active,
+            hasOverlayPermission = screenShareController.hasOverlayPermission(),
+            latestScreenCapturePreview = if (active) it.latestScreenCapturePreview else null,
+          )
+        }
+      }
+    }
+    viewModelScope.launch {
+      screenShareController.latestPreviewBitmap.collect { preview ->
+        if (_uiState.value.isScreenShareEnabled) {
+          _uiState.update { it.copy(latestScreenCapturePreview = preview) }
+        }
+      }
+    }
+    viewModelScope.launch {
+      _uiState
+        .map { state ->
+          listOf(
+            state.phase,
+            state.isLiveSessionActive,
+            state.isSpeakingTts,
+            state.isRunningInference,
+            state.audioLevel,
+          )
+        }
+        .distinctUntilChanged()
+        .collect {
+          val state = _uiState.value
+          screenShareController.updateVoiceSessionState(
+            phase = state.phase,
+            isLiveSessionActive = state.isLiveSessionActive,
+            isSpeakingTts = state.isSpeakingTts,
+            isRunningInference = state.isRunningInference,
+            audioLevel = state.audioLevel,
+          )
+        }
+    }
     viewModelScope.launch {
       combine(
           asrSettingsRepository.selectedModelId,
@@ -321,12 +386,59 @@ constructor(
   }
 
   fun setCameraEnabled(enabled: Boolean) {
+    if (enabled && _uiState.value.isScreenShareEnabled) {
+      screenShareController.stopScreenShare()
+    }
     _uiState.update {
-      it.copy(isCameraEnabled = enabled)
+      it.copy(
+        isCameraEnabled = enabled,
+        isScreenShareEnabled = if (enabled) false else it.isScreenShareEnabled,
+        latestScreenCapturePreview = if (enabled) null else it.latestScreenCapturePreview,
+      )
     }
     if (!enabled) {
       latestCameraBitmapRef.set(null)
       pendingCameraFrameDeferred.getAndSet(null)?.complete(null)
+    }
+  }
+
+  fun setAwaitingScreenShareConsent(awaiting: Boolean) {
+    isAwaitingScreenShareConsent = awaiting
+  }
+
+  fun refreshScreenSharePermissions() {
+    val hasOverlay = screenShareController.hasOverlayPermission()
+    _uiState.update { it.copy(hasOverlayPermission = hasOverlay) }
+    screenShareController.setAppInForeground(isAppInForegroundInternal)
+  }
+
+  fun onScreenShareConsentGranted(resultCode: Int, data: Intent) {
+    isAwaitingScreenShareConsent = false
+    if (_uiState.value.isCameraEnabled) {
+      setCameraEnabled(false)
+    }
+    _uiState.update {
+      it.copy(
+        isCameraEnabled = false,
+        isScreenShareEnabled = true,
+        hasOverlayPermission = screenShareController.hasOverlayPermission(),
+      )
+    }
+    screenShareController.setAppInForeground(isAppInForegroundInternal)
+    screenShareController.startScreenShareService(resultCode, data)
+    if (!_uiState.value.isLiveSessionActive && !_uiState.value.hasSpeechEngineError) {
+      startOrResumeLiveSession()
+    }
+  }
+
+  fun stopScreenShare() {
+    isAwaitingScreenShareConsent = false
+    screenShareController.stopScreenShare()
+    _uiState.update {
+      it.copy(
+        isScreenShareEnabled = false,
+        latestScreenCapturePreview = null,
+      )
     }
   }
 
@@ -337,12 +449,42 @@ constructor(
   }
 
   /**
+   * Captures a prepared visual snapshot (from active Screen Share or Camera) when vision is enabled
+   * on a vision-capable model.
+   */
+  internal fun captureVisualAttachment(): Pair<Bitmap, LiveChatVisionAttachmentSource>? {
+    val state = _uiState.value
+    val source =
+      LiveChatScreenShareHelper.resolveVisionAttachmentSource(
+        isCameraEnabled = state.isCameraEnabled,
+        isScreenShareEnabled = state.isScreenShareEnabled,
+        modelSupportsImage = latestKnownModel?.supportImage == true,
+      )
+    return when (source) {
+      LiveChatVisionAttachmentSource.SCREEN_SHARE -> {
+        val raw = screenShareController.captureCurrentScreenshot() ?: return null
+        val prepared = prepareScreenShareBitmap(raw) ?: return null
+        screenShareController.markScreenshotCaptured()
+        _uiState.update { it.copy(lastScreenCapturedAtMs = System.currentTimeMillis()) }
+        prepared to LiveChatVisionAttachmentSource.SCREEN_SHARE
+      }
+      LiveChatVisionAttachmentSource.CAMERA -> {
+        val frame = captureCameraSnapshotBitmap() ?: return null
+        frame to LiveChatVisionAttachmentSource.CAMERA
+      }
+      LiveChatVisionAttachmentSource.NONE -> null
+    }
+  }
+
+  /**
    * Captures an immutable snapshot of the latest live camera frame when vision is enabled on a
    * vision-capable model, following the same frozen-copy approach as XR Language Teacher.
    */
   internal fun captureCameraSnapshotBitmap(): Bitmap? {
     val state = _uiState.value
-    if (!state.isCameraEnabled || latestKnownModel?.supportImage != true) return null
+    if (!state.isCameraEnabled || state.isScreenShareEnabled || latestKnownModel?.supportImage != true) {
+      return null
+    }
     return latestCameraBitmapRef.get()?.takeUnless { it.isRecycled }?.frozenCopy()
   }
 
@@ -351,7 +493,9 @@ constructor(
   ): Bitmap? {
     captureCameraSnapshotBitmap()?.let { return it }
     val state = _uiState.value
-    if (!state.isCameraEnabled || latestKnownModel?.supportImage != true) return null
+    if (!state.isCameraEnabled || state.isScreenShareEnabled || latestKnownModel?.supportImage != true) {
+      return null
+    }
     val deferred = CompletableDeferred<Bitmap?>()
     pendingCameraFrameDeferred.getAndSet(deferred)?.complete(null)
     captureCameraSnapshotBitmap()?.let { immediate ->
@@ -616,11 +760,22 @@ constructor(
   internal fun submitCurrentSpokenUtterance() {
     val model = latestKnownModel ?: return
     if (isStoppingAsr) return
-    val capturedSnapshot = captureCameraSnapshotBitmap()
+    val preStopAttachment = captureVisualAttachment()
     stopAsrForTurnSubmission { spokenText ->
       val trimmed = spokenText.trim()
       if (trimmed.isNotEmpty()) {
-        runLiveTurn(model = model, userText = trimmed, capturedBitmap = capturedSnapshot)
+        val finalAttachment =
+          if (_uiState.value.isScreenShareEnabled && model.supportImage) {
+            captureVisualAttachment() ?: preStopAttachment
+          } else {
+            preStopAttachment
+          }
+        runLiveTurn(
+          model = model,
+          userText = trimmed,
+          capturedBitmap = finalAttachment?.first,
+          visionSource = finalAttachment?.second ?: LiveChatVisionAttachmentSource.NONE,
+        )
       } else if (_uiState.value.isLiveSessionActive) {
         _uiState.update { it.copy(phase = LiveChatPhase.LISTENING) }
         startContinuousAsrListening(clearTranscript = true)
@@ -633,36 +788,69 @@ constructor(
     val text = rawText.trim()
     val model = latestKnownModel ?: return
     if (text.isEmpty()) return
-    val capturedSnapshot = captureCameraSnapshotBitmap()
+    val capturedAttachment = captureVisualAttachment()
     if (isAsrRecordingOrPending) {
       cancelAsrListening()
     }
     if (_uiState.value.isRunningInference || _uiState.value.isSpeakingTts) {
       cancelActiveInferenceAndTts(markInterrupted = true)
     }
-    runLiveTurn(model = model, userText = text, capturedBitmap = capturedSnapshot)
+    runLiveTurn(
+      model = model,
+      userText = text,
+      capturedBitmap = capturedAttachment?.first,
+      visionSource = capturedAttachment?.second ?: LiveChatVisionAttachmentSource.NONE,
+    )
   }
 
   internal fun runLiveTurn(
     model: Model,
     userText: String,
     capturedBitmap: Bitmap? = null,
+    visionSource: LiveChatVisionAttachmentSource = LiveChatVisionAttachmentSource.NONE,
   ) {
     latestKnownModel = model
     val turnEpoch = sessionEpoch.incrementAndGet()
     if (currentSessionStartTimestampMs == 0L) {
       currentSessionStartTimestampMs = System.currentTimeMillis()
     }
-    val userTurn = LiveChatTurn(id = UUID.randomUUID().toString(), isUser = true, text = userText)
+    val initialSource =
+      if (visionSource != LiveChatVisionAttachmentSource.NONE) {
+        visionSource
+      } else {
+        LiveChatScreenShareHelper.resolveVisionAttachmentSource(
+          isCameraEnabled = _uiState.value.isCameraEnabled,
+          isScreenShareEnabled = _uiState.value.isScreenShareEnabled,
+          modelSupportsImage = model.supportImage,
+        )
+      }
+    val initialCapturedFrame =
+      if (initialSource != LiveChatVisionAttachmentSource.NONE && model.supportImage) {
+        capturedBitmap?.takeUnless { it.isRecycled } ?: captureVisualAttachment()?.first
+      } else {
+        null
+      }
+    val turnThumbnail =
+      initialCapturedFrame?.let { createTurnThumbnail(it) }
+    val userTurnId = UUID.randomUUID().toString()
+    val userTurn =
+      LiveChatTurn(
+        id = userTurnId,
+        isUser = true,
+        text = userText,
+        attachedImage = turnThumbnail,
+        visionSource = if (turnThumbnail != null) initialSource else LiveChatVisionAttachmentSource.NONE,
+      )
     val previousTurns = _uiState.value.turns
 
-    _uiState.update {
-      it.copy(
+    _uiState.update { state ->
+      val appendedTurns = trimOldTurnThumbnails(state.turns + userTurn)
+      state.copy(
         phase = LiveChatPhase.THINKING,
         isRunningInference = true,
         isWaitingForFirstToken = true,
         assistantDialogue = "",
-        turns = it.turns + userTurn,
+        turns = appendedTurns,
         errorMessage = null,
       )
     }
@@ -676,13 +864,6 @@ constructor(
       startContinuousAsrListening(clearTranscript = true)
     }
 
-    val initialCapturedFrame =
-      if (_uiState.value.isCameraEnabled && model.supportImage) {
-        capturedBitmap?.takeUnless { it.isRecycled } ?: captureCameraSnapshotBitmap()
-      } else {
-        null
-      }
-
     activeInferenceModel = model
     val prewarmToAwait = activePrewarmJob
     val systemPrompt = effectiveSystemPrompt()
@@ -694,9 +875,43 @@ constructor(
         ensureActive()
 
         val snapshotBitmap =
-          if (_uiState.value.isCameraEnabled && supportImage) {
-            (initialCapturedFrame?.takeUnless { it.isRecycled } ?: awaitCameraSnapshotBitmap())
-              ?.let { prepareFrameBitmap(it) }
+          if (supportImage) {
+            when (initialSource) {
+              LiveChatVisionAttachmentSource.SCREEN_SHARE -> {
+                val frame =
+                  initialCapturedFrame?.takeUnless { it.isRecycled }
+                    ?: screenShareController.awaitScreenshot()?.let { raw ->
+                      screenShareController.markScreenshotCaptured()
+                      _uiState.update { it.copy(lastScreenCapturedAtMs = System.currentTimeMillis()) }
+                      prepareScreenShareBitmap(raw)
+                    }
+                if (frame != null && turnThumbnail == null) {
+                  val lazyThumb = createTurnThumbnail(frame)
+                  if (lazyThumb != null) {
+                    _uiState.update { current ->
+                      current.copy(
+                        turns =
+                          current.turns.map { turn ->
+                            if (turn.id == userTurnId) {
+                              turn.copy(
+                                attachedImage = lazyThumb,
+                                visionSource = LiveChatVisionAttachmentSource.SCREEN_SHARE,
+                              )
+                            } else {
+                              turn
+                            }
+                          }
+                      )
+                    }
+                  }
+                }
+                frame
+              }
+              LiveChatVisionAttachmentSource.CAMERA ->
+                (initialCapturedFrame?.takeUnless { it.isRecycled } ?: awaitCameraSnapshotBitmap())
+                  ?.let { prepareFrameBitmap(it) }
+              LiveChatVisionAttachmentSource.NONE -> null
+            }
           } else {
             null
           }
@@ -1027,6 +1242,12 @@ constructor(
   }
 
   fun onAppBackgrounded() {
+    isAppInForegroundInternal = false
+    screenShareController.setAppInForeground(false)
+    if (_uiState.value.isScreenShareEnabled || isAwaitingScreenShareConsent) {
+      // Keep full-duplex voice, TTS, and MediaProjection screen capture active in background!
+      return
+    }
     if (_uiState.value.isLiveSessionActive) {
       pauseLiveSession()
     } else {
@@ -1037,11 +1258,18 @@ constructor(
   }
 
   fun onScreenResume() {
+    isAppInForegroundInternal = true
+    screenShareController.setAppInForeground(true)
+    refreshScreenSharePermissions()
     prepareTtsEngineIfEvicted()
   }
 
   override fun onCleared() {
     super.onCleared()
+    screenShareController.unregisterCallbacks()
+    if (_uiState.value.isScreenShareEnabled) {
+      screenShareController.stopScreenShare()
+    }
     cancelAsrListening()
     cancelActiveInferenceAndTts(markInterrupted = false)
     releaseTtsAudioAfterStop()
@@ -1049,6 +1277,60 @@ constructor(
     if (languageIdentifierLazy.isInitialized()) {
       runCatching { languageIdentifierLazy.value.close() }
     }
+  }
+
+  private fun prepareScreenShareBitmap(bitmap: Bitmap): Bitmap? {
+    if (bitmap.isRecycled) return null
+    return try {
+      val dims =
+        LiveChatScreenShareHelper.computeScaledDimensionsPreservingAspect(
+          width = bitmap.width,
+          height = bitmap.height,
+          maxLongestSide = LiveChatScreenShareHelper.DEFAULT_MODEL_SCREEN_MAX_DIMENSION,
+        )
+      if (dims.width == bitmap.width && dims.height == bitmap.height) {
+        bitmap.frozenCopy() ?: bitmap
+      } else {
+        bitmap.scale(dims.width, dims.height)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to scale screen capture bitmap", e)
+      null
+    }
+  }
+
+  private fun createTurnThumbnail(bitmap: Bitmap): Bitmap? {
+    if (bitmap.isRecycled) return null
+    return try {
+      val dims =
+        LiveChatScreenShareHelper.computeScaledDimensionsPreservingAspect(
+          width = bitmap.width,
+          height = bitmap.height,
+          maxLongestSide = LiveChatScreenShareHelper.DEFAULT_TURN_THUMBNAIL_MAX_DIMENSION,
+        )
+      val scaled =
+        if (dims.width == bitmap.width && dims.height == bitmap.height) {
+          bitmap.frozenCopy() ?: bitmap
+        } else {
+          bitmap.scale(dims.width, dims.height)
+        }
+      scaled.frozenCopy() ?: scaled
+    } catch (e: Exception) {
+      null
+    }
+  }
+
+  private fun trimOldTurnThumbnails(turns: List<LiveChatTurn>): List<LiveChatTurn> {
+    var retainedCount = 0
+    return turns.asReversed().map { turn ->
+      if (turn.attachedImage == null) {
+        turn
+      } else {
+        retainedCount++
+        if (retainedCount <= MAX_RETAINED_TURN_THUMBNAILS) turn
+        else turn.copy(attachedImage = null)
+      }
+    }.asReversed()
   }
 
   private fun buildReplayPrompt(history: List<LiveChatTurn>, currentInput: String): String =
