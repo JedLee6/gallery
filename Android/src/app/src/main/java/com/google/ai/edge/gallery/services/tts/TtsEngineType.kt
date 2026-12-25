@@ -29,4 +29,10 @@ enum class TtsEngineType {
    * on-device by MediaPipe `TextToSpeech`. Produces an audio stream.
    */
   MEDIAPIPE,
+
+  /** Downloadable Ming-3.0-tts-0.5B multi-graph LiteRT CompiledModel TTS engine. */
+  MING_LITERT,
+
+  /** Downloadable Supertonic TTS ONNX multi-stage ONNX Runtime engine. */
+  SUPERTONIC_ONNX,
 }

@@ -135,6 +135,41 @@ class ModelAllowlistBundledModelsTest {
     assertTrue(qwenText.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_CHAT))
     assertFalse(qwenText.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_ASK_IMAGE))
 
+    val qwen08 = byName["Qwen3.5-0.8B"]
+    assertNotNull(qwen08)
+    val qwen08Model = qwen08!!.toModel(soc = "")!!
+    assertEquals(888_635_392L, qwen08Model.downloadInfo.sizeInBytes)
+    assertFalse(qwen08Model.supportImage)
+    assertTrue(qwen08.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_CHAT))
+
+    val qwen08Vl = byName["Qwen3.5-0.8B-VL"]
+    assertNotNull(qwen08Vl)
+    val qwen08VlModel = qwen08Vl!!.toModel(soc = "")!!
+    assertEquals(1_303_724_032L, qwen08VlModel.downloadInfo.sizeInBytes)
+    assertTrue(qwen08VlModel.supportImage)
+    assertTrue(qwen08Vl.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_ASK_IMAGE))
+
+    val qwen4 = byName["Qwen3.5-4B"]
+    assertNotNull(qwen4)
+    val qwen4Model = qwen4!!.toModel(soc = "")!!
+    assertEquals(2_399_256_576L, qwen4Model.downloadInfo.sizeInBytes)
+    assertTrue(qwen4Model.capabilities.contains(ModelCapability.LLM_THINKING))
+    assertTrue(qwen4.taskTypes.orEmpty().contains(BuiltInTaskId.LLM_CHAT))
+
+    val mingTts = byName["Ming-3.0-tts-0.5B (TTS)"]
+    assertNotNull(mingTts)
+    val mingTtsModel = mingTts!!.toModel(soc = "")!!
+    assertEquals(ModelType.TTS, mingTtsModel.modelType)
+    assertEquals("ming_3_0_tts_0_5b", mingTtsModel.ttsProfile?.engineModelId)
+    assertEquals(11, mingTtsModel.downloadInfo.extraDataFiles.size)
+
+    val supertonicTts = byName["Supertonic TTS (ONNX)"]
+    assertNotNull(supertonicTts)
+    val supertonicModel = supertonicTts!!.toModel(soc = "")!!
+    assertEquals(ModelType.TTS, supertonicModel.modelType)
+    assertEquals("supertonic_tts_onnx", supertonicModel.ttsProfile?.engineModelId)
+    assertEquals(16, supertonicModel.downloadInfo.extraDataFiles.size)
+
     val paddle = byName["PaddleOCR-VL-1.6"]
     assertNotNull(paddle)
     val paddleModel = paddle!!.toModel(soc = "")!!
@@ -200,6 +235,11 @@ class ModelAllowlistBundledModelsTest {
     assertEquals(1, names.count { it == "Qwen3.5-2B" })
     assertTrue(names.contains("Gemma-4-12B-it"))
     assertTrue(names.contains("Gemma-4-26B-A4B-it"))
+    assertTrue(names.contains("Qwen3.5-0.8B"))
+    assertTrue(names.contains("Qwen3.5-0.8B-VL"))
+    assertTrue(names.contains("Qwen3.5-4B"))
+    assertTrue(names.contains("Ming-3.0-tts-0.5B (TTS)"))
+    assertTrue(names.contains("Supertonic TTS (ONNX)"))
     // Same modelId as Qwen3.5-2B, different modelFile -> still preserved cleanly.
     assertTrue(names.contains("Qwen3.5-2B-VL"))
     assertTrue(names.contains("PaddleOCR-VL-1.6"))

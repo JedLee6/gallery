@@ -50,6 +50,12 @@ object TtsModelIdentifier {
   /** Downloadable Qwen3-TTS 0.6B model run on-device by MediaPipe `TextToSpeech`. */
   const val MEDIAPIPE_QWEN3_TTS_0_6B = "mediapipe_qwen3_tts_0_6b"
 
+  /** Downloadable Ming-3.0-tts-0.5B model run on-device via LiteRT CompiledModel. */
+  const val MING_3_0_TTS_0_5B = "ming_3_0_tts_0_5b"
+
+  /** Downloadable Supertonic TTS ONNX model run on-device via ONNX Runtime. */
+  const val SUPERTONIC_TTS_ONNX = "supertonic_tts_onnx"
+
   /** Backward-compatible legacy alias. */
   const val LEGACY_ANDROID_NATIVE: String = ANDROID_NATIVE
 

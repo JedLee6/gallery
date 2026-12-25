@@ -22,6 +22,7 @@ import androidx.annotation.VisibleForTesting
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.RuntimeType
+import com.google.ai.edge.gallery.data.TMP_FILE_EXT
 import com.google.ai.edge.gallery.di.ApplicationScope
 import com.google.ai.edge.gallery.di.IoDispatcher
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
@@ -442,9 +443,22 @@ internal constructor(
       }
     }
 
-    // File-backed LiteRT models.
+    // File-backed downloadable models (require main file plus any extraDataFiles to be complete).
     val localFile = File(model.getPath(context))
-    return if (localFile.exists() && localFile.length() > 0L) {
+    val dir = localFile.parentFile
+    val mainReady =
+      localFile.exists() &&
+        localFile.length() > 0L &&
+        (dir == null || !File(dir, "${localFile.name}.$TMP_FILE_EXT").exists())
+    val extrasReady =
+      model.downloadInfo.extraDataFiles.all { extra ->
+        val extraFile = File(model.getPath(context, extra.downloadFileName))
+        extraFile.exists() &&
+          extraFile.length() > 0L &&
+          (extraFile.parentFile == null ||
+            !File(extraFile.parentFile, "${extra.downloadFileName}.$TMP_FILE_EXT").exists())
+      }
+    return if (mainReady && extrasReady) {
       SpeechModelState.Ready(voices = extractVoicesForModel(model))
     } else {
       SpeechModelState.Downloadable(totalBytes = model.downloadInfo.totalBytes.takeIf { it > 0L })

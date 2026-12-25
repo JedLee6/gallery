@@ -85,6 +85,24 @@ abstract class TtsModule {
       return MediaPipeTtsEngine(context)
     }
 
+    /** Registers the LiteRT CompiledModel engine for Ming-3.0-tts-0.5B. */
+    @Provides
+    @Singleton
+    @IntoMap
+    @TtsEngineKey(TtsEngineType.MING_LITERT)
+    fun provideMingTtsEngine(@ApplicationContext context: Context): TtsService {
+      return MingTtsEngine(context)
+    }
+
+    /** Registers the ONNX Runtime engine for Supertonic TTS ONNX. */
+    @Provides
+    @Singleton
+    @IntoMap
+    @TtsEngineKey(TtsEngineType.SUPERTONIC_ONNX)
+    fun provideSupertonicTtsEngine(@ApplicationContext context: Context): TtsService {
+      return SupertonicTtsEngine(context)
+    }
+
     /** Provides the central [TtsServiceProvider] that feature code uses to resolve engines. */
     @Provides
     @Singleton
