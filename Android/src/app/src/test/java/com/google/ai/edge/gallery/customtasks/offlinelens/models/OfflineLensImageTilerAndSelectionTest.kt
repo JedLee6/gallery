@@ -51,6 +51,19 @@ class OfflineLensImageTilerAndSelectionTest {
     val largeCameraPhoto =
       OfflineLensImageTiler.planTiles(1600, 1200, OfflineLensScanMode.AUTO_TILED)
     assertEquals(5, largeCameraPhoto.size) // 1 coarse + 2x2 overlapping tiles
+
+    val allAngles =
+      OfflineLensImageTiler.planTiles(
+        imageWidth = 1000,
+        imageHeight = 1000,
+        scanMode = OfflineLensScanMode.SINGLE_PASS,
+        orientationMode = OfflineLensOrientationMode.ALL_ANGLES,
+      )
+    assertEquals(3, allAngles.size)
+    assertEquals(listOf(0, 90, 270), allAngles.map { it.rotationClockwiseDeg })
+
+    val fallbackTiles = OfflineLensImageTiler.planRotationFallbackTiles()
+    assertEquals(listOf(90, 270, 180), fallbackTiles.map { it.rotationClockwiseDeg })
   }
 
   @Test

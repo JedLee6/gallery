@@ -98,7 +98,23 @@ class PaddleOcrSpottingParserTest {
 
     val merged = PaddleOcrSpottingParser.mergeTileDetections(listOf(secondRow, coarseHeader, secondColumn, detailHeader))
     assertEquals(listOf("d1", "d2", "d3"), merged.map { it.id })
-    assertEquals("Settings! Network\nBluetooth enabled", OfflineLensTextFormatter.joinBlocksInReadingOrder(merged))
+    assertEquals("Settings!\n\nNetwork\n\nBluetooth enabled", OfflineLensTextFormatter.formatParagraphs(merged))
+  }
+
+  @Test
+  fun parse_rotated90Tile_inverseRotatesCoordinatesToSourceSpace() {
+    val raw =
+      "<|TEXT_START|>VERTICAL<|TEXT_END|><|LOC_BEGIN|><|LOC_100|><|LOC_200|><|LOC_700|><|LOC_200|><|LOC_700|><|LOC_300|><|LOC_100|><|LOC_300|><|LOC_END|>"
+    val rot90Tile = LensTileRegion(rotationClockwiseDeg = 90)
+    val parsed = PaddleOcrSpottingParser.parse(raw, tileRegion = rot90Tile, idPrefix = "rot90")
+    assertEquals(1, parsed.blocks.size)
+    val box = parsed.blocks.first().boundingBox
+    // 90° CW inverse: (xRot, yRot) -> (yRot, 1 - xRot) =>Wait: clockwise rotation inv is (y, 1-x) or (1-y, x):
+    // Clockwise 90 deg rotates (x, y) -> (1 - y, x), so inverse is (yRot, 1 - xRot) OR let's check rotated coords cleanly
+    assertEquals(0.2f, box.left, 0.01f)
+    assertEquals(0.3f, box.right, 0.01f)
+    assertEquals(0.3f, box.top, 0.01f)
+    assertEquals(0.9f, box.bottom, 0.01f)
   }
 
   @Test
@@ -110,22 +126,33 @@ class PaddleOcrSpottingParserTest {
   }
 
   @Test
-  fun overlayTranslationPromptAndParser_roundTripsIndexedLines() {
+  fun paragraphTranslationPromptAndParser_roundTripsIndexedParagraphs() {
     val blocks =
       listOf(
-        SpottedTextBlock("b1", "Guten Tag", emptyList(), NormalizedRect(0.1f, 0.1f, 0.4f, 0.2f)),
-        SpottedTextBlock("b2", "Danke", emptyList(), NormalizedRect(0.1f, 0.3f, 0.3f, 0.4f)),
+        SpottedTextBlock("b1", "Guten Tag.", emptyList(), NormalizedRect(0.1f, 0.1f, 0.4f, 0.18f), paragraphId = "p1"),
+        SpottedTextBlock("b2", "Wie geht es dir?", emptyList(), NormalizedRect(0.1f, 0.19f, 0.5f, 0.27f), paragraphId = "p1"),
+        SpottedTextBlock("b3", "Danke!", emptyList(), NormalizedRect(0.1f, 0.45f, 0.3f, 0.53f), paragraphId = "p2"),
       )
-    val prompt = OfflineLensTextFormatter.buildNumberedOverlayTranslationPrompt(blocks, Language.LANGUAGE_ENGLISH)
-    assertTrue(prompt.contains("[1] Guten Tag"))
-    assertTrue(prompt.contains("[2] Danke"))
+    val paragraphs = listOf("p1" to listOf(blocks[0], blocks[1]), "p2" to listOf(blocks[2]))
+    val prompt = OfflineLensTextFormatter.buildParagraphTranslationPrompt(paragraphs, Language.LANGUAGE_ENGLISH)
+    assertTrue(prompt.contains("[1] Guten Tag. Wie geht es dir?"))
+    assertTrue(prompt.contains("[2] Danke!"))
 
     val parsedMap =
       OfflineLensTextFormatter.parseNumberedOverlayTranslations(
-        rawOutput = "[1] Good day\n[2] Thank you",
+        rawOutput = "[1] Good day. How are you doing?\n[2] Thank you!",
         expectedCount = 2,
       )
-    assertEquals("Good day", parsedMap[0])
-    assertEquals("Thank you", parsedMap[1])
+    assertEquals("Good day. How are you doing?", parsedMap[0])
+    assertEquals("Thank you!", parsedMap[1])
+
+    val lineMap =
+      OfflineLensTextFormatter.distributeParagraphTranslationAcrossLines(
+        translatedParagraph = parsedMap.getValue(0),
+        linesInParagraph = paragraphs[0].second,
+      )
+    assertEquals(2, lineMap.size)
+    assertTrue(lineMap.getValue("b1").isNotBlank())
+    assertTrue(lineMap.getValue("b2").isNotBlank())
   }
 }

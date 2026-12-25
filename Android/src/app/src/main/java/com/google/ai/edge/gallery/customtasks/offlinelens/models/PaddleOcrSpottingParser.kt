@@ -19,13 +19,14 @@ package com.google.ai.edge.gallery.customtasks.offlinelens.models
 import kotlin.math.max
 import kotlin.math.min
 
-/** Normalized `(0..1)` crop region of a tile within the full source image. */
+/** Normalized `(0..1)` crop region & optional clockwise rotation of a tile within the source image. */
 data class LensTileRegion(
   val left: Float = 0f,
   val top: Float = 0f,
   val right: Float = 1f,
   val bottom: Float = 1f,
   val isDetailTile: Boolean = true,
+  val rotationClockwiseDeg: Int = 0,
 ) {
   val width: Float
     get() = (right - left).coerceAtLeast(0f)
@@ -97,7 +98,7 @@ object PaddleOcrSpottingParser {
       parseInlineSpotting(cleanedInput, tileRegion, idPrefix, parsedBlocks)
     }
 
-    val sorted = OfflineLensTextFormatter.sortBlocksInReadingOrder(parsedBlocks)
+    val sorted = LensSpatialMerger.sortOrientedReadingOrder(parsedBlocks)
     val fallbackText =
       if (sorted.isEmpty()) {
         extractUnlocalizedFallbackText(cleanedInput)
@@ -197,7 +198,13 @@ object PaddleOcrSpottingParser {
 
     val quadGlobal =
       quadLocal.map { pt ->
-        NormalizedPoint(x = tileRegion.projectX(pt.x), y = tileRegion.projectY(pt.y))
+        val unrotated =
+          if (tileRegion.rotationClockwiseDeg != 0) {
+            LensGeometry.inverseRotateNormalizedPoint(pt, tileRegion.rotationClockwiseDeg)
+          } else {
+            pt
+          }
+        NormalizedPoint(x = tileRegion.projectX(unrotated.x), y = tileRegion.projectY(unrotated.y))
       }
     val left = quadGlobal.minOf { it.x }
     val top = quadGlobal.minOf { it.y }
@@ -216,11 +223,17 @@ object PaddleOcrSpottingParser {
   }
 
   /**
-   * Merges detections across a coarse full-image pass and overlapping high-resolution detail tiles.
-   * Prefers detail-tile boxes (and longer, less truncated text) when duplicates overlap.
+   * Deduplicates overlapping detections across tiles/angles, merges spatially adjacent words on
+   * the same baseline, and groups adjacent lines into coherent paragraphs in reading order.
    */
-  fun mergeTileDetections(detections: List<SpottedTextBlock>): List<SpottedTextBlock> {
-    if (detections.size <= 1) return detections
+  fun mergeTileDetections(
+    detections: List<SpottedTextBlock>,
+    aspectRatio: Float = 1f,
+  ): List<SpottedTextBlock> {
+    if (detections.isEmpty()) return emptyList()
+    if (detections.size == 1) {
+      return LensSpatialMerger.mergeAdjacentBlocksAndGroupParagraphs(detections, aspectRatio)
+    }
     val kept = mutableListOf<SpottedTextBlock>()
     // Process detail tiles first so coarse boxes only survive for multi-tile spanning text!
     val orderedCandidates =
@@ -230,7 +243,7 @@ object PaddleOcrSpottingParser {
           .thenBy { it.boundingBox.top }
       )
     for (candidate in orderedCandidates) {
-      val duplicateIndex = kept.indexOfFirst { existing -> isDuplicateBlock(existing, candidate) }
+      val duplicateIndex = kept.indexOfFirst { existing -> isDuplicateBlock(existing, candidate, aspectRatio) }
       if (duplicateIndex < 0) {
         kept.add(candidate)
       } else {
@@ -240,13 +253,26 @@ object PaddleOcrSpottingParser {
         }
       }
     }
-    return OfflineLensTextFormatter.sortBlocksInReadingOrder(kept)
+    return LensSpatialMerger.mergeAdjacentBlocksAndGroupParagraphs(kept, aspectRatio)
   }
 
-  private fun isDuplicateBlock(a: SpottedTextBlock, b: SpottedTextBlock): Boolean {
+  private fun isDuplicateBlock(
+    a: SpottedTextBlock,
+    b: SpottedTextBlock,
+    aspectRatio: Float,
+  ): Boolean {
     val rectA = a.boundingBox
     val rectB = b.boundingBox
     if (!rectA.intersects(rectB)) return false
+
+    val angleA = a.orientedQuad().baselineAngleDeg(aspectRatio)
+    val angleB = b.orientedQuad().baselineAngleDeg(aspectRatio)
+    val normA = normalizeForCompare(a.text)
+    val normB = normalizeForCompare(b.text)
+    // Preserve crossing perpendicular text labels unless their recognized text also matches.
+    if (LensGeometry.angularDifferenceDeg(angleA, angleB) > 40f && normA != normB) {
+      return false
+    }
 
     val interLeft = max(rectA.left, rectB.left)
     val interTop = max(rectA.top, rectB.top)
@@ -262,8 +288,6 @@ object PaddleOcrSpottingParser {
 
     if (iou >= 0.55f) return true
 
-    val normA = normalizeForCompare(a.text)
-    val normB = normalizeForCompare(b.text)
     if (normA.isEmpty() || normB.isEmpty()) return false
     val textMatches =
       normA == normB ||

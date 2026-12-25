@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.customtasks.offlinelens.models
 
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import androidx.core.graphics.scale
 import kotlin.math.roundToInt
 
@@ -36,51 +37,75 @@ object OfflineLensImageTiler {
     imageWidth: Int,
     imageHeight: Int,
     scanMode: OfflineLensScanMode,
+    orientationMode: OfflineLensOrientationMode = OfflineLensOrientationMode.AUTO,
   ): List<LensTileRegion> {
     val w = imageWidth.coerceAtLeast(1)
     val h = imageHeight.coerceAtLeast(1)
     val aspect = maxOf(w, h).toFloat() / minOf(w, h).toFloat()
     val longest = maxOf(w, h)
 
-    if (
-      scanMode == OfflineLensScanMode.SINGLE_PASS ||
-        (longest <= SINGLE_PASS_MAX_DIMENSION && aspect <= SKEWED_ASPECT_THRESHOLD)
-    ) {
-      return listOf(LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = true))
-    }
-
-    val isPortrait = h >= w
-    val (cols, rows) =
-      when {
-        aspect >= 1.9f && isPortrait -> 1 to 3
-        aspect >= 1.9f && !isPortrait -> 3 to 1
-        aspect > SKEWED_ASPECT_THRESHOLD && isPortrait -> 1 to 2
-        aspect > SKEWED_ASPECT_THRESHOLD && !isPortrait -> 2 to 1
-        longest >= DETAIL_SCAN_MIN_HIGH_RES -> 2 to 2
-        else -> return listOf(LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = true))
+    val uprightTiles =
+      if (
+        scanMode == OfflineLensScanMode.SINGLE_PASS ||
+          (longest <= SINGLE_PASS_MAX_DIMENSION && aspect <= SKEWED_ASPECT_THRESHOLD)
+      ) {
+        listOf(LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = true, rotationClockwiseDeg = 0))
+      } else {
+        val isPortrait = h >= w
+        val (cols, rows) =
+          when {
+            aspect >= 1.9f && isPortrait -> 1 to 3
+            aspect >= 1.9f && !isPortrait -> 3 to 1
+            aspect > SKEWED_ASPECT_THRESHOLD && isPortrait -> 1 to 2
+            aspect > SKEWED_ASPECT_THRESHOLD && !isPortrait -> 2 to 1
+            longest >= DETAIL_SCAN_MIN_HIGH_RES -> 2 to 2
+            else -> null to null
+          }
+        if (cols == null || rows == null) {
+          listOf(LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = true, rotationClockwiseDeg = 0))
+        } else {
+          buildList {
+            add(LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = false, rotationClockwiseDeg = 0))
+            val xRanges = splitAxisWithOverlap(count = cols, overlapFraction = TILE_OVERLAP_FRACTION)
+            val yRanges = splitAxisWithOverlap(count = rows, overlapFraction = TILE_OVERLAP_FRACTION)
+            for ((top, bottom) in yRanges) {
+              for ((left, right) in xRanges) {
+                add(
+                  LensTileRegion(
+                    left = left,
+                    top = top,
+                    right = right,
+                    bottom = bottom,
+                    isDetailTile = true,
+                    rotationClockwiseDeg = 0,
+                  )
+                )
+              }
+            }
+          }
+        }
       }
 
-    val tiles = mutableListOf<LensTileRegion>()
-    // Coarse full-page pass catches large banners that span multiple tile seams.
-    tiles.add(LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = false))
-
-    val xRanges = splitAxisWithOverlap(count = cols, overlapFraction = TILE_OVERLAP_FRACTION)
-    val yRanges = splitAxisWithOverlap(count = rows, overlapFraction = TILE_OVERLAP_FRACTION)
-    for ((top, bottom) in yRanges) {
-      for ((left, right) in xRanges) {
-        tiles.add(
-          LensTileRegion(
-            left = left,
-            top = top,
-            right = right,
-            bottom = bottom,
-            isDetailTile = true,
-          )
-        )
-      }
+    return if (orientationMode == OfflineLensOrientationMode.ALL_ANGLES) {
+      uprightTiles + planRotatedSupplementalTiles()
+    } else {
+      uprightTiles
     }
-    return tiles
   }
+
+  /** Fallback rotated passes (`90°`, `270°`, `180°`) for sideways signs, spines, or upside-down text. */
+  fun planRotationFallbackTiles(): List<LensTileRegion> =
+    listOf(
+      LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = true, rotationClockwiseDeg = 90),
+      LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = true, rotationClockwiseDeg = 270),
+      LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = true, rotationClockwiseDeg = 180),
+    )
+
+  private fun planRotatedSupplementalTiles(): List<LensTileRegion> =
+    listOf(
+      LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = false, rotationClockwiseDeg = 90),
+      LensTileRegion(0f, 0f, 1f, 1f, isDetailTile = false, rotationClockwiseDeg = 270),
+    )
 
   private fun splitAxisWithOverlap(count: Int, overlapFraction: Float): List<Pair<Float, Float>> {
     if (count <= 1) return listOf(0f to 1f)
@@ -116,11 +141,7 @@ object OfflineLensImageTiler {
 
     val longest = maxOf(cropped.width, cropped.height)
     if (longest <= MAX_TILE_OUTPUT_DIMENSION) {
-      return if (cropped === source) {
-        source.copy(source.config ?: Bitmap.Config.ARGB_8888, false) ?: source
-      } else {
-        cropped
-      }
+      return rotateBitmapIfSmall(source, cropped, tile.rotationClockwiseDeg)
     }
     val scale = MAX_TILE_OUTPUT_DIMENSION.toFloat() / longest.toFloat()
     val scaledW = (cropped.width * scale).roundToInt().coerceAtLeast(1)
@@ -129,6 +150,32 @@ object OfflineLensImageTiler {
     if (cropped !== source && cropped !== scaled) {
       cropped.recycle()
     }
-    return scaled
+    val rotDeg = ((tile.rotationClockwiseDeg % 360) + 360) % 360
+    if (rotDeg == 0) {
+      return scaled
+    }
+    val matrix = Matrix().apply { postRotate(rotDeg.toFloat()) }
+    val rotated = Bitmap.createBitmap(scaled, 0, 0, scaled.width, scaled.height, matrix, true)
+    if (rotated !== scaled && scaled !== source) {
+      scaled.recycle()
+    }
+    return rotated
+  }
+
+  private fun rotateBitmapIfSmall(source: Bitmap, cropped: Bitmap, rotDeg: Int): Bitmap {
+    val norm = ((rotDeg % 360) + 360) % 360
+    if (norm == 0) {
+      return if (cropped === source) {
+        source.copy(source.config ?: Bitmap.Config.ARGB_8888, false) ?: source
+      } else {
+        cropped
+      }
+    }
+    val matrix = Matrix().apply { postRotate(norm.toFloat()) }
+    val rotated = Bitmap.createBitmap(cropped, 0, 0, cropped.width, cropped.height, matrix, true)
+    if (cropped !== source && cropped !== rotated) {
+      cropped.recycle()
+    }
+    return rotated
   }
 }

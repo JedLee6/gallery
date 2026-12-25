@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -73,6 +74,8 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
@@ -100,9 +103,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -113,23 +118,31 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.res.stringResource
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.ActiveSelectionHandle
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.LensTextCursor
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.LensTextSelection
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensOrientationMode
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensScanMode
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensSelectionHelper
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensUiState
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.SpottedTextBlock
 import com.google.ai.edge.gallery.customtasks.offlinelens.viewmodels.OfflineLensViewModel
@@ -137,7 +150,13 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPO
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.getLanguageName
 import com.google.ai.edge.gallery.ui.common.CameraAccessDeniedOverlay
 import com.google.ai.edge.gallery.ui.common.LiveCameraView
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.launch
 
 private val LENS_PILL_BG = Color(0xEC1F2126)
@@ -253,12 +272,23 @@ fun OfflineLensScreen(
               }
             viewModel.setScanMode(next)
           },
+          onToggleOrientationMode = {
+            val next =
+              if (uiState.orientationMode == OfflineLensOrientationMode.AUTO) {
+                OfflineLensOrientationMode.ALL_ANGLES
+              } else {
+                OfflineLensOrientationMode.AUTO
+              }
+            viewModel.setOrientationMode(next)
+          },
+          onRotatePhoto = { viewModel.rotateCurrentPhoto90() },
           onRescan = { viewModel.scanCurrentBitmap() },
           onStopScan = { viewModel.stopScan() },
-          onToggleBlockSelection = { id -> viewModel.toggleBlockSelection(id) },
-          onDragSelectBlocks = { ids -> viewModel.applyDragSelection(ids) },
+          onTapPoint = { nx, ny, aspect -> viewModel.onTapPoint(nx, ny, aspect) },
+          onDoubleTapPoint = { nx, ny, aspect -> viewModel.onDoubleTapPoint(nx, ny, aspect) },
+          onUpdateSelection = { sel -> viewModel.updateSelection(sel) },
           onClearSelection = { viewModel.clearSelection() },
-          onSelectAll = { viewModel.selectAllBlocks() },
+          onSelectAll = { viewModel.selectAllText() },
           onCopyText = ::copyTextToClipboard,
           onToggleListen = { viewModel.toggleListenSelected() },
           onTranslateAction = { viewModel.translateSelectionAndOverlay() },
@@ -508,10 +538,13 @@ private fun OfflineLensResultWorkspace(
   onBackToCamera: () -> Unit,
   onPickGallery: () -> Unit,
   onToggleScanMode: () -> Unit,
+  onToggleOrientationMode: () -> Unit,
+  onRotatePhoto: () -> Unit,
   onRescan: () -> Unit,
   onStopScan: () -> Unit,
-  onToggleBlockSelection: (String) -> Unit,
-  onDragSelectBlocks: (Set<String>) -> Unit,
+  onTapPoint: (Float, Float, Float) -> Unit,
+  onDoubleTapPoint: (Float, Float, Float) -> Unit,
+  onUpdateSelection: (LensTextSelection?) -> Unit,
   onClearSelection: () -> Unit,
   onSelectAll: () -> Unit,
   onCopyText: (String) -> Unit,
@@ -529,7 +562,7 @@ private fun OfflineLensResultWorkspace(
   Column(modifier = Modifier.fillMaxSize()) {
     // Top controls & status pill
     Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -537,14 +570,14 @@ private fun OfflineLensResultWorkspace(
         onClick = onBackToCamera,
         shape = CircleShape,
         color = LENS_PILL_BG,
-        modifier = Modifier.size(38.dp),
+        modifier = Modifier.size(36.dp),
       ) {
         Box(contentAlignment = Alignment.Center) {
           Icon(
             imageVector = Icons.Rounded.CameraAlt,
             contentDescription = stringResource(R.string.offline_lens_back_to_camera_cd),
             tint = Color.White,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(18.dp),
           )
         }
       }
@@ -553,14 +586,14 @@ private fun OfflineLensResultWorkspace(
         onClick = onPickGallery,
         shape = CircleShape,
         color = LENS_PILL_BG,
-        modifier = Modifier.size(38.dp),
+        modifier = Modifier.size(36.dp),
       ) {
         Box(contentAlignment = Alignment.Center) {
           Icon(
             imageVector = Icons.Rounded.PhotoLibrary,
             contentDescription = stringResource(R.string.offline_lens_gallery_cd),
             tint = Color.White,
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(18.dp),
           )
         }
       }
@@ -579,12 +612,8 @@ private fun OfflineLensResultWorkspace(
                 uiState.scanProgressTotal,
               )
             uiState.isScanning -> stringResource(R.string.offline_lens_scanning_single)
-            uiState.selectedBlockIds.isNotEmpty() ->
-              stringResource(
-                R.string.offline_lens_selected_summary,
-                uiState.selectedBlockIds.size,
-                uiState.spottedBlocks.size,
-              )
+            uiState.selectedCharCount > 0 ->
+              stringResource(R.string.offline_lens_selected_chars_summary, uiState.selectedCharCount)
             uiState.spottedBlocks.isNotEmpty() -> {
               val secs = (uiState.scanDurationMs ?: 0L) / 1000f
               stringResource(R.string.offline_lens_blocks_summary, uiState.spottedBlocks.size, secs)
@@ -594,7 +623,7 @@ private fun OfflineLensResultWorkspace(
         Row(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
         ) {
           if (uiState.isScanning) {
             CircularProgressIndicator(
@@ -614,6 +643,53 @@ private fun OfflineLensResultWorkspace(
       }
 
       Surface(
+        onClick = onRotatePhoto,
+        shape = CircleShape,
+        color = LENS_PILL_BG,
+        modifier = Modifier.size(36.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Rounded.RotateRight,
+            contentDescription = stringResource(R.string.offline_lens_rotate_cd),
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+
+      Surface(
+        onClick = if (uiState.isScanning) onStopScan else onRescan,
+        shape = CircleShape,
+        color = if (uiState.isScanning) Color(0xFFB3261E) else LENS_PILL_BG,
+        modifier = Modifier.size(36.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = if (uiState.isScanning) Icons.Rounded.Stop else Icons.Rounded.Refresh,
+            contentDescription =
+              if (uiState.isScanning) {
+                stringResource(R.string.offline_lens_stop_scan)
+              } else {
+                stringResource(R.string.offline_lens_rescan_cd)
+              },
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+    }
+
+    // Secondary compact chips row: Detailed/Fast tiles, Auto/All angles, and 109-language Auto badge
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .horizontalScroll(rememberScrollState())
+          .padding(horizontal = 12.dp, vertical = 2.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Surface(
         onClick = onToggleScanMode,
         shape = CircleShape,
         color = LENS_PILL_BG,
@@ -628,29 +704,60 @@ private fun OfflineLensResultWorkspace(
             },
           style = MaterialTheme.typography.labelSmall,
           color = Color(0xFF8AB4F8),
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
         )
       }
 
       Surface(
-        onClick = if (uiState.isScanning) onStopScan else onRescan,
+        onClick = onToggleOrientationMode,
         shape = CircleShape,
-        color = if (uiState.isScanning) Color(0xFFB3261E) else LENS_PILL_BG,
-        modifier = Modifier.size(38.dp),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(
-            imageVector = if (uiState.isScanning) Icons.Rounded.Stop else Icons.Rounded.Refresh,
-            contentDescription =
-              if (uiState.isScanning) {
-                stringResource(R.string.offline_lens_stop_scan)
+        color = LENS_PILL_BG,
+        border =
+          BorderStroke(
+            width = 1.dp,
+            color =
+              if (uiState.orientationMode == OfflineLensOrientationMode.ALL_ANGLES) {
+                LENS_SELECTED_STROKE
               } else {
-                stringResource(R.string.offline_lens_rescan_cd)
+                Color.White.copy(alpha = 0.22f)
               },
-            tint = Color.White,
-            modifier = Modifier.size(19.dp),
+          ),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ScreenRotation,
+            contentDescription = null,
+            tint = Color(0xFF8AB4F8),
+            modifier = Modifier.size(13.dp),
+          )
+          Text(
+            text =
+              if (uiState.orientationMode == OfflineLensOrientationMode.ALL_ANGLES) {
+                stringResource(R.string.offline_lens_orientation_all_angles)
+              } else {
+                stringResource(R.string.offline_lens_orientation_auto)
+              },
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
           )
         }
+      }
+
+      Surface(
+        shape = CircleShape,
+        color = LENS_PILL_BG.copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+      ) {
+        Text(
+          text = stringResource(R.string.offline_lens_109_langs_badge),
+          style = MaterialTheme.typography.labelSmall,
+          color = Color.White.copy(alpha = 0.8f),
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        )
       }
     }
 
@@ -692,19 +799,22 @@ private fun OfflineLensResultWorkspace(
       OfflineLensInteractiveImageCanvas(
         bitmap = bitmap,
         blocks = uiState.spottedBlocks,
-        selectedBlockIds = uiState.selectedBlockIds,
+        selection = uiState.selection,
         speakingBlockId = uiState.speakingBlockId,
         showTranslatedOverlay = uiState.showTranslatedOverlay,
-        onToggleBlockSelection = onToggleBlockSelection,
-        onDragSelectBlocks = onDragSelectBlocks,
+        onTapPoint = onTapPoint,
+        onDoubleTapPoint = onDoubleTapPoint,
+        onUpdateSelection = onUpdateSelection,
         onClearSelection = onClearSelection,
       )
 
       // Google-Lens-style floating action bar at bottom of photo area
       if (uiState.spottedBlocks.isNotEmpty() || uiState.rawFallbackText.isNotBlank()) {
+        val totalCharLen = uiState.spottedBlocks.sumOf { it.text.length }
         val allSelected =
           uiState.spottedBlocks.isNotEmpty() &&
-            uiState.selectedBlockIds.size == uiState.spottedBlocks.size
+            totalCharLen > 0 &&
+            uiState.selectedCharCount >= totalCharLen
         Surface(
           shape = CircleShape,
           color = LENS_PILL_BG,
@@ -816,16 +926,21 @@ private fun LensFloatingBarButton(
 private fun OfflineLensInteractiveImageCanvas(
   bitmap: Bitmap,
   blocks: List<SpottedTextBlock>,
-  selectedBlockIds: Set<String>,
+  selection: LensTextSelection?,
   speakingBlockId: String?,
   showTranslatedOverlay: Boolean,
-  onToggleBlockSelection: (String) -> Unit,
-  onDragSelectBlocks: (Set<String>) -> Unit,
+  onTapPoint: (Float, Float, Float) -> Unit,
+  onDoubleTapPoint: (Float, Float, Float) -> Unit,
+  onUpdateSelection: (LensTextSelection?) -> Unit,
   onClearSelection: () -> Unit,
 ) {
   if (bitmap.isRecycled) return
   var zoom by remember(bitmap) { mutableFloatStateOf(1f) }
   var pan by remember(bitmap) { mutableStateOf(Offset.Zero) }
+  var activeLoupeScreenPos by remember(bitmap) { mutableStateOf<Offset?>(null) }
+  var activeLoupeNormPos by remember(bitmap) { mutableStateOf<Offset?>(null) }
+  var lastTapTimeMs by remember(bitmap) { mutableLongStateOf(0L) }
+  var lastTapScreenPos by remember(bitmap) { mutableStateOf(Offset.Zero) }
 
   BoxWithConstraints(
     modifier = Modifier.fillMaxSize().clipToBounds(),
@@ -833,6 +948,8 @@ private fun OfflineLensInteractiveImageCanvas(
   ) {
     val containerW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
     val containerH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+    val density = LocalDensity.current
+    val aspectRatio = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()
     val imageRect =
       remember(bitmap.width, bitmap.height, containerW, containerH) {
         computeFitRect(
@@ -843,205 +960,523 @@ private fun OfflineLensInteractiveImageCanvas(
         )
       }
 
-    fun toNormalizedPoint(viewOffset: Offset): Offset? {
-      val center = Offset(containerW * 0.5f, containerH * 0.5f)
+    val (highlights, handles) =
+      remember(blocks, selection, aspectRatio) {
+        OfflineLensSelectionHelper.computeHighlightsAndHandles(blocks, selection, aspectRatio)
+      }
+
+    val center = Offset(containerW * 0.5f, containerH * 0.5f)
+
+    fun normToScreen(nx: Float, ny: Float): Offset {
+      val canvasPt = Offset(imageRect.left + nx * imageRect.width, imageRect.top + ny * imageRect.height)
+      return (canvasPt - center) * zoom + center + pan
+    }
+
+    fun screenToNorm(viewOffset: Offset, clampToImage: Boolean = false): Offset? {
       val untransformed = (viewOffset - center - pan) / zoom + center
       val nx = (untransformed.x - imageRect.left) / imageRect.width.coerceAtLeast(1f)
       val ny = (untransformed.y - imageRect.top) / imageRect.height.coerceAtLeast(1f)
-      if (nx < -0.05f || nx > 1.05f || ny < -0.05f || ny > 1.05f) return null
+      if (!clampToImage && (nx < -0.06f || nx > 1.06f || ny < -0.06f || ny > 1.06f)) return null
       return Offset(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
     }
 
-    fun findHitBlock(nx: Float, ny: Float): SpottedTextBlock? =
-      blocks
-        .filter { it.boundingBox.containsPoint(nx, ny, padding = 0.012f) }
-        .minByOrNull { it.boundingBox.area }
+    // Keep latest state in rememberUpdatedState so pointerInput never restarts mid-handle-drag.
+    val currentBlocks by rememberUpdatedState(blocks)
+    val currentSelection by rememberUpdatedState(selection)
+    val currentHandles by rememberUpdatedState(handles)
+    val currentZoom by rememberUpdatedState(zoom)
+    val currentPan by rememberUpdatedState(pan)
+    val onTapLatest by rememberUpdatedState(onTapPoint)
+    val onDoubleTapLatest by rememberUpdatedState(onDoubleTapPoint)
+    val onUpdateSelLatest by rememberUpdatedState(onUpdateSelection)
+    val onClearSelLatest by rememberUpdatedState(onClearSelection)
+
+    val handleBulbDistPx = with(density) { 12.dp.toPx() }
+    val handleHitRadiusPx = with(density) { 36.dp.toPx() }
+    val doubleTapSlopPx = with(density) { 44.dp.toPx() }
 
     Box(
       modifier =
-        Modifier.fillMaxSize()
-          .pointerInput(bitmap, blocks, imageRect) {
-            awaitEachGesture {
-              val firstDown = awaitFirstDown(requireUnconsumed = false)
-              var totalDragDistance = 0f
-              var isMultiTouch = false
-              val startNorm = toNormalizedPoint(firstDown.position)
-              var dragSelectedMode = startNorm?.let { findHitBlock(it.x, it.y) != null } == true
-              val touchedInGesture = mutableSetOf<String>()
-              if (dragSelectedMode && startNorm != null) {
-                findHitBlock(startNorm.x, startNorm.y)?.let { touchedInGesture.add(it.id) }
+        Modifier.fillMaxSize().pointerInput(bitmap, imageRect) {
+          awaitEachGesture {
+            val firstDown = awaitFirstDown(requireUnconsumed = false)
+            var totalDragDistance = 0f
+            var isMultiTouch = false
+            val downPos = firstDown.position
+            val downTimeMs = System.currentTimeMillis()
+
+            // Helper converting normalized -> screen using live currentZoom / currentPan.
+            fun liveNormToScreen(nx: Float, ny: Float): Offset {
+              val canvasPt =
+                Offset(imageRect.left + nx * imageRect.width, imageRect.top + ny * imageRect.height)
+              return (canvasPt - center) * currentZoom + center + currentPan
+            }
+
+            fun liveScreenToNorm(viewOffset: Offset, clampToImage: Boolean): Offset? {
+              val untransformed = (viewOffset - center - currentPan) / currentZoom + center
+              val nx = (untransformed.x - imageRect.left) / imageRect.width.coerceAtLeast(1f)
+              val ny = (untransformed.y - imageRect.top) / imageRect.height.coerceAtLeast(1f)
+              if (!clampToImage && (nx < -0.06f || nx > 1.06f || ny < -0.06f || ny > 1.06f)) {
+                return null
               }
+              return Offset(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
+            }
 
-              while (true) {
-                val event = awaitPointerEvent()
-                val pressed = event.changes.filter { it.pressed }
-                if (pressed.isEmpty()) break
+            fun rotatedBulbCenter(tipScreen: Offset, angleDeg: Float, sideSign: Float): Offset {
+              val rad = angleDeg * (PI / 180.0)
+              val dx = sideSign * handleBulbDistPx
+              val dy = handleBulbDistPx
+              val rx = (dx * cos(rad) - dy * sin(rad)).toFloat()
+              val ry = (dx * sin(rad) + dy * cos(rad)).toFloat()
+              return Offset(tipScreen.x + rx, tipScreen.y + ry)
+            }
 
-                if (pressed.size >= 2) {
-                  isMultiTouch = true
-                  dragSelectedMode = false
-                  val zoomChange = event.calculateZoom()
-                  val panChange = event.calculatePan()
-                  val nextZoom = (zoom * zoomChange).coerceIn(1f, 4f)
-                  val maxPanX = (containerW * (nextZoom - 1f) * 0.5f).coerceAtLeast(0f)
-                  val maxPanY = (containerH * (nextZoom - 1f) * 0.5f).coerceAtLeast(0f)
-                  zoom = nextZoom
-                  pan =
-                    if (nextZoom <= 1.01f) {
-                      Offset.Zero
-                    } else {
-                      Offset(
-                        x = (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                        y = (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY),
+            // 1. Prioritize teardrop Start / End handle grab detection.
+            val activeHandles = currentHandles
+            val activeSel = currentSelection
+            var grabbedHandle: ActiveSelectionHandle? = null
+            var fixedOtherCursor: LensTextCursor? = null
+            var fingerToTipOffset = Offset.Zero
+
+            if (activeHandles != null && activeSel != null) {
+              val startTip =
+                liveNormToScreen(
+                  activeHandles.startAnchorBottom.x,
+                  activeHandles.startAnchorBottom.y,
+                )
+              val endTip =
+                liveNormToScreen(
+                  activeHandles.endAnchorBottom.x,
+                  activeHandles.endAnchorBottom.y,
+                )
+              val startBulb = rotatedBulbCenter(startTip, activeHandles.startBaselineAngleDeg, -1f)
+              val endBulb = rotatedBulbCenter(endTip, activeHandles.endBaselineAngleDeg, +1f)
+              val distStart =
+                minOf((downPos - startBulb).getDistance(), (downPos - startTip).getDistance())
+              val distEnd =
+                minOf((downPos - endBulb).getDistance(), (downPos - endTip).getDistance())
+
+              if (distStart <= handleHitRadiusPx || distEnd <= handleHitRadiusPx) {
+                if (distStart <= distEnd) {
+                  grabbedHandle = ActiveSelectionHandle.START
+                  fixedOtherCursor = activeSel.end
+                  fingerToTipOffset = startTip - downPos
+                } else {
+                  grabbedHandle = ActiveSelectionHandle.END
+                  fixedOtherCursor = activeSel.start
+                  fingerToTipOffset = endTip - downPos
+                }
+                firstDown.consume()
+                val loupeTip = downPos + fingerToTipOffset
+                activeLoupeScreenPos = loupeTip
+                activeLoupeNormPos = liveScreenToNorm(loupeTip, clampToImage = true)
+              }
+            }
+
+            val startNorm = liveScreenToNorm(downPos, clampToImage = false)
+            val hitsTextDirectly =
+              startNorm != null &&
+                currentBlocks.any { block ->
+                  block.orientedQuad().containsOrientedPoint(
+                    startNorm.x,
+                    startNorm.y,
+                    padU = 0.04f,
+                    padV = 0.24f,
+                  )
+                }
+            var isSweepSelecting = false
+            var sweepAnchorCursor: LensTextCursor? = null
+
+            while (true) {
+              val event = awaitPointerEvent()
+              val pressed = event.changes.filter { it.pressed }
+              if (pressed.isEmpty()) break
+
+              if (pressed.size >= 2) {
+                isMultiTouch = true
+                grabbedHandle = null
+                isSweepSelecting = false
+                activeLoupeScreenPos = null
+                activeLoupeNormPos = null
+                val zoomChange = event.calculateZoom()
+                val panChange = event.calculatePan()
+                val nextZoom = (zoom * zoomChange).coerceIn(1f, 4.5f)
+                val maxPanX = (containerW * (nextZoom - 1f) * 0.5f).coerceAtLeast(0f)
+                val maxPanY = (containerH * (nextZoom - 1f) * 0.5f).coerceAtLeast(0f)
+                zoom = nextZoom
+                pan =
+                  if (nextZoom <= 1.01f) {
+                    Offset.Zero
+                  } else {
+                    Offset(
+                      x = (pan.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                      y = (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY),
+                    )
+                  }
+                event.changes.forEach { if (it.positionChanged()) it.consume() }
+              } else if (!isMultiTouch) {
+                val change = event.changes.first()
+                val delta = change.position - change.previousPosition
+                totalDragDistance += delta.getDistance()
+
+                if (grabbedHandle != null && fixedOtherCursor != null) {
+                  val targetTip = change.position + fingerToTipOffset
+                  val targetNorm = liveScreenToNorm(targetTip, clampToImage = true)
+                  if (targetNorm != null) {
+                    val movedCursor =
+                      OfflineLensSelectionHelper.findCursorAtPoint(
+                        lines = currentBlocks,
+                        px = targetNorm.x,
+                        py = targetNorm.y,
+                        aspectRatio = aspectRatio,
                       )
+                    if (movedCursor != null) {
+                      onUpdateSelLatest(LensTextSelection.normalized(fixedOtherCursor, movedCursor))
                     }
-                  event.changes.forEach { if (it.positionChanged()) it.consume() }
-                } else if (!isMultiTouch) {
-                  val change = event.changes.first()
-                  val delta = change.position - change.previousPosition
-                  totalDragDistance += delta.getDistance()
-                  if (totalDragDistance > viewConfiguration.touchSlop) {
-                    if (dragSelectedMode) {
-                      toNormalizedPoint(change.position)?.let { pt ->
-                        findHitBlock(pt.x, pt.y)?.let { hit ->
-                          if (touchedInGesture.add(hit.id)) {
-                            onDragSelectBlocks(touchedInGesture.toSet())
-                          }
-                        }
-                      }
-                      change.consume()
-                    } else if (zoom > 1.05f) {
-                      val maxPanX = (containerW * (zoom - 1f) * 0.5f).coerceAtLeast(0f)
-                      val maxPanY = (containerH * (zoom - 1f) * 0.5f).coerceAtLeast(0f)
-                      pan =
-                        Offset(
-                          x = (pan.x + delta.x).coerceIn(-maxPanX, maxPanX),
-                          y = (pan.y + delta.y).coerceIn(-maxPanY, maxPanY),
+                    activeLoupeScreenPos = targetTip
+                    activeLoupeNormPos = targetNorm
+                  }
+                  change.consume()
+                } else if (totalDragDistance > viewConfiguration.touchSlop) {
+                  val canSweep =
+                    !isSweepSelecting &&
+                      hitsTextDirectly &&
+                      startNorm != null &&
+                      (currentZoom <= 1.08f || (System.currentTimeMillis() - downTimeMs) >= 160L)
+                  if (canSweep && startNorm != null) {
+                    isSweepSelecting = true
+                    sweepAnchorCursor =
+                      OfflineLensSelectionHelper.findCursorAtPoint(
+                        lines = currentBlocks,
+                        px = startNorm.x,
+                        py = startNorm.y,
+                        aspectRatio = aspectRatio,
+                      )
+                  }
+
+                  if (isSweepSelecting && sweepAnchorCursor != null) {
+                    val targetNorm = liveScreenToNorm(change.position, clampToImage = true)
+                    if (targetNorm != null) {
+                      val focusCursor =
+                        OfflineLensSelectionHelper.findCursorAtPoint(
+                          lines = currentBlocks,
+                          px = targetNorm.x,
+                          py = targetNorm.y,
+                          aspectRatio = aspectRatio,
                         )
-                      change.consume()
+                      if (focusCursor != null) {
+                        onUpdateSelLatest(LensTextSelection.normalized(sweepAnchorCursor!!, focusCursor))
+                      }
+                      activeLoupeScreenPos = change.position
+                      activeLoupeNormPos = targetNorm
                     }
+                    change.consume()
+                  } else if (zoom > 1.05f) {
+                    val maxPanX = (containerW * (zoom - 1f) * 0.5f).coerceAtLeast(0f)
+                    val maxPanY = (containerH * (zoom - 1f) * 0.5f).coerceAtLeast(0f)
+                    pan =
+                      Offset(
+                        x = (pan.x + delta.x).coerceIn(-maxPanX, maxPanX),
+                        y = (pan.y + delta.y).coerceIn(-maxPanY, maxPanY),
+                      )
+                    change.consume()
                   }
                 }
               }
+            }
 
-              // Treat clean single-finger tap without significant drag as block toggle or clear
-              if (!isMultiTouch && totalDragDistance <= viewConfiguration.touchSlop) {
-                val tapNorm = startNorm
-                val hit = tapNorm?.let { findHitBlock(it.x, it.y) }
-                if (hit != null) {
-                  onToggleBlockSelection(hit.id)
+            activeLoupeScreenPos = null
+            activeLoupeNormPos = null
+
+            // Clean tap / double-tap when no drag occurred and no handle was dragged
+            if (
+              !isMultiTouch &&
+                grabbedHandle == null &&
+                !isSweepSelecting &&
+                totalDragDistance <= viewConfiguration.touchSlop
+            ) {
+              val nowMs = System.currentTimeMillis()
+              val isDoubleTap =
+                nowMs - lastTapTimeMs <= 320L && (downPos - lastTapScreenPos).getDistance() <= doubleTapSlopPx
+              if (startNorm != null && hitsTextDirectly) {
+                if (isDoubleTap) {
+                  onDoubleTapLatest(startNorm.x, startNorm.y, aspectRatio)
+                  lastTapTimeMs = 0L
                 } else {
-                  onClearSelection()
+                  onTapLatest(startNorm.x, startNorm.y, aspectRatio)
+                  lastTapTimeMs = nowMs
+                  lastTapScreenPos = downPos
                 }
-              } else if (dragSelectedMode && touchedInGesture.isNotEmpty()) {
-                onDragSelectBlocks(touchedInGesture)
+              } else if (!isDoubleTap) {
+                onClearSelLatest()
+                lastTapTimeMs = 0L
               }
             }
           }
-          .graphicsLayer {
+        }
+    ) {
+      // Layer 1: Zoomable/pannable photo + oriented text polygons + rotated translated cards
+      Box(
+        modifier =
+          Modifier.fillMaxSize().graphicsLayer {
             scaleX = zoom
             scaleY = zoom
             translationX = pan.x
             translationY = pan.y
           }
-    ) {
-      Image(
-        bitmap = bitmap.asImageBitmap(),
-        contentDescription = stringResource(R.string.offline_lens_task_title),
-        contentScale = ContentScale.Fit,
-        modifier = Modifier.fillMaxSize(),
-      )
+      ) {
+        Image(
+          bitmap = bitmap.asImageBitmap(),
+          contentDescription = stringResource(R.string.offline_lens_task_title),
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize(),
+        )
 
-      Canvas(modifier = Modifier.fillMaxSize()) {
-        for (block in blocks) {
-          val isSelected = block.id in selectedBlockIds
-          val isSpeakingThis = block.id == speakingBlockId
-          val fill =
-            when {
-              isSpeakingThis -> Color(0x6634D399)
-              isSelected -> LENS_SELECTED_FILL
-              else -> LENS_UNSELECTED_FILL
-            }
-          val strokeColor =
-            when {
-              isSpeakingThis -> LENS_SPEAKING_STROKE
-              isSelected -> LENS_SELECTED_STROKE
-              else -> LENS_UNSELECTED_STROKE
-            }
-          val strokeWidthPx = if (isSelected || isSpeakingThis) 2.2.dp.toPx() else 1.dp.toPx()
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          val selectedLinesMap = highlights.associateBy { it.lineIndex }
 
-          val path = Path()
-          if (block.quad.isNotEmpty()) {
-            block.quad.forEachIndexed { idx, pt ->
-              val sx = imageRect.left + pt.x * imageRect.width
-              val sy = imageRect.top + pt.y * imageRect.height
-              if (idx == 0) path.moveTo(sx, sy) else path.lineTo(sx, sy)
+          // Draw subtle paragraph group containers for multi-line merged paragraphs.
+          val paragraphGroups = blocks.groupBy { it.paragraphId }
+          for ((_, group) in paragraphGroups) {
+            if (group.size >= 2) {
+              var minX = 1f
+              var minY = 1f
+              var maxX = 0f
+              var maxY = 0f
+              for (line in group) {
+                val r = line.boundingBox
+                minX = minOf(minX, r.left)
+                minY = minOf(minY, r.top)
+                maxX = maxOf(maxX, r.right)
+                maxY = maxOf(maxY, r.bottom)
+              }
+              val leftPx = imageRect.left + minX * imageRect.width - 3.dp.toPx()
+              val topPx = imageRect.top + minY * imageRect.height - 2.dp.toPx()
+              val rightPx = imageRect.left + maxX * imageRect.width + 3.dp.toPx()
+              val bottomPx = imageRect.top + maxY * imageRect.height + 2.dp.toPx()
+              drawRect(
+                color = Color(0x388AB4F8),
+                topLeft = Offset(leftPx, topPx),
+                size = androidx.compose.ui.geometry.Size(rightPx - leftPx, bottomPx - topPx),
+                style = Stroke(width = 0.8.dp.toPx()),
+              )
             }
-            path.close()
           }
-          drawPath(path = path, color = fill)
-          drawPath(path = path, color = strokeColor, style = Stroke(width = strokeWidthPx))
 
-          // Subtle Lens drag-handle dots at opposite corners for selected blocks
-          if (isSelected && block.quad.size >= 4) {
-            val tl = block.quad.first()
-            val br = block.quad[2]
-            val handleRadius = 4.dp.toPx()
-            drawCircle(
-              color = Color(0xFF4285F4),
-              radius = handleRadius,
-              center =
-                Offset(
-                  imageRect.left + tl.x * imageRect.width,
-                  imageRect.top + tl.y * imageRect.height,
-                ),
+          // Draw each recognized oriented line quad.
+          blocks.forEachIndexed { idx, block ->
+            val isSpeakingThis = block.id == speakingBlockId
+            val isHighlightedLine = idx in selectedLinesMap
+            val oq = block.orientedQuad()
+            val fullPath =
+              Path().apply {
+                oq.points().forEachIndexed { ptIdx, pt ->
+                  val sx = imageRect.left + pt.x * imageRect.width
+                  val sy = imageRect.top + pt.y * imageRect.height
+                  if (ptIdx == 0) moveTo(sx, sy) else lineTo(sx, sy)
+                }
+                close()
+              }
+
+            if (isSpeakingThis) {
+              drawPath(path = fullPath, color = Color(0x6634D399))
+              drawPath(path = fullPath, color = LENS_SPEAKING_STROKE, style = Stroke(2.2.dp.toPx()))
+            } else if (!isHighlightedLine) {
+              drawPath(path = fullPath, color = LENS_UNSELECTED_FILL)
+              drawPath(path = fullPath, color = LENS_UNSELECTED_STROKE, style = Stroke(0.9.dp.toPx()))
+            } else {
+              // Selected line still gets a subtle base outline so partial word cuts stay grounded.
+              drawPath(path = fullPath, color = LENS_UNSELECTED_FILL)
+            }
+          }
+
+          // Draw exact character/word sub-quad selection slices over selected lines.
+          for (hl in highlights) {
+            val subPath =
+              Path().apply {
+                hl.quad.points().forEachIndexed { ptIdx, pt ->
+                  val sx = imageRect.left + pt.x * imageRect.width
+                  val sy = imageRect.top + pt.y * imageRect.height
+                  if (ptIdx == 0) moveTo(sx, sy) else lineTo(sx, sy)
+                }
+                close()
+              }
+            drawPath(path = subPath, color = LENS_SELECTED_FILL)
+            drawPath(
+              path = subPath,
+              color = LENS_SELECTED_STROKE,
+              style = Stroke(width = 1.8.dp.toPx()),
             )
-            drawCircle(
-              color = Color(0xFF4285F4),
-              radius = handleRadius,
-              center =
-                Offset(
-                  imageRect.left + br.x * imageRect.width,
-                  imageRect.top + br.y * imageRect.height,
-                ),
+          }
+        }
+
+        if (showTranslatedOverlay) {
+          for (block in blocks) {
+            val translated = block.translatedText?.takeIf { it.isNotBlank() } ?: continue
+            val quad = block.orientedQuad()
+            val pTL = Offset(imageRect.left + quad.tl.x * imageRect.width, imageRect.top + quad.tl.y * imageRect.height)
+            val pTR = Offset(imageRect.left + quad.tr.x * imageRect.width, imageRect.top + quad.tr.y * imageRect.height)
+            val pBR = Offset(imageRect.left + quad.br.x * imageRect.width, imageRect.top + quad.br.y * imageRect.height)
+            val pBL = Offset(imageRect.left + quad.bl.x * imageRect.width, imageRect.top + quad.bl.y * imageRect.height)
+
+            val edgeW = hypot(pTR.x - pTL.x, pTR.y - pTL.y).coerceAtLeast(24f)
+            val edgeH = hypot(pBL.x - pTL.x, pBL.y - pTL.y).coerceAtLeast(16f)
+            val rawAngleDeg =
+              (atan2((pTR.y - pTL.y).toDouble(), (pTR.x - pTL.x).toDouble()) * 180.0 / PI).toFloat()
+            val isUpsideDown = abs(rawAngleDeg) > 105f
+            val widthDp = with(density) { edgeW.toDp() }
+            val heightDp = with(density) { edgeH.toDp() }
+            val fontSizeSp = (heightDp.value * 0.56f).coerceIn(8.5f, 15f).sp
+
+            val boxOffset =
+              if (!isUpsideDown) {
+                IntOffset(pTL.x.roundToInt(), pTL.y.roundToInt())
+              } else {
+                val cx = (pTL.x + pTR.x + pBR.x + pBL.x) * 0.25f
+                val cy = (pTL.y + pTR.y + pBR.y + pBL.y) * 0.25f
+                IntOffset((cx - edgeW * 0.5f).roundToInt(), (cy - edgeH * 0.5f).roundToInt())
+              }
+            val displayAngle =
+              if (!isUpsideDown) {
+                rawAngleDeg
+              } else if (rawAngleDeg > 0f) {
+                rawAngleDeg - 180f
+              } else {
+                rawAngleDeg + 180f
+              }
+
+            Box(
+              contentAlignment = Alignment.CenterStart,
+              modifier =
+                Modifier.offset { boxOffset }
+                  .graphicsLayer {
+                    transformOrigin = if (isUpsideDown) TransformOrigin.Center else TransformOrigin(0f, 0f)
+                    rotationZ = displayAngle
+                  }
+                  .size(width = widthDp, height = heightDp)
+                  .clip(RoundedCornerShape(4.dp))
+                  .background(Color(0xEA141820))
+                  .border(
+                    width = 0.8.dp,
+                    color = LENS_SELECTED_STROKE.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(4.dp),
+                  )
+                  .padding(horizontal = 3.dp, vertical = 1.dp),
+            ) {
+              Text(
+                text = translated,
+                color = Color.White,
+                fontSize = fontSizeSp,
+                lineHeight = fontSizeSp * 1.15f,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+
+      // Layer 2: Fixed-dp screen-space Google Lens Start/End teardrop selection handles
+      if (handles != null) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          val startTip = normToScreen(handles.startAnchorBottom.x, handles.startAnchorBottom.y)
+          val endTip = normToScreen(handles.endAnchorBottom.x, handles.endAnchorBottom.y)
+          val r = 11.dp.toPx()
+
+          // Start teardrop handle (tip at startTip, bulb down-left in baseline frame)
+          rotate(degrees = handles.startBaselineAngleDeg, pivot = startTip) {
+            val startTeardrop =
+              Path().apply {
+                moveTo(startTip.x, startTip.y)
+                lineTo(startTip.x - r, startTip.y)
+                arcTo(
+                  rect = Rect(startTip.x - 2f * r, startTip.y, startTip.x, startTip.y + 2f * r),
+                  startAngleDegrees = -90f,
+                  sweepAngleDegrees = -270f,
+                  forceMoveTo = false,
+                )
+                close()
+              }
+            drawPath(path = startTeardrop, color = Color(0xFF1A73E8))
+            drawPath(
+              path = startTeardrop,
+              color = Color.White.copy(alpha = 0.92f),
+              style = Stroke(width = 1.6.dp.toPx()),
+            )
+          }
+
+          // End teardrop handle (tip at endTip, bulb down-right in baseline frame)
+          rotate(degrees = handles.endBaselineAngleDeg, pivot = endTip) {
+            val endTeardrop =
+              Path().apply {
+                moveTo(endTip.x, endTip.y)
+                lineTo(endTip.x, endTip.y + r)
+                arcTo(
+                  rect = Rect(endTip.x, endTip.y, endTip.x + 2f * r, endTip.y + 2f * r),
+                  startAngleDegrees = 180f,
+                  sweepAngleDegrees = -270f,
+                  forceMoveTo = false,
+                )
+                close()
+              }
+            drawPath(path = endTeardrop, color = Color(0xFF1A73E8))
+            drawPath(
+              path = endTeardrop,
+              color = Color.White.copy(alpha = 0.92f),
+              style = Stroke(width = 1.6.dp.toPx()),
             )
           }
         }
       }
 
-      if (showTranslatedOverlay) {
-        val density = LocalDensity.current
-        for (block in blocks) {
-          val translated = block.translatedText?.takeIf { it.isNotBlank() } ?: continue
-          val pxLeft = (imageRect.left + block.boundingBox.left * imageRect.width).roundToInt()
-          val pxTop = (imageRect.top + block.boundingBox.top * imageRect.height).roundToInt()
-          val pxW = (block.boundingBox.width * imageRect.width).roundToInt().coerceAtLeast(24)
-          val pxH = (block.boundingBox.height * imageRect.height).roundToInt().coerceAtLeast(18)
-          val widthDp = with(density) { pxW.toDp() }
-          val heightDp = with(density) { pxH.toDp() }
-          val fontSizeSp = (heightDp.value * 0.56f).coerceIn(8.5f, 15f).sp
+      // Layer 3: Precision circular Magnifier Loupe while dragging handles or sweeping text
+      val loupeScreen = activeLoupeScreenPos
+      val loupeNorm = activeLoupeNormPos
+      if (loupeScreen != null && loupeNorm != null) {
+        val loupeSize = 84.dp
+        val loupeHalfPx = with(density) { (loupeSize * 0.5f).toPx() }
+        val offsetUpPx = with(density) { 98.dp.toPx() }
+        val leftPx = (loupeScreen.x - loupeHalfPx).roundToInt().coerceIn(8, (containerW - loupeHalfPx * 2f - 8f).roundToInt().coerceAtLeast(8))
+        val topPx = (loupeScreen.y - offsetUpPx).roundToInt().coerceAtLeast(8)
+        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
 
-          Box(
-            contentAlignment = Alignment.CenterStart,
-            modifier =
-              Modifier.offset { IntOffset(pxLeft, pxTop) }
-                .size(width = widthDp, height = heightDp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color(0xEA141820))
-                .border(
-                  width = 0.8.dp,
-                  color = LENS_SELECTED_STROKE.copy(alpha = 0.7f),
-                  shape = RoundedCornerShape(4.dp),
-                )
-                .padding(horizontal = 3.dp, vertical = 1.dp),
-          ) {
-            Text(
-              text = translated,
-              color = Color.White,
-              fontSize = fontSizeSp,
-              lineHeight = fontSizeSp * 1.15f,
-              maxLines = 3,
-              overflow = TextOverflow.Ellipsis,
+        Surface(
+          shape = CircleShape,
+          shadowElevation = 10.dp,
+          border = BorderStroke(2.5.dp, Color(0xFF8AB4F8)),
+          color = Color.Black,
+          modifier = Modifier.offset { IntOffset(leftPx, topPx) }.size(loupeSize),
+        ) {
+          Canvas(modifier = Modifier.fillMaxSize()) {
+            val cropSpanPx = (minOf(bitmap.width, bitmap.height) * 0.14f).roundToInt().coerceAtLeast(32)
+            val halfSpan = cropSpanPx / 2
+            val cx = (loupeNorm.x * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
+            val cy = (loupeNorm.y * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
+            val srcLeft = (cx - halfSpan).coerceIn(0, (bitmap.width - cropSpanPx).coerceAtLeast(0))
+            val srcTop = (cy - halfSpan).coerceIn(0, (bitmap.height - cropSpanPx).coerceAtLeast(0))
+            val srcW = minOf(cropSpanPx, bitmap.width - srcLeft).coerceAtLeast(1)
+            val srcH = minOf(cropSpanPx, bitmap.height - srcTop).coerceAtLeast(1)
+
+            drawImage(
+              image = imageBitmap,
+              srcOffset = IntOffset(srcLeft, srcTop),
+              srcSize = IntSize(srcW, srcH),
+              dstOffset = IntOffset.Zero,
+              dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+            )
+            val midX = size.width * 0.5f
+            val midY = size.height * 0.5f
+            drawLine(
+              color = Color(0xCC8AB4F8),
+              start = Offset(midX, midY - 12.dp.toPx()),
+              end = Offset(midX, midY + 12.dp.toPx()),
+              strokeWidth = 1.5.dp.toPx(),
+            )
+            drawLine(
+              color = Color(0xCC8AB4F8),
+              start = Offset(midX - 12.dp.toPx(), midY),
+              end = Offset(midX + 12.dp.toPx(), midY),
+              strokeWidth = 1.5.dp.toPx(),
             )
           }
         }

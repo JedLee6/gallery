@@ -2573,7 +2573,7 @@
   <string name="offline_lens_task_short_description" translatable="true" description="Short subtitle under Offline Lens on home screen. [CHAR_LIMIT=60]">OCR, highlight, listen &amp; translate with PaddleOCR</string>
   <string name="offline_lens_task_description" translatable="true" description="Description of Offline Lens on the model selection screen. [CHAR_LIMIT=260]">Point the camera or pick any photo/screenshot to spot and highlight all text fully offline with PaddleOCR-VL-1.6. Tap or drag over text to copy, listen aloud in the detected language, or translate with an on-device AI model.</string>
   <string name="offline_lens_model_section_ocr_title" translatable="true" description="Section heading for PaddleOCR-VL-1.6 model selection. [CHAR_LIMIT=35]">OCR / Spotting models</string>
-  <string name="offline_lens_model_section_ocr_info" translatable="true" description="Tooltip explaining the required PaddleOCR-VL-1.6 model. [CHAR_LIMIT=200]">Required. Runs PaddleOCR-VL-1.6 Spotting: on-device to recognize and locate text regions with polygon coordinates.</string>
+  <string name="offline_lens_model_section_ocr_info" translatable="true" description="Tooltip explaining the required PaddleOCR-VL-1.6 model. [CHAR_LIMIT=220]">Required. Runs PaddleOCR-VL-1.6 Spotting: on-device across 109 languages automatically with angled text detection.</string>
   <string name="offline_lens_model_section_ocr_empty" translatable="true" description="Empty state when no PaddleOCR model is shown. [CHAR_LIMIT=70]">No PaddleOCR-VL-1.6 models available.</string>
   <string name="offline_lens_model_section_tts_info" translatable="true" description="Tooltip explaining the optional TTS engine in Offline Lens. [CHAR_LIMIT=180]">Optional. Used by the Listen action to read highlighted text aloud in the detected language.</string>
   <string name="offline_lens_preparing_ocr" translatable="true" description="Status while PaddleOCR-VL-1.6 initializes. [CHAR_LIMIT=45]">Preparing PaddleOCR-VL-1.6…</string>
@@ -2599,7 +2599,7 @@
   <string name="offline_lens_action_translate" translatable="true" description="Lens action bar label to translate selected text. [CHAR_LIMIT=16]">Translate</string>
   <string name="offline_lens_copied_snackbar" translatable="true" description="Snackbar confirmation after copying spotted text. [CHAR_LIMIT=35]">Copied %1$d characters</string>
   <string name="offline_lens_extracted_text_title" translatable="true" description="Section heading inside Offline Lens bottom sheet for spotted text. [CHAR_LIMIT=30]">Spotted text</string>
-  <string name="offline_lens_tap_drag_hint" translatable="true" description="Hint explaining touch/drag selection on image highlights. [CHAR_LIMIT=75]">Tap or drag over highlights on the photo to select specific text</string>
+  <string name="offline_lens_tap_drag_hint" translatable="true" description="Hint explaining touch/drag selection on image highlights. [CHAR_LIMIT=85]">Tap a word, double-tap paragraph, or drag teardrop handles</string>
   <string name="offline_lens_translation_title" translatable="true" description="Section heading inside Offline Lens bottom sheet for translation. [CHAR_LIMIT=25]">Translation</string>
   <string name="offline_lens_translator_model_label" translatable="true" description="Label for local LLM translator dropdown. [CHAR_LIMIT=30]">Translator AI model</string>
   <string name="offline_lens_no_translator_model_hint" translatable="true" description="Hint when no local chat LLM has been downloaded for offline translation. [CHAR_LIMIT=140]">Download an on-device chat AI model (such as Gemma-4-E2B-it or Qwen3.5-2B) from the home screen to enable offline translation.</string>
@@ -2607,4 +2607,9 @@
   <string name="offline_lens_translating_status" translatable="true" description="Status message while local LLM translates text. [CHAR_LIMIT=40]">Translating offline…</string>
   <string name="offline_lens_initializing_translator" translatable="true" description="Status message while local translator LLM initializes. [CHAR_LIMIT=45]">Loading translator AI model…</string>
   <string name="offline_lens_target_language_sheet_title" translatable="true" description="Title of target translation language picker sheet. [CHAR_LIMIT=35]">Translate to</string>
+  <string name="offline_lens_orientation_auto" translatable="true" description="Orientation chip label for automatic angle fallback OCR scanning. [CHAR_LIMIT=20]">Auto angle</string>
+  <string name="offline_lens_orientation_all_angles" translatable="true" description="Orientation chip label to scan upright plus rotated 90/270 degree passes. [CHAR_LIMIT=20]">All angles</string>
+  <string name="offline_lens_rotate_cd" translatable="true" description="Content description for rotating photo 90 degrees clockwise and rescanning. [CHAR_LIMIT=35]">Rotate 90 degrees</string>
+  <string name="offline_lens_109_langs_badge" translatable="true" description="Informational badge indicating PaddleOCR-VL-1.6 automatically recognizes 109 languages. [CHAR_LIMIT=30]">109 langs (Auto)</string>
+  <string name="offline_lens_selected_chars_summary" translatable="true" description="Summary pill showing selected character count. [CHAR_LIMIT=35]">%1$d chars selected</string>
 </resources>

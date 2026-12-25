@@ -18,6 +18,7 @@ package com.google.ai.edge.gallery.customtasks.offlinelens.viewmodels
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
@@ -31,8 +32,11 @@ import com.google.ai.edge.gallery.common.rotateBitmap
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
 import com.google.ai.edge.gallery.customtasks.livechat.services.resolveSegmentLanguageAndVoice
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.LensTextSelection
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensImageTiler
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensOrientationMode
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensScanMode
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensSelectionHelper
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensTextFormatter
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensUiState
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.PaddleOcrSpottingParser
@@ -201,7 +205,7 @@ constructor(
         isLoadingImage = false,
         spottedBlocks = emptyList(),
         rawFallbackText = "",
-        selectedBlockIds = emptySet(),
+        selection = null,
         translatedText = "",
         showTranslatedOverlay = false,
         scanDurationMs = null,
@@ -220,7 +224,7 @@ constructor(
         isLoadingImage = true,
         spottedBlocks = emptyList(),
         rawFallbackText = "",
-        selectedBlockIds = emptySet(),
+        selection = null,
         translatedText = "",
         showTranslatedOverlay = false,
         scanDurationMs = null,
@@ -279,6 +283,37 @@ constructor(
     }
   }
 
+  fun setOrientationMode(mode: OfflineLensOrientationMode) {
+    if (_uiState.value.orientationMode == mode) return
+    _uiState.update { it.copy(orientationMode = mode) }
+    if (!_uiState.value.isCameraMode && _currentBitmap.value != null) {
+      scanCurrentBitmap()
+    }
+  }
+
+  fun rotateCurrentPhoto90() {
+    val src = _currentBitmap.value ?: return
+    stopAllWork()
+    val matrix = Matrix().apply { postRotate(90f) }
+    val rotated =
+      runCatching { Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true) }
+        .getOrNull() ?: return
+    _currentBitmap.value = rotated
+    _uiState.update {
+      it.copy(
+        isCameraMode = false,
+        spottedBlocks = emptyList(),
+        rawFallbackText = "",
+        selection = null,
+        translatedText = "",
+        showTranslatedOverlay = false,
+        scanDurationMs = null,
+        errorMessage = null,
+      )
+    }
+    scanCurrentBitmap()
+  }
+
   fun scanCurrentBitmap() {
     val sourceBitmap = _currentBitmap.value ?: return
     val ocrModel = _uiState.value.ocrModel ?: return
@@ -300,11 +335,14 @@ constructor(
         }
         _uiState.update { it.copy(isOcrModelReady = true) }
 
+        val aspectRatio = sourceBitmap.width.toFloat() / sourceBitmap.height.coerceAtLeast(1).toFloat()
+        val orientationMode = _uiState.value.orientationMode
         val tiles =
           OfflineLensImageTiler.planTiles(
             imageWidth = sourceBitmap.width,
             imageHeight = sourceBitmap.height,
             scanMode = _uiState.value.scanMode,
+            orientationMode = orientationMode,
           )
         val startedMs = SystemClock.elapsedRealtime()
         _uiState.update {
@@ -314,7 +352,7 @@ constructor(
             scanProgressTotal = tiles.size,
             spottedBlocks = emptyList(),
             rawFallbackText = "",
-            selectedBlockIds = emptySet(),
+            selection = null,
             translatedText = "",
             showTranslatedOverlay = false,
             scanDurationMs = null,
@@ -351,10 +389,60 @@ constructor(
               )
             if (parsed.blocks.isNotEmpty()) {
               allDetections.addAll(parsed.blocks)
-              val merged = PaddleOcrSpottingParser.mergeTileDetections(allDetections)
+              val merged =
+                PaddleOcrSpottingParser.mergeTileDetections(
+                  allDetections,
+                  aspectRatio = aspectRatio,
+                )
               _uiState.update { it.copy(spottedBlocks = merged) }
             } else if (parsed.unlocalizedFallbackText.isNotBlank()) {
               fallbackParts.add(parsed.unlocalizedFallbackText)
+            }
+          }
+
+          // Automatic rotated fallback (90° -> 270° -> 180°) when upright orientation finds no text.
+          if (
+            orientationMode == OfflineLensOrientationMode.AUTO &&
+              allDetections.isEmpty() &&
+              fallbackParts.isEmpty()
+          ) {
+            val fallbackTiles = OfflineLensImageTiler.planRotationFallbackTiles()
+            _uiState.update { it.copy(scanProgressTotal = tiles.size + fallbackTiles.size) }
+            for ((rotIdx, tile) in fallbackTiles.withIndex()) {
+              currentCoroutineContext().ensureActive()
+              _uiState.update { it.copy(scanProgressCurrent = tiles.size + rotIdx + 1) }
+
+              val tileBitmap =
+                withContext(ioDispatcher) {
+                  OfflineLensImageTiler.cropTileBitmap(sourceBitmap, tile)
+                }
+              val rawOutput =
+                try {
+                  runSingleSpottingInference(model = ocrModel, image = tileBitmap)
+                } finally {
+                  if (tileBitmap !== sourceBitmap && !tileBitmap.isRecycled) {
+                    tileBitmap.recycle()
+                  }
+                }
+
+              val parsed =
+                PaddleOcrSpottingParser.parse(
+                  rawOutput = rawOutput,
+                  tileRegion = tile,
+                  idPrefix = "rot${tile.rotationClockwiseDeg}",
+                )
+              if (parsed.blocks.isNotEmpty()) {
+                allDetections.addAll(parsed.blocks)
+                val merged =
+                  PaddleOcrSpottingParser.mergeTileDetections(
+                    allDetections,
+                    aspectRatio = aspectRatio,
+                  )
+                _uiState.update { it.copy(spottedBlocks = merged) }
+                break
+              } else if (parsed.unlocalizedFallbackText.isNotBlank()) {
+                fallbackParts.add(parsed.unlocalizedFallbackText)
+              }
             }
           }
         } catch (e: CancellationException) {
@@ -364,7 +452,8 @@ constructor(
           lastError = e.message?.takeIf { it.isNotBlank() }
         } finally {
           val elapsedMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(1L)
-          val finalBlocks = PaddleOcrSpottingParser.mergeTileDetections(allDetections)
+          val finalBlocks =
+            PaddleOcrSpottingParser.mergeTileDetections(allDetections, aspectRatio = aspectRatio)
           val finalFallback =
             if (finalBlocks.isEmpty()) fallbackParts.joinToString("\n").trim() else ""
           _uiState.update { current ->
@@ -439,33 +528,46 @@ constructor(
     updateHostBusyState()
   }
 
-  fun toggleBlockSelection(blockId: String) {
+  fun onTapPoint(nx: Float, ny: Float, aspectRatio: Float) {
     _uiState.update { current ->
-      val updated =
-        if (blockId in current.selectedBlockIds) {
-          current.selectedBlockIds - blockId
-        } else {
-          current.selectedBlockIds + blockId
-        }
-      current.copy(selectedBlockIds = updated)
+      current.copy(
+        selection =
+          OfflineLensSelectionHelper.selectWordAtPoint(
+            lines = current.spottedBlocks,
+            px = nx,
+            py = ny,
+            aspectRatio = aspectRatio,
+          )
+      )
     }
   }
 
-  fun applyDragSelection(touchedIds: Set<String>) {
-    if (touchedIds.isEmpty()) return
+  fun onDoubleTapPoint(nx: Float, ny: Float, aspectRatio: Float) {
     _uiState.update { current ->
-      current.copy(selectedBlockIds = current.selectedBlockIds + touchedIds)
+      current.copy(
+        selection =
+          OfflineLensSelectionHelper.selectParagraphAtPoint(
+            lines = current.spottedBlocks,
+            px = nx,
+            py = ny,
+            aspectRatio = aspectRatio,
+          )
+      )
     }
   }
 
-  fun selectAllBlocks() {
+  fun updateSelection(selection: LensTextSelection?) {
+    _uiState.update { current -> current.copy(selection = selection) }
+  }
+
+  fun selectAllText() {
     _uiState.update { current ->
-      current.copy(selectedBlockIds = current.spottedBlocks.map { it.id }.toSet())
+      current.copy(selection = OfflineLensSelectionHelper.selectAll(current.spottedBlocks))
     }
   }
 
   fun clearSelection() {
-    _uiState.update { it.copy(selectedBlockIds = emptySet()) }
+    _uiState.update { it.copy(selection = null) }
   }
 
   fun toggleResultSheetExpanded() {
@@ -755,27 +857,47 @@ constructor(
             )
           }
 
-          // 2. Also batch-translate spotted blocks so Overlay Mode shows localized labels per box.
-          val targetBlocks =
-            _uiState.value.selectedBlocksInOrder.take(MAX_OVERLAY_BLOCKS_TO_TRANSLATE)
-          if (targetBlocks.size == 1) {
-            val singleId = targetBlocks.first().id
+          // 2. Also batch-translate merged paragraphs and distribute back across constituent lines
+          // so rotated overlay cards render localized text seamlessly in place.
+          val bitmapAspect =
+            _currentBitmap.value?.let {
+              it.width.toFloat() / it.height.coerceAtLeast(1).toFloat()
+            } ?: 1f
+          val targetBlocks = _uiState.value.selectedBlocksForTranslation
+          val paragraphs =
+            linkedMapOf<String, MutableList<SpottedTextBlock>>()
+              .apply {
+                for (block in targetBlocks) {
+                  getOrPut(block.paragraphId) { mutableListOf() }.add(block)
+                }
+              }
+              .entries
+              .take(MAX_OVERLAY_BLOCKS_TO_TRANSLATE)
+              .map { it.key to it.value.toList() }
+
+          if (paragraphs.size == 1) {
+            val lineTranslations =
+              OfflineLensTextFormatter.distributeParagraphTranslationAcrossLines(
+                translatedParagraph = cleanTranslation,
+                linesInParagraph = paragraphs.first().second,
+                aspectRatio = bitmapAspect,
+              )
             _uiState.update { current ->
               current.copy(
                 spottedBlocks =
                   current.spottedBlocks.map { block ->
-                    if (block.id == singleId) block.copy(translatedText = cleanTranslation) else block
+                    block.copy(translatedText = lineTranslations[block.id])
                   },
                 showTranslatedOverlay = enableOverlayAfter,
               )
             }
-          } else if (targetBlocks.size > 1) {
+          } else if (paragraphs.size > 1) {
             val translatedById = mutableMapOf<String, String>()
-            for (chunk in targetBlocks.chunked(OVERLAY_TRANSLATE_CHUNK_SIZE)) {
+            for (chunk in paragraphs.chunked(OVERLAY_TRANSLATE_CHUNK_SIZE)) {
               currentCoroutineContext().ensureActive()
               val batchPrompt =
-                OfflineLensTextFormatter.buildNumberedOverlayTranslationPrompt(
-                  blocks = chunk,
+                OfflineLensTextFormatter.buildParagraphTranslationPrompt(
+                  paragraphs = chunk,
                   targetLanguage = _uiState.value.targetLanguage,
                 )
               val batchRaw = runSingleTranslationInference(translator, batchPrompt)
@@ -784,8 +906,14 @@ constructor(
                   rawOutput = batchRaw,
                   expectedCount = chunk.size,
                 )
-              parsed.forEach { (idx, value) ->
-                translatedById[chunk[idx].id] = value
+              parsed.forEach { (idx, txParagraph) ->
+                val distributed =
+                  OfflineLensTextFormatter.distributeParagraphTranslationAcrossLines(
+                    translatedParagraph = txParagraph,
+                    linesInParagraph = chunk[idx].second,
+                    aspectRatio = bitmapAspect,
+                  )
+                translatedById.putAll(distributed)
               }
             }
             if (translatedById.isNotEmpty()) {
@@ -793,8 +921,7 @@ constructor(
                 current.copy(
                   spottedBlocks =
                     current.spottedBlocks.map { block ->
-                      translatedById[block.id]?.let { tx -> block.copy(translatedText = tx) }
-                        ?: block
+                      block.copy(translatedText = translatedById[block.id])
                     },
                   showTranslatedOverlay = enableOverlayAfter,
                 )
