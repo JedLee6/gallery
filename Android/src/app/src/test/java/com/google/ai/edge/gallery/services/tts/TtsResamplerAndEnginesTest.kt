@@ -70,16 +70,60 @@ class TtsResamplerAndEnginesTest {
   }
 
   @Test
-  fun supertonicTextTokenizer_normalizesAndTokenizesCleanly() {
+  fun supertonicTextTokenizer_normalizesAndTokenizesAcrossLanguages() {
     val tokenizer = SupertonicTextTokenizer.load(null)
-    val ids = tokenizer.encode("Hello — world!  123")
-    assertTrue(ids.isNotEmpty())
-    // Punctuation-only / empty text returns empty.
-    assertEquals(0, tokenizer.encode("   \n\t  ").size)
-    // Missing terminal punctuation gets a trailing period token appended.
-    val helloIds = tokenizer.encode("Hi")
-    assertEquals(3, helloIds.size)
-    assertEquals(13L, helloIds.last()) // '.' == 13
+    val preprocessed = tokenizer.preprocessText("Hello — world @ home! 😊  ", "en-US")
+    assertEquals("<en>Hello - world at home!</en>", preprocessed)
+
+    val ids = tokenizer.encode("Hi", "en-US")
+    // "<en>Hi.</en>" -> 12 ASCII chars in fallback indexer
+    assertEquals(12, ids.size)
+
+    // Empty / whitespace-only returns empty.
+    assertEquals(0, tokenizer.encode("   \n\t  ", "en-US").size)
+
+    // 31 supported languages normalize properly, legacy in->id, unsupported -> na.
+    assertEquals(31, SupertonicTextTokenizer.AVAILABLE_LANGUAGE_CODES.size)
+    assertEquals(31, SupertonicTextTokenizer.SUPPORTED_BCP47_LANGUAGES.size)
+    assertEquals("ko", SupertonicTextTokenizer.resolveLanguageCode("ko-KR"))
+    assertEquals("uk", SupertonicTextTokenizer.resolveLanguageCode("uk-UA"))
+    assertEquals("id", SupertonicTextTokenizer.resolveLanguageCode("in-ID"))
+    assertEquals("na", SupertonicTextTokenizer.resolveLanguageCode("xx-ZZ"))
+
+    // Negative / unmapped unicode_indexer entries are safely skipped instead of emitting -1.
+    val customIndexerJson = IntArray(128) { cp -> if (cp == 'a'.code) 42 else -1 }.joinToString(prefix = "[", postfix = "]")
+    val customTokenizer = SupertonicTextTokenizer.fromIndexerJson(customIndexerJson)
+    val customIds = customTokenizer.encode("a", "en-US")
+    assertEquals(1, customIds.size)
+    assertEquals(42L, customIds[0])
+  }
+
+  @Test
+  fun supertonicVoiceStyleAndAudioConfig_parseJsonCleanly() {
+    val styleJson =
+      """
+      {
+        "style_ttl": { "dims": [1, 2, 2], "type": "float32", "data": [[[1.0, 2.0], [3.0, 4.0]]] },
+        "style_dp": { "dims": [1, 1, 3], "type": "float32", "data": [[[0.5, -0.5, 1.5]]] }
+      }
+      """.trimIndent()
+    val style = SupertonicVoiceStyle.parse(styleJson)
+    assertEquals(listOf(1L, 2L, 2L), style.ttlShape.toList())
+    assertEquals(listOf(1.0f, 2.0f, 3.0f, 4.0f), style.ttlData.toList())
+    assertEquals(listOf(1L, 1L, 3L), style.dpShape.toList())
+    assertEquals(listOf(0.5f, -0.5f, 1.5f), style.dpData.toList())
+
+    val cfgJson =
+      """
+      {
+        "ae": { "sample_rate": 44100, "base_chunk_size": 512 },
+        "ttl": { "chunk_compress_factor": 6, "latent_dim": 24 }
+      }
+      """.trimIndent()
+    val cfg = SupertonicAudioConfig.parse(cfgJson)
+    assertEquals(44100, cfg.sampleRate)
+    assertEquals(3072, cfg.chunkSize)
+    assertEquals(144, cfg.fullLatentDim)
   }
 
   @Test

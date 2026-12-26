@@ -22,14 +22,11 @@ import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.util.Log
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.util.Random
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -52,29 +49,108 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 
 private const val TAG = "AGSupertonicTtsEngine"
 
-private val SUPERTONIC_VOICES = listOf("F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5")
+internal val SUPERTONIC_VOICES = listOf("F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5")
 
 private val SUPERTONIC_VOICE_DESCRIPTIONS =
   mapOf(
-    "F1" to "Female 1 (English)",
-    "F2" to "Female 2 (English)",
-    "F3" to "Female 3 (English)",
-    "F4" to "Female 4 (English)",
-    "F5" to "Female 5 (English)",
-    "M1" to "Male 1 (English)",
-    "M2" to "Male 2 (English)",
-    "M3" to "Male 3 (English)",
-    "M4" to "Male 4 (English)",
-    "M5" to "Male 5 (English)",
+    "F1" to "Female 1",
+    "F2" to "Female 2",
+    "F3" to "Female 3",
+    "F4" to "Female 4",
+    "F5" to "Female 5",
+    "M1" to "Male 1",
+    "M2" to "Male 2",
+    "M3" to "Male 3",
+    "M4" to "Male 4",
+    "M5" to "Male 5",
   )
 
+internal data class SupertonicAudioConfig(
+  val sampleRate: Int = 44_100,
+  val baseChunkSize: Int = 512,
+  val chunkCompressFactor: Int = 6,
+  val latentDim: Int = 24,
+) {
+  val chunkSize: Int
+    get() = baseChunkSize * chunkCompressFactor
+
+  val fullLatentDim: Int
+    get() = latentDim * chunkCompressFactor
+
+  companion object {
+    fun parse(jsonText: String): SupertonicAudioConfig {
+      val root = JsonParser.parseString(jsonText).asJsonObject
+      val ae = root.getAsJsonObject("ae")
+      val ttl = root.getAsJsonObject("ttl")
+      return SupertonicAudioConfig(
+        sampleRate = ae?.get("sample_rate")?.asInt ?: 44_100,
+        baseChunkSize = ae?.get("base_chunk_size")?.asInt ?: 512,
+        chunkCompressFactor = ttl?.get("chunk_compress_factor")?.asInt ?: 6,
+        latentDim = ttl?.get("latent_dim")?.asInt ?: 24,
+      )
+    }
+  }
+}
+
+internal class SupertonicVoiceStyle(
+  val ttlData: FloatArray,
+  val ttlShape: LongArray,
+  val dpData: FloatArray,
+  val dpShape: LongArray,
+) {
+  companion object {
+    fun parse(jsonText: String): SupertonicVoiceStyle {
+      val root = JsonParser.parseString(jsonText).asJsonObject
+      val (ttlData, ttlShape) = parseTensorNode(root.getAsJsonObject("style_ttl"))
+      val (dpData, dpShape) = parseTensorNode(root.getAsJsonObject("style_dp"))
+      return SupertonicVoiceStyle(
+        ttlData = ttlData,
+        ttlShape = ttlShape,
+        dpData = dpData,
+        dpShape = dpShape,
+      )
+    }
+
+    private fun parseTensorNode(node: JsonObject): Pair<FloatArray, LongArray> {
+      val dimsArr = node.getAsJsonArray("dims")
+      val shape = LongArray(dimsArr.size()) { i -> dimsArr[i].asLong }
+      val total = shape.fold(1L) { acc, d -> acc * d }.toInt()
+      val flat = FloatArray(total)
+      val dataArr = node.getAsJsonArray("data")
+      val written = flattenInto(dataArr, flat, 0)
+      require(written == total) { "Voice style size mismatch: expected $total, got $written" }
+      return flat to shape
+    }
+
+    private fun flattenInto(arr: JsonArray, out: FloatArray, startIdx: Int): Int {
+      var idx = startIdx
+      if (arr.size() == 0) return idx
+      val first = arr[0]
+      if (first.isJsonArray) {
+        for (i in 0 until arr.size()) {
+          idx = flattenInto(arr[i].asJsonArray, out, idx)
+        }
+      } else {
+        for (i in 0 until arr.size()) {
+          out[idx++] = arr[i].asFloat
+        }
+      }
+      return idx
+    }
+  }
+}
+
 /**
- * On-device neural [TtsService] running `onnx-community/Supertonic-TTS-ONNX` on `onnxruntime-android`
- * (`text_encoder.onnx` + `latent_denoiser.onnx` + `voice_decoder.onnx`), resampling 44.1 kHz
- * output cleanly to [TtsAudioStreamFormat.STANDARD_24KHZ_MONO].
+ * On-device neural [TtsService] running `Supertone/supertonic-3` on `onnxruntime-android`
+ * (`duration_predictor.onnx` + `text_encoder.onnx` + `vector_estimator.onnx` + `vocoder.onnx`),
+ * supporting 31 languages and 10 preset voice styles, resampling 44.1 kHz output cleanly to
+ * [TtsAudioStreamFormat.STANDARD_24KHZ_MONO].
  */
 class SupertonicTtsEngine(
   private val context: Context,
@@ -85,18 +161,22 @@ class SupertonicTtsEngine(
     val dir: File,
     val signatureStamp: Long,
     val env: OrtEnvironment,
+    val durationPredictor: OrtSession,
     val textEncoder: OrtSession,
-    val latentDenoiser: OrtSession,
-    val voiceDecoder: OrtSession,
+    val vectorEstimator: OrtSession,
+    val vocoder: OrtSession,
+    val audioConfig: SupertonicAudioConfig,
     val tokenizer: SupertonicTextTokenizer,
-    val voiceStyles: Map<String, FloatArray>,
+    val voiceStyles: Map<String, SupertonicVoiceStyle>,
+    @Volatile var defaultLanguageCode: String = DEFAULT_TTS_LANGUAGE_CODE,
     @Volatile var defaultVoiceId: String = "F1",
     @Volatile var defaultSpeed: Float = 1.0f,
   ) {
     fun close() {
+      runCatching { durationPredictor.close() }
       runCatching { textEncoder.close() }
-      runCatching { latentDenoiser.close() }
-      runCatching { voiceDecoder.close() }
+      runCatching { vectorEstimator.close() }
+      runCatching { vocoder.close() }
     }
   }
 
@@ -128,13 +208,18 @@ class SupertonicTtsEngine(
             ?: SUPERTONIC_VOICE_DESCRIPTIONS[id]
             ?: id
         }
-      val locales = voices.associateWith { id -> profileVoices[id]?.locale?.ifEmpty { "en-US" } ?: "en-US" }
+      val locales =
+        voices.mapNotNull { id ->
+          val loc = profileVoices[id]?.locale?.takeIf { it.isNotBlank() }
+          loc?.let { id to it }
+        }.toMap()
       return listOf(
         TtsModelMetadata(
           modelId = TtsModelIdentifier.SUPERTONIC_TTS_ONNX,
-          displayName = model?.displayName?.ifEmpty { model.name } ?: "Supertonic TTS (ONNX)",
+          displayName = model?.displayName?.ifEmpty { model.name } ?: "Supertonic 3 TTS (ONNX)",
           engineType = TtsEngineType.SUPERTONIC_ONNX,
-          supportedLanguages = profile?.languages.orEmpty().ifEmpty { listOf("en-US") },
+          supportedLanguages =
+            profile?.languages.orEmpty().ifEmpty { SupertonicTextTokenizer.SUPPORTED_BCP47_LANGUAGES },
           availableVoices = voices,
           voiceDescriptions = descriptions,
           voiceLocales = locales,
@@ -194,8 +279,9 @@ class SupertonicTtsEngine(
           _status.value = TtsServiceStatus.NotDownloaded
           throw TtsServiceError.ModelNotFound(TtsModelIdentifier.SUPERTONIC_TTS_ONNX)
         }
-        val decoderWeights = File(dir, "voice_decoder.onnx_data")
-        val stamp = decoderWeights.lastModified() xor decoderWeights.length()
+        val estimatorFile = File(dir, "vector_estimator.onnx")
+        val stamp = estimatorFile.lastModified() xor estimatorFile.length()
+        val resolvedLang = config.languageCode?.takeIf { it.isNotBlank() }
         val resolvedVoice = config.voiceId?.takeIf { it in SUPERTONIC_VOICES }
         val resolvedSpeed = config.speed?.coerceIn(0.6f, 1.8f)
         val current = prepared
@@ -204,6 +290,7 @@ class SupertonicTtsEngine(
             current.dir.absolutePath == dir.absolutePath &&
             current.signatureStamp == stamp
         ) {
+          if (resolvedLang != null) current.defaultLanguageCode = resolvedLang
           if (resolvedVoice != null) current.defaultVoiceId = resolvedVoice
           if (resolvedSpeed != null) current.defaultSpeed = resolvedSpeed
           if (_status.value !is TtsServiceStatus.Synthesizing) {
@@ -218,18 +305,19 @@ class SupertonicTtsEngine(
           val loaded =
             withContext(ioDispatcher) {
               loadSessions(dir, stamp).apply {
+                if (resolvedLang != null) defaultLanguageCode = resolvedLang
                 if (resolvedVoice != null) defaultVoiceId = resolvedVoice
                 if (resolvedSpeed != null) defaultSpeed = resolvedSpeed
               }.also { synchronized(stateLock) { prepared = it } }
             }
-          Log.i(TAG, "Prepared Supertonic TTS ONNX from ${loaded.dir.absolutePath}")
+          Log.i(TAG, "Prepared Supertonic 3 TTS ONNX from ${loaded.dir.absolutePath}")
           _status.value = TtsServiceStatus.Ready
         } catch (e: CancellationException) {
           withContext(NonCancellable) { releasePreparedLocked() }
           _status.value = TtsServiceStatus.Downloaded
           throw e
         } catch (t: Throwable) {
-          Log.e(TAG, "Failed to initialize Supertonic TTS ONNX", t)
+          Log.e(TAG, "Failed to initialize Supertonic 3 TTS ONNX", t)
           withContext(NonCancellable) { releasePreparedLocked() }
           _status.value = TtsServiceStatus.Failed(t)
           throw TtsServiceError.EngineUnavailable(t.message ?: t.javaClass.simpleName)
@@ -255,11 +343,12 @@ class SupertonicTtsEngine(
         }
       )
     }
+    val requestedLang = config?.languageCode?.takeIf { it.isNotBlank() } ?: loaded.defaultLanguageCode
     val requestedVoice = config?.voiceId?.takeIf { it in loaded.voiceStyles } ?: loaded.defaultVoiceId
     val speed = (config?.speed ?: loaded.defaultSpeed).coerceIn(0.6f, 1.8f)
 
-    val clauses = groupClauses(clean)
-    if (clauses.isEmpty()) {
+    val chunks = SupertonicTextTokenizer.chunkText(clean, requestedLang)
+    if (chunks.isEmpty()) {
       return TtsOutput.AudioStream(emptyFlow())
     }
 
@@ -287,26 +376,36 @@ class SupertonicTtsEngine(
                 )
               }
               _status.value = TtsServiceStatus.Synthesizing
-              val resampler = StreamingAudioResampler(SOURCE_SAMPLE_RATE_HZ, 24_000)
+              val audioConfig = loaded.audioConfig
+              val resampler = StreamingAudioResampler(audioConfig.sampleRate, 24_000)
               val style = loaded.voiceStyles.getValue(requestedVoice)
               val rng = Random()
-              for (clause in clauses) {
+              val silenceBetweenChunks =
+                FloatArray((SILENCE_BETWEEN_CHUNKS_SEC * audioConfig.sampleRate).toInt())
+              var emittedAny = false
+
+              for (chunk in chunks) {
                 currentCoroutineContext().ensureActive()
                 if (cancelledFlag.get()) throw CancellationException("Supertonic TTS stopped")
-                val inputIds = loaded.tokenizer.encode(clause)
-                if (inputIds.isEmpty()) continue
+                val textIds = loaded.tokenizer.encode(chunk, requestedLang)
+                if (textIds.isEmpty()) continue
                 val floatSamples =
-                  synthesizeClause(
+                  synthesizeChunk(
                     loaded = loaded,
-                    inputIds = inputIds,
+                    textIds = textIds,
                     style = style,
                     speed = speed,
                     rng = rng,
                     cancelled = cancelledFlag,
                   )
                 if (floatSamples.isNotEmpty()) {
+                  if (emittedAny && silenceBetweenChunks.isNotEmpty()) {
+                    val gapBytes = resampler.processChunk(silenceBetweenChunks)
+                    if (gapBytes.isNotEmpty()) emit(gapBytes)
+                  }
                   val pcmBytes = resampler.processChunk(floatSamples)
                   if (pcmBytes.isNotEmpty()) emit(pcmBytes)
+                  emittedAny = true
                 }
               }
               val tailBytes = resampler.flush()
@@ -331,90 +430,103 @@ class SupertonicTtsEngine(
     return TtsOutput.AudioStream(flow = pcmFlow)
   }
 
-  private fun synthesizeClause(
+  private fun synthesizeChunk(
     loaded: PreparedSupertonic,
-    inputIds: LongArray,
-    style: FloatArray,
+    textIds: LongArray,
+    style: SupertonicVoiceStyle,
     speed: Float,
     rng: Random,
     cancelled: AtomicBoolean,
   ): FloatArray {
     val env = loaded.env
-    val seqLen = inputIds.size
-    val attnMask = LongArray(seqLen) { 1L }
-    val styleFrames = (style.size / STYLE_DIM).toLong()
-    val inputShape = longArrayOf(1L, seqLen.toLong())
-    val styleShape = longArrayOf(1L, styleFrames, STYLE_DIM.toLong())
+    val cfg = loaded.audioConfig
+    val seqLen = textIds.size
+    val textMask = FloatArray(seqLen) { 1.0f }
 
-    var hiddenData = FloatArray(0)
-    var hiddenShape = longArrayOf(1L, seqLen.toLong(), 128L)
-    var durationSeconds = 0f
+    val textIdsShape = longArrayOf(1L, seqLen.toLong())
+    val textMaskShape = longArrayOf(1L, 1L, seqLen.toLong())
 
-    OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), inputShape).use { idsTensor ->
-      OnnxTensor.createTensor(env, LongBuffer.wrap(attnMask), inputShape).use { maskTensor ->
-        OnnxTensor.createTensor(env, FloatBuffer.wrap(style), styleShape).use { styleTensor ->
-          val encInputs =
-            mapOf(
-              "input_ids" to idsTensor,
-              "attention_mask" to maskTensor,
-              "style" to styleTensor,
-            )
-          loaded.textEncoder.run(encInputs).use { encOut ->
-            val hiddenTensor = encOut.get(0) as OnnxTensor
-            hiddenShape = hiddenTensor.info.shape
-            hiddenData = hiddenTensor.floatBuffer.toFloatArray()
-            val durTensor = encOut.get(1) as OnnxTensor
-            durationSeconds = durTensor.floatBuffer.get(0)
-          }
+    OnnxTensor.createTensor(env, LongBuffer.wrap(textIds), textIdsShape).use { idsTensor ->
+      OnnxTensor.createTensor(env, FloatBuffer.wrap(textMask), textMaskShape).use { textMaskTensor ->
+        OnnxTensor.createTensor(env, FloatBuffer.wrap(style.dpData), style.dpShape).use { dpStyleTensor ->
+          OnnxTensor.createTensor(env, FloatBuffer.wrap(style.ttlData), style.ttlShape).use { ttlStyleTensor ->
+            val durationSeconds =
+              loaded.durationPredictor
+                .run(
+                  mapOf(
+                    "text_ids" to idsTensor,
+                    "style_dp" to dpStyleTensor,
+                    "text_mask" to textMaskTensor,
+                  )
+                )
+                .use { dpOut ->
+                  ((dpOut.get(0) as OnnxTensor).floatBuffer.get(0) / speed).coerceAtLeast(0.05f)
+                }
 
-          val durationSamples = ceil((durationSeconds / speed) * SOURCE_SAMPLE_RATE_HZ).toLong().coerceAtLeast(LATENT_SIZE.toLong())
-          val maxLen = ((durationSamples + LATENT_SIZE - 1L) / LATENT_SIZE.toLong()).toInt().coerceAtLeast(1)
-          val latentChannels = LATENT_DIM * CHUNK_COMPRESS_FACTOR
-          val latentMask = LongArray(maxLen) { 1L }
-          var latents = FloatArray(latentChannels * maxLen) { rng.nextGaussian().toFloat() }
+            if (cancelled.get()) throw CancellationException("Supertonic TTS stopped")
 
-          val latentShape = longArrayOf(1L, latentChannels.toLong(), maxLen.toLong())
-          val latentMaskShape = longArrayOf(1L, maxLen.toLong())
-          val scalarShape = longArrayOf(1L)
-          val stepsArray = floatArrayOf(DEFAULT_DENOISE_STEPS.toFloat())
+            loaded.textEncoder
+              .run(
+                mapOf(
+                  "text_ids" to idsTensor,
+                  "style_ttl" to ttlStyleTensor,
+                  "text_mask" to textMaskTensor,
+                )
+              )
+              .use { textEncOut ->
+                val textEmbTensor = textEncOut.get(0) as OnnxTensor
 
-          OnnxTensor.createTensor(env, FloatBuffer.wrap(hiddenData), hiddenShape).use { encHiddenTensor ->
-            OnnxTensor.createTensor(env, LongBuffer.wrap(latentMask), latentMaskShape).use { latMaskTensor ->
-              OnnxTensor.createTensor(env, FloatBuffer.wrap(stepsArray), scalarShape).use { stepsTensor ->
-                for (step in 0 until DEFAULT_DENOISE_STEPS) {
-                  if (cancelled.get()) throw CancellationException("Supertonic TTS stopped")
-                  val timestepArray = floatArrayOf(step.toFloat())
-                  OnnxTensor.createTensor(env, FloatBuffer.wrap(latents), latentShape).use { latTensor ->
-                    OnnxTensor.createTensor(env, FloatBuffer.wrap(timestepArray), scalarShape).use { tsTensor ->
-                      val denoiseInputs =
-                        mapOf(
-                          "noisy_latents" to latTensor,
-                          "latent_mask" to latMaskTensor,
-                          "style" to styleTensor,
-                          "encoder_outputs" to encHiddenTensor,
-                          "attention_mask" to maskTensor,
-                          "timestep" to tsTensor,
-                          "num_inference_steps" to stepsTensor,
-                        )
-                      loaded.latentDenoiser.run(denoiseInputs).use { denoiseOut ->
-                        val outTensor = denoiseOut.get(0) as OnnxTensor
-                        latents = outTensor.floatBuffer.toFloatArray()
+                val chunkSize = cfg.chunkSize
+                val wavLenLong = (durationSeconds * cfg.sampleRate).toLong().coerceAtLeast(chunkSize.toLong())
+                val latentLen = ((wavLenLong + chunkSize - 1L) / chunkSize.toLong()).toInt().coerceAtLeast(1)
+                val latentChannels = cfg.fullLatentDim
+
+                var xt = FloatArray(latentChannels * latentLen) { rng.nextGaussian().toFloat() }
+                val latentMask = FloatArray(latentLen) { 1.0f }
+
+                val latentShape = longArrayOf(1L, latentChannels.toLong(), latentLen.toLong())
+                val latentMaskShape = longArrayOf(1L, 1L, latentLen.toLong())
+                val scalarShape = longArrayOf(1L)
+                val totalStepArr = floatArrayOf(DEFAULT_DENOISE_STEPS.toFloat())
+
+                OnnxTensor.createTensor(env, FloatBuffer.wrap(latentMask), latentMaskShape).use { latMaskTensor ->
+                  OnnxTensor.createTensor(env, FloatBuffer.wrap(totalStepArr), scalarShape).use { totalStepTensor ->
+                    for (step in 0 until DEFAULT_DENOISE_STEPS) {
+                      if (cancelled.get()) throw CancellationException("Supertonic TTS stopped")
+                      val curStepArr = floatArrayOf(step.toFloat())
+                      OnnxTensor.createTensor(env, FloatBuffer.wrap(xt), latentShape).use { noisyLatentTensor ->
+                        OnnxTensor.createTensor(env, FloatBuffer.wrap(curStepArr), scalarShape).use { curStepTensor ->
+                          loaded.vectorEstimator
+                            .run(
+                              mapOf(
+                                "noisy_latent" to noisyLatentTensor,
+                                "text_emb" to textEmbTensor,
+                                "style_ttl" to ttlStyleTensor,
+                                "latent_mask" to latMaskTensor,
+                                "text_mask" to textMaskTensor,
+                                "current_step" to curStepTensor,
+                                "total_step" to totalStepTensor,
+                              )
+                            )
+                            .use { estOut ->
+                              xt = (estOut.get(0) as OnnxTensor).floatBuffer.toFloatArray()
+                            }
+                        }
                       }
                     }
                   }
                 }
-              }
-            }
-          }
 
-          if (cancelled.get()) throw CancellationException("Supertonic TTS stopped")
-          OnnxTensor.createTensor(env, FloatBuffer.wrap(latents), latentShape).use { finalLatentsTensor ->
-            loaded.voiceDecoder.run(mapOf("latents" to finalLatentsTensor)).use { decOut ->
-              val wavTensor = decOut.get(0) as OnnxTensor
-              val rawWav = wavTensor.floatBuffer.toFloatArray()
-              val expectedLen = (maxLen * LATENT_SIZE).coerceAtMost(rawWav.size)
-              return rawWav.copyOf(expectedLen)
-            }
+                if (cancelled.get()) throw CancellationException("Supertonic TTS stopped")
+                OnnxTensor.createTensor(env, FloatBuffer.wrap(xt), latentShape).use { finalLatentTensor ->
+                  loaded.vocoder.run(mapOf("latent" to finalLatentTensor)).use { vocOut ->
+                    val rawWav = (vocOut.get(0) as OnnxTensor).floatBuffer.toFloatArray()
+                    val targetSamples =
+                      (durationSeconds * cfg.sampleRate).toInt().coerceIn(0, rawWav.size)
+                    return if (targetSamples == rawWav.size) rawWav else rawWav.copyOf(targetSamples)
+                  }
+                }
+              }
           }
         }
       }
@@ -429,26 +541,6 @@ class SupertonicTtsEngine(
     return arr
   }
 
-  private fun groupClauses(text: String, maxChars: Int = 180): List<String> {
-    val clauses = TtsTextNormalizer.splitIntoClauses(text)
-    if (clauses.isEmpty()) return listOf(text)
-    val grouped = mutableListOf<String>()
-    val current = StringBuilder()
-    for (clause in clauses) {
-      if (current.isEmpty()) {
-        current.append(clause)
-      } else if (current.length + 1 + clause.length <= maxChars) {
-        current.append(' ').append(clause)
-      } else {
-        grouped.add(current.toString())
-        current.clear()
-        current.append(clause)
-      }
-    }
-    if (current.isNotEmpty()) grouped.add(current.toString())
-    return grouped
-  }
-
   private fun loadSessions(dir: File, stamp: Long): PreparedSupertonic {
     val env = OrtEnvironment.getEnvironment()
     val opts =
@@ -456,44 +548,42 @@ class SupertonicTtsEngine(
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
       }
+    var dpSession: OrtSession? = null
     var textEnc: OrtSession? = null
-    var denoiser: OrtSession? = null
-    var decoder: OrtSession? = null
+    var vectorEst: OrtSession? = null
+    var vocoder: OrtSession? = null
     try {
+      dpSession = env.createSession(File(dir, "duration_predictor.onnx").absolutePath, opts)
       textEnc = env.createSession(File(dir, "text_encoder.onnx").absolutePath, opts)
-      denoiser = env.createSession(File(dir, "latent_denoiser.onnx").absolutePath, opts)
-      decoder = env.createSession(File(dir, "voice_decoder.onnx").absolutePath, opts)
-      val tokenizer = SupertonicTextTokenizer.load(File(dir, "tokenizer.json"))
+      vectorEst = env.createSession(File(dir, "vector_estimator.onnx").absolutePath, opts)
+      vocoder = env.createSession(File(dir, "vocoder.onnx").absolutePath, opts)
+      val audioConfig = SupertonicAudioConfig.parse(File(dir, "tts.json").readText(Charsets.UTF_8))
+      val tokenizer = SupertonicTextTokenizer.load(File(dir, "unicode_indexer.json"))
       val voiceStyles =
         SUPERTONIC_VOICES.associateWith { voiceId ->
-          readFloat32LittleEndian(File(dir, "$voiceId.bin"))
+          SupertonicVoiceStyle.parse(File(dir, "$voiceId.json").readText(Charsets.UTF_8))
         }
       return PreparedSupertonic(
         dir = dir,
         signatureStamp = stamp,
         env = env,
+        durationPredictor = dpSession,
         textEncoder = textEnc,
-        latentDenoiser = denoiser,
-        voiceDecoder = decoder,
+        vectorEstimator = vectorEst,
+        vocoder = vocoder,
+        audioConfig = audioConfig,
         tokenizer = tokenizer,
         voiceStyles = voiceStyles,
       )
     } catch (t: Throwable) {
+      runCatching { dpSession?.close() }
       runCatching { textEnc?.close() }
-      runCatching { denoiser?.close() }
-      runCatching { decoder?.close() }
+      runCatching { vectorEst?.close() }
+      runCatching { vocoder?.close() }
       throw t
     } finally {
       runCatching { opts.close() }
     }
-  }
-
-  private fun readFloat32LittleEndian(file: File): FloatArray {
-    val bytes = file.readBytes()
-    val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-    val floats = FloatArray(bytes.size / 4)
-    buf.get(floats)
-    return floats
   }
 
   override fun pause() {}
@@ -544,23 +634,17 @@ class SupertonicTtsEngine(
     )
 
   companion object {
-    private const val SOURCE_SAMPLE_RATE_HZ = 44_100
-    private const val BASE_CHUNK_SIZE = 512
-    private const val CHUNK_COMPRESS_FACTOR = 6
-    private const val LATENT_DIM = 24
-    private const val STYLE_DIM = 128
-    private const val LATENT_SIZE = BASE_CHUNK_SIZE * CHUNK_COMPRESS_FACTOR
     private const val DEFAULT_DENOISE_STEPS = 5
+    private const val SILENCE_BETWEEN_CHUNKS_SEC = 0.25f
 
     internal val REQUIRED_FILES: List<String> =
       listOf(
-        "text_encoder.onnx_data",
-        "latent_denoiser.onnx",
-        "latent_denoiser.onnx_data",
-        "voice_decoder.onnx",
-        "voice_decoder.onnx_data",
-        "tokenizer.json",
-      ) + SUPERTONIC_VOICES.map { "$it.bin" }
+        "text_encoder.onnx",
+        "vector_estimator.onnx",
+        "vocoder.onnx",
+        "tts.json",
+        "unicode_indexer.json",
+      ) + SUPERTONIC_VOICES.map { "$it.json" }
 
     private val DEFAULT_ENGINE_DISPATCHER =
       Executors.newSingleThreadExecutor { r ->

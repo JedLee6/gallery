@@ -253,6 +253,9 @@ internal class MingCoreEngine(
     val rng = Random(seed)
     val decoder = Decoder(onPcm)
     val feed = DecoderFeed(decoder).also { it.start(decExec) }
+    val tStart = System.nanoTime()
+    var stepsRun = 0
+    var stopped = false
     val flow = graphs.getValue("flow")
     val agg = graphs.getValue("agg")
     try {
@@ -271,9 +274,14 @@ internal class MingCoreEngine(
           System.arraycopy(vv, gi * 64, pv, gi * slot + pos * 64, 64)
         }
         val logits = stopHead.logits(z)
+        check(!logits[0].isNaN() && !logits[1].isNaN()) {
+          "Ming LM produced non-finite stop logits at step $step"
+        }
         val latent = flow.call("flow", arrayOf(z, hist, noise, temb))[0]!!
         val (stop, _) = MingHostMath.stopDecision(logits[0], logits[1], step)
         val last = stop || step == maxSteps - 1
+        stepsRun = step + 1
+        if (stop) stopped = true
         feed.add(latent)
         if (last) feed.end()
         if (stop) break
@@ -283,6 +291,12 @@ internal class MingCoreEngine(
         }
       }
       feed.await()
+      val elapsedMs = (System.nanoTime() - tStart) / 1e6
+      Log.i(
+        TAG,
+        "Ming fragment synthesized: promptLen=$promptLen, steps=$stepsRun, stop=$stopped, " +
+          "elapsed=${"%.0f".format(elapsedMs)} ms",
+      )
     } catch (t: Throwable) {
       feed.abort()
       throw t

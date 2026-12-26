@@ -163,12 +163,14 @@ class ModelAllowlistBundledModelsTest {
     assertEquals("ming_3_0_tts_0_5b", mingTtsModel.ttsProfile?.engineModelId)
     assertEquals(11, mingTtsModel.downloadInfo.extraDataFiles.size)
 
-    val supertonicTts = byName["Supertonic TTS (ONNX)"]
+    val supertonicTts = byName["Supertonic 3 TTS (ONNX)"]
     assertNotNull(supertonicTts)
     val supertonicModel = supertonicTts!!.toModel(soc = "")!!
     assertEquals(ModelType.TTS, supertonicModel.modelType)
+    assertEquals("Supertone/supertonic-3", supertonicTts.modelId)
     assertEquals("supertonic_tts_onnx", supertonicModel.ttsProfile?.engineModelId)
-    assertEquals(16, supertonicModel.downloadInfo.extraDataFiles.size)
+    assertEquals(31, supertonicModel.ttsProfile?.languages?.size)
+    assertEquals(15, supertonicModel.downloadInfo.extraDataFiles.size)
 
     val paddle = byName["PaddleOCR-VL-1.6"]
     assertNotNull(paddle)
@@ -239,7 +241,7 @@ class ModelAllowlistBundledModelsTest {
     assertTrue(names.contains("Qwen3.5-0.8B-VL"))
     assertTrue(names.contains("Qwen3.5-4B"))
     assertTrue(names.contains("Ming-3.0-tts-0.5B (TTS)"))
-    assertTrue(names.contains("Supertonic TTS (ONNX)"))
+    assertTrue(names.contains("Supertonic 3 TTS (ONNX)"))
     // Same modelId as Qwen3.5-2B, different modelFile -> still preserved cleanly.
     assertTrue(names.contains("Qwen3.5-2B-VL"))
     assertTrue(names.contains("PaddleOCR-VL-1.6"))
