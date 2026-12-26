@@ -41,7 +41,11 @@ const val XLT_TTS_MODEL_SECTION_ID = "tts"
  * recognizer and single-language models are never offered.
  */
 internal fun isXrLanguageTeacherAsrModel(model: Model): Boolean {
-  if (model.modelType != ModelType.ASR || AsrModelIdentifier.isSystemEngine(model.modelId)) {
+  if (
+    model.modelType != ModelType.ASR ||
+      !model.visibleInLiveFeatures ||
+      AsrModelIdentifier.isSystemEngine(model.modelId)
+  ) {
     return false
   }
   val languages = AsrModelRegistry.supportedLanguages(model)
@@ -54,7 +58,7 @@ internal fun isXrLanguageTeacherAsrModel(model: Model): Boolean {
  * one native language and one target language to learn.
  */
 internal fun isXrLanguageTeacherTtsModel(model: Model): Boolean {
-  if (model.modelType != ModelType.TTS) {
+  if (model.modelType != ModelType.TTS || !model.visibleInLiveFeatures) {
     return false
   }
   val engineId = model.ttsProfile?.engineModelId?.ifEmpty { null } ?: model.name

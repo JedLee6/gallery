@@ -67,7 +67,7 @@ internal fun buildSupplementaryCard(
   defaultChoice: SpeechDefaultChoice?,
   voices: List<TtsVoice>,
 ): SupplementaryModelCardUiState? {
-  if (state is SpeechModelState.Hidden) {
+  if (!isSpeechModelVisible(model = model, speechState = state, downloadStatus = null)) {
     return null
   }
   val card =

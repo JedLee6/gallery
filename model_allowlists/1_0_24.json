@@ -9,7 +9,10 @@
       "commitHash": "6e5c4f1e395deb959c494953478fa5cec4b8008f",
       "llmSupportImage": true,
       "llmSupportAudio": true,
-      "capabilities": ["llm_thinking", "speculative_decoding"],
+      "capabilities": [
+        "llm_thinking",
+        "speculative_decoding"
+      ],
       "defaultConfig": {
         "topK": 64,
         "topP": 0.95,
@@ -34,8 +37,17 @@
         "llm_ask_audio"
       ],
       "capabilityToTaskTypes": {
-        "llm_thinking": ["llm_chat", "llm_ask_image", "llm_ask_audio"],
-        "speculative_decoding": ["llm_chat", "llm_ask_image", "llm_ask_audio", "llm_prompt_lab"]
+        "llm_thinking": [
+          "llm_chat",
+          "llm_ask_image",
+          "llm_ask_audio"
+        ],
+        "speculative_decoding": [
+          "llm_chat",
+          "llm_ask_image",
+          "llm_ask_audio",
+          "llm_prompt_lab"
+        ]
       },
       "updatableModelFiles": [
         {
@@ -54,7 +66,10 @@
       "commitHash": "28299f30ee4d43294517a4ac93abd6163412f07f",
       "llmSupportImage": true,
       "llmSupportAudio": true,
-      "capabilities": ["llm_thinking", "speculative_decoding"],
+      "capabilities": [
+        "llm_thinking",
+        "speculative_decoding"
+      ],
       "defaultConfig": {
         "topK": 64,
         "topP": 0.95,
@@ -79,8 +94,17 @@
         "llm_ask_audio"
       ],
       "capabilityToTaskTypes": {
-        "llm_thinking": ["llm_chat", "llm_ask_image", "llm_ask_audio"],
-        "speculative_decoding": ["llm_chat", "llm_ask_image", "llm_ask_audio", "llm_prompt_lab"]
+        "llm_thinking": [
+          "llm_chat",
+          "llm_ask_image",
+          "llm_ask_audio"
+        ],
+        "speculative_decoding": [
+          "llm_chat",
+          "llm_ask_image",
+          "llm_ask_audio",
+          "llm_prompt_lab"
+        ]
       },
       "updatableModelFiles": [
         {
@@ -91,118 +115,80 @@
       "updateInfo": "The updated model now leverages Gemma 4's built-in Multi Token Prediction (MTP) for faster decode on select workloads. You can enable or disable MTP using a new toggle in chat configuration."
     },
     {
-      "name": "Gemma-4-12B-it",
-      "modelId": "litert-community/gemma-4-12B-it-litert-lm",
-      "modelFile": "gemma-4-12B-it.litertlm",
-      "description": "A variant of Gemma 4 12B ready for deployment using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/docs/api/kotlin/getting_started.md). It supports text, vision, and audio input, as well as Multi-Token Prediction (MTP), with up to 32K context length.",
-      "sizeInBytes": 6883278368,
-      "commitHash": "605165c0f60f56592983fdf2a4a46af608ff37a0",
+      "name": "Gemma-3n-E2B-it",
+      "modelId": "google/gemma-3n-E2B-it-litert-lm",
+      "modelFile": "gemma-3n-E2B-it-int4.litertlm",
+      "description": "A variant of [Gemma 3n E2B](https://ai.google.dev/gemma/docs/gemma-3n) ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/kotlin/README.md). It supports text, vision, and audio input, with 4096 context length.",
+      "sizeInBytes": 3655827456,
+      "minDeviceMemoryInGb": 8,
+      "commitHash": "ba9ca88da013b537b6ed38108be609b8db1c3a16",
       "llmSupportImage": true,
       "llmSupportAudio": true,
-      "capabilities": ["llm_thinking", "speculative_decoding"],
       "defaultConfig": {
         "topK": 64,
         "topP": 0.95,
         "temperature": 1.0,
-        "maxContextLength": 32000,
-        "maxTokens": 4000,
-        "accelerators": "gpu,cpu",
-        "visionAccelerator": "gpu"
+        "maxTokens": 4096,
+        "accelerators": "cpu,gpu"
       },
       "taskTypes": [
         "llm_chat",
         "llm_prompt_lab",
-        "llm_agent_chat",
         "llm_ask_image",
         "llm_ask_audio"
       ],
-      "capabilityToTaskTypes": {
-        "llm_thinking": ["llm_chat", "llm_ask_image", "llm_ask_audio"],
-        "speculative_decoding": ["llm_chat", "llm_ask_image", "llm_ask_audio", "llm_prompt_lab"]
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/gemma-4-12B-it-litert-lm"
+      "bestForTaskTypes": [
+        "llm_ask_image",
+        "llm_ask_audio"
+      ]
     },
     {
-      "name": "Gemma-4-26B-A4B-it",
-      "modelId": "litert-community/gemma-4-26B-A4B-it-litert-lm",
-      "modelFile": "gemma-4-26B-A4B-it.litertlm",
-      "description": "Gemma 4 26B (A4B) Mixture-of-Experts model ready for deployment using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/docs/api/kotlin/getting_started.md), with 4B active parameters per token. Supports text, vision input, and Multi-Token Prediction (MTP) on high-memory devices.",
-      "sizeInBytes": 16906960896,
-      "commitHash": "788bd329d7d49457da2750fc83897fb99abce641",
+      "name": "Gemma-3n-E4B-it",
+      "modelId": "google/gemma-3n-E4B-it-litert-lm",
+      "modelFile": "gemma-3n-E4B-it-int4.litertlm",
+      "description": "A variant of [Gemma 3n E4B](https://ai.google.dev/gemma/docs/gemma-3n) ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/kotlin/README.md). It supports text, vision, and audio input, with 4096 context length.",
+      "sizeInBytes": 4919541760,
+      "minDeviceMemoryInGb": 12,
+      "commitHash": "297ed75955702dec3503e00c2c2ecbbf475300bc",
       "llmSupportImage": true,
-      "llmSupportAudio": false,
-      "capabilities": ["llm_thinking", "speculative_decoding"],
+      "llmSupportAudio": true,
       "defaultConfig": {
         "topK": 64,
         "topP": 0.95,
         "temperature": 1.0,
-        "maxContextLength": 32000,
-        "maxTokens": 4000,
-        "accelerators": "gpu,cpu",
-        "visionAccelerator": "gpu"
+        "maxTokens": 4096,
+        "accelerators": "cpu,gpu"
       },
       "taskTypes": [
         "llm_chat",
         "llm_prompt_lab",
-        "llm_agent_chat",
-        "llm_ask_image"
-      ],
-      "capabilityToTaskTypes": {
-        "llm_thinking": ["llm_chat", "llm_ask_image"],
-        "speculative_decoding": ["llm_chat", "llm_ask_image", "llm_prompt_lab"]
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/gemma-4-26B-A4B-it-litert-lm"
+        "llm_ask_image",
+        "llm_ask_audio"
+      ]
     },
     {
-      "name": "Qwen3.5-0.8B-VL",
-      "modelId": "litert-community/Qwen3.5-0.8B",
-      "modelFile": "Qwen3.5-0.8B-VL_int8.litertlm",
-      "description": "Qwen3.5-0.8B multimodal vision-language model quantized to int8 for LiteRT-LM. Supports text and one 512x512 image per turn with a 4096-token context window.",
-      "sizeInBytes": 1303724032,
+      "name": "Gemma3-1B-IT",
+      "modelId": "litert-community/Gemma3-1B-IT",
+      "modelFile": "gemma3-1b-it-int4.litertlm",
+      "description": "A variant of [google/Gemma-3-1B-IT](https://huggingface.co/google/Gemma-3-1B-IT) with 4-bit quantization ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/kotlin/README.md).",
+      "sizeInBytes": 584417280,
       "minDeviceMemoryInGb": 6,
-      "commitHash": "425f6cc475e0144a0aff276beb00f46a5b0218a8",
-      "llmSupportImage": true,
-      "llmSupportAudio": false,
-      "llmMaxImageCount": 1,
+      "commitHash": "42d538a932e8d5b12e6b3b455f5572560bd60b2c",
       "defaultConfig": {
-        "topK": 20,
-        "topP": 0.8,
-        "temperature": 0.7,
-        "maxTokens": 4096,
-        "accelerators": "cpu,gpu",
-        "visionAccelerator": "cpu"
-      },
-      "taskTypes": [
-        "llm_chat",
-        "llm_prompt_lab",
-        "llm_agent_chat",
-        "llm_ask_image"
-      ],
-      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3.5-0.8B"
-    },
-    {
-      "name": "Qwen3.5-0.8B",
-      "modelId": "litert-community/Qwen3.5-0.8B",
-      "modelFile": "Qwen3.5-0.8B_int8_fast_prefill_gpu_composite_v0200.litertlm",
-      "description": "Qwen3.5-0.8B ultra-compact hybrid GatedDeltaNet text model optimized for LiteRT-LM v0.20+ GPU execution and 4096-token context.",
-      "sizeInBytes": 888635392,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "425f6cc475e0144a0aff276beb00f46a5b0218a8",
-      "llmSupportImage": false,
-      "llmSupportAudio": false,
-      "defaultConfig": {
-        "topK": 20,
-        "topP": 1.0,
+        "topK": 64,
+        "topP": 0.95,
         "temperature": 1.0,
-        "maxTokens": 4096,
+        "maxTokens": 1024,
         "accelerators": "gpu,cpu"
       },
       "taskTypes": [
         "llm_chat",
-        "llm_prompt_lab",
-        "llm_agent_chat"
+        "llm_prompt_lab"
       ],
-      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3.5-0.8B"
+      "bestForTaskTypes": [
+        "llm_chat",
+        "llm_prompt_lab"
+      ]
     },
     {
       "name": "Qwen3.5-2B-VL",
@@ -265,7 +251,9 @@
       "commitHash": "3c1d090db031d567990d88497415f418b5e827e4",
       "llmSupportImage": false,
       "llmSupportAudio": false,
-      "capabilities": ["llm_thinking"],
+      "capabilities": [
+        "llm_thinking"
+      ],
       "defaultConfig": {
         "topK": 20,
         "topP": 1.0,
@@ -279,620 +267,12 @@
         "llm_agent_chat"
       ],
       "capabilityToTaskTypes": {
-        "llm_thinking": ["llm_chat", "llm_prompt_lab"]
+        "llm_thinking": [
+          "llm_chat",
+          "llm_prompt_lab"
+        ]
       },
       "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3.5-4B"
-    },
-    {
-      "name": "PaddleOCR-VL-1.6",
-      "modelId": "litert-community/PaddleOCR-VL-1.6",
-      "modelFile": "PaddleOCR-VL-1.6.litertlm",
-      "description": "PaddleOCR-VL-1.6 (0.9B) document parsing & text spotting vision-language model supporting 109 languages with grounded box localization (fp16 decoder + int8 vision encoder, 560x560 input, 4096 context).",
-      "sizeInBytes": 1390542848,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "e90af8da87ceb3595aa089d34baa56219780076f",
-      "llmSupportImage": true,
-      "llmSupportAudio": false,
-      "llmMaxImageCount": 1,
-      "defaultConfig": {
-        "topK": 1,
-        "topP": 1.0,
-        "temperature": 0.0,
-        "maxTokens": 4096,
-        "accelerators": "gpu,cpu",
-        "visionAccelerator": "gpu"
-      },
-      "taskTypes": [
-        "llm_offline_lens"
-      ],
-      "bestForTaskTypes": [
-        "llm_offline_lens"
-      ],
-      "learnMoreUrl": "https://huggingface.co/litert-community/PaddleOCR-VL-1.6"
-    },
-    {
-      "name": "PaddleOCR-VL-1.6 (INT8)",
-      "modelId": "litert-community/PaddleOCR-VL-1.6",
-      "modelFile": "PaddleOCR-VL-1.6_decoder_int8.litertlm",
-      "description": "Compact INT8-decoder variant of PaddleOCR-VL-1.6 (0.9B) for faster CPU/GPU decoding and lower RAM usage across 109 languages.",
-      "sizeInBytes": 1040351232,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "e90af8da87ceb3595aa089d34baa56219780076f",
-      "llmSupportImage": true,
-      "llmSupportAudio": false,
-      "llmMaxImageCount": 1,
-      "defaultConfig": {
-        "topK": 1,
-        "topP": 1.0,
-        "temperature": 0.0,
-        "maxTokens": 4096,
-        "accelerators": "gpu,cpu",
-        "visionAccelerator": "gpu"
-      },
-      "taskTypes": [
-        "llm_offline_lens"
-      ],
-      "learnMoreUrl": "https://huggingface.co/litert-community/PaddleOCR-VL-1.6"
-    },
-    {
-      "name": "PP-OCRv6_small",
-      "modelId": "PaddlePaddle/PP-OCRv6_small_rec_onnx",
-      "modelFile": "inference.onnx",
-      "description": "Official Android-Ready PP-OCRv6 Small (7.7M ONNX) high-speed two-stage detector + recognizer supporting 50 languages cleanly via ONNX Runtime.",
-      "sizeInBytes": 21159378,
-      "commitHash": "b8f84f0b80c529de40b4fbb3544b84fa7233a513",
-      "llmSupportImage": true,
-      "llmSupportAudio": false,
-      "extraDataFiles": [
-        {
-          "name": "PP-OCRv6_small detector & configs",
-          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx?download=true",
-          "downloadFileName": "det.onnx",
-          "sizeInBytes": 9880512,
-          "targetTaskTypes": ["llm_offline_lens"]
-        },
-        {
-          "name": "detection config YAML",
-          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.yml?download=true",
-          "downloadFileName": "det.yml",
-          "sizeInBytes": 885,
-          "targetTaskTypes": ["llm_offline_lens"]
-        },
-        {
-          "name": "recognition dictionary YAML",
-          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml?download=true",
-          "downloadFileName": "rec.yml",
-          "sizeInBytes": 150579,
-          "targetTaskTypes": ["llm_offline_lens"]
-        }
-      ],
-      "defaultConfig": {
-        "accelerators": "cpu"
-      },
-      "taskTypes": [
-        "llm_offline_lens"
-      ],
-      "learnMoreUrl": "https://huggingface.co/collections/PaddlePaddle/pp-ocrv6"
-    },
-    {
-      "name": "PP-OCRv6_tiny",
-      "modelId": "PaddlePaddle/PP-OCRv6_tiny_rec_onnx",
-      "modelFile": "inference.onnx",
-      "description": "Official Android-Ready PP-OCRv6 Tiny (1.5M ONNX) ultra-lightweight low-latency detector + recognizer (~6.3 MB total across 49 languages) via ONNX Runtime.",
-      "sizeInBytes": 4462639,
-      "commitHash": "2612ab37152ae0a677521bae4e1e3d4fb4cf7c30",
-      "llmSupportImage": true,
-      "llmSupportAudio": false,
-      "extraDataFiles": [
-        {
-          "name": "PP-OCRv6_tiny detector & configs",
-          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/2ba1506c0380b8f0b03dd142459aac66d4421f6c/inference.onnx?download=true",
-          "downloadFileName": "det.onnx",
-          "sizeInBytes": 1780590,
-          "targetTaskTypes": ["llm_offline_lens"]
-        },
-        {
-          "name": "detection config YAML",
-          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/2ba1506c0380b8f0b03dd142459aac66d4421f6c/inference.yml?download=true",
-          "downloadFileName": "det.yml",
-          "sizeInBytes": 883,
-          "targetTaskTypes": ["llm_offline_lens"]
-        },
-        {
-          "name": "recognition dictionary YAML",
-          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/2612ab37152ae0a677521bae4e1e3d4fb4cf7c30/inference.yml?download=true",
-          "downloadFileName": "rec.yml",
-          "sizeInBytes": 55571,
-          "targetTaskTypes": ["llm_offline_lens"]
-        }
-      ],
-      "defaultConfig": {
-        "accelerators": "cpu"
-      },
-      "taskTypes": [
-        "llm_offline_lens"
-      ],
-      "learnMoreUrl": "https://huggingface.co/collections/PaddlePaddle/pp-ocrv6"
-    },
-    {
-      "name": "PP-OCRv6_medium",
-      "modelId": "PaddlePaddle/PP-OCRv6_medium_rec_onnx",
-      "modelFile": "inference.onnx",
-      "description": "Official Android-Ready PP-OCRv6 Medium (34.5M ONNX) highest-accuracy multilingual two-stage detector + recognizer supporting 50 languages via ONNX Runtime.",
-      "sizeInBytes": 76554979,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "50c7eacafc52fa7bcf4194e8cd08e46f8558504b",
-      "llmSupportImage": true,
-      "llmSupportAudio": false,
-      "extraDataFiles": [
-        {
-          "name": "PP-OCRv6_medium detector & configs",
-          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det_onnx/resolve/61323801669c338b7891481ec7bac61ce31b576a/inference.onnx?download=true",
-          "downloadFileName": "det.onnx",
-          "sizeInBytes": 62032837,
-          "targetTaskTypes": ["llm_offline_lens"]
-        },
-        {
-          "name": "detection config YAML",
-          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det_onnx/resolve/61323801669c338b7891481ec7bac61ce31b576a/inference.yml?download=true",
-          "downloadFileName": "det.yml",
-          "sizeInBytes": 886,
-          "targetTaskTypes": ["llm_offline_lens"]
-        },
-        {
-          "name": "recognition dictionary YAML",
-          "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec_onnx/resolve/50c7eacafc52fa7bcf4194e8cd08e46f8558504b/inference.yml?download=true",
-          "downloadFileName": "rec.yml",
-          "sizeInBytes": 150580,
-          "targetTaskTypes": ["llm_offline_lens"]
-        }
-      ],
-      "defaultConfig": {
-        "accelerators": "cpu"
-      },
-      "taskTypes": [
-        "llm_offline_lens"
-      ],
-      "learnMoreUrl": "https://huggingface.co/collections/PaddlePaddle/pp-ocrv6"
-    },
-    {
-      "name": "EmbeddingGemma-2",
-      "modelId": "litert-community/embeddinggemma-2-740m-litert-lm",
-      "modelFile": "embeddinggemma-2-740m.litertlm",
-      "description": "A variant of EmbeddingGemma 2 ready for deployment on Android using MediaPipe [UniversalEmbedder](https://developers.google.com/edge/mediapipe/solutions/retrieval/universal_embedder), [SemanticRetriever](https://developers.google.com/edge/mediapipe/solutions/retrieval/semantic_retriever), and [DecisionMaker](https://developers.google.com/edge/mediapipe/solutions/decision/decision_maker). It is a multimodal embedding model with image, audio, video, and text understanding.",
-      "sizeInBytes": 484622336,
-      "commitHash": "86b903a293f96d042bb92e1b7af333d94114458f",
-      "taskTypes": ["smart_album", "video_moment_finder", "decision_lab"],
-      "bestForTaskTypes": ["smart_album", "video_moment_finder", "decision_lab"],
-      "extraDataFiles": [
-        {
-          "name": "sample images",
-          "url": "https://dl.google.com/google-ai-edge-gallery/android/smart_album/20260911/samples.zip",
-          "downloadFileName": "samples.zip",
-          "sizeInBytes": 15261357,
-          "targetTaskTypes": ["smart_album"]
-        }
-      ],
-      "defaultConfig": {
-        "accelerators": "gpu,cpu"
-      },
-      "variantLabel": "GPU"
-    },
-    {
-      "name": "Gemma-3n-E2B-it",
-      "modelId": "google/gemma-3n-E2B-it-litert-lm",
-      "modelFile": "gemma-3n-E2B-it-int4.litertlm",
-      "description": "A variant of [Gemma 3n E2B](https://ai.google.dev/gemma/docs/gemma-3n) ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/kotlin/README.md). It supports text, vision, and audio input, with 4096 context length.",
-      "sizeInBytes": 3655827456,
-      "minDeviceMemoryInGb": 8,
-      "commitHash": "ba9ca88da013b537b6ed38108be609b8db1c3a16",
-      "llmSupportImage": true,
-      "llmSupportAudio": true,
-      "defaultConfig": {
-        "topK": 64,
-        "topP": 0.95,
-        "temperature": 1.0,
-        "maxTokens": 4096,
-        "accelerators": "cpu,gpu"
-      },
-      "taskTypes": ["llm_chat", "llm_prompt_lab", "llm_ask_image", "llm_ask_audio"],
-      "bestForTaskTypes": ["llm_ask_image", "llm_ask_audio"]
-    },
-    {
-      "name": "Gemma-3n-E4B-it",
-      "modelId": "google/gemma-3n-E4B-it-litert-lm",
-      "modelFile": "gemma-3n-E4B-it-int4.litertlm",
-      "description": "A variant of [Gemma 3n E4B](https://ai.google.dev/gemma/docs/gemma-3n) ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/kotlin/README.md). It supports text, vision, and audio input, with 4096 context length.",
-      "sizeInBytes": 4919541760,
-      "minDeviceMemoryInGb": 12,
-      "commitHash": "297ed75955702dec3503e00c2c2ecbbf475300bc",
-      "llmSupportImage": true,
-      "llmSupportAudio": true,
-      "defaultConfig": {
-        "topK": 64,
-        "topP": 0.95,
-        "temperature": 1.0,
-        "maxTokens": 4096,
-        "accelerators": "cpu,gpu"
-      },
-      "taskTypes": ["llm_chat", "llm_prompt_lab", "llm_ask_image", "llm_ask_audio"]
-    },
-    {
-      "name": "Gemma3-1B-IT",
-      "modelId": "litert-community/Gemma3-1B-IT",
-      "modelFile": "gemma3-1b-it-int4.litertlm",
-      "description": "A variant of [google/Gemma-3-1B-IT](https://huggingface.co/google/Gemma-3-1B-IT) with 4-bit quantization ready for deployment on Android using [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM/blob/main/kotlin/README.md).",
-      "sizeInBytes": 584417280,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "42d538a932e8d5b12e6b3b455f5572560bd60b2c",
-      "defaultConfig": {
-        "topK": 64,
-        "topP": 0.95,
-        "temperature": 1.0,
-        "maxTokens": 1024,
-        "accelerators": "gpu,cpu"
-      },
-      "taskTypes": ["llm_chat", "llm_prompt_lab"],
-      "bestForTaskTypes": ["llm_chat", "llm_prompt_lab"]
-    },
-    {
-      "name": "TinyGarden-270M",
-      "modelId": "litert-community/functiongemma-270m-ft-tiny-garden",
-      "modelFile": "tiny_garden_q8_ekv1024.litertlm",
-      "description": "Fine-tuned Function Gemma 270M model for Tiny Garden.",
-      "sizeInBytes": 288964608,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "c205853ff82da86141a1105faa2344a8b176dfe7",
-      "defaultConfig": {
-        "topK": 64,
-        "topP": 0.95,
-        "temperature": 0.0,
-        "maxTokens": 1024,
-        "accelerators": "cpu"
-      },
-      "taskTypes": [
-        "llm_tiny_garden"
-      ],
-      "bestForTaskTypes": [
-        "llm_tiny_garden"
-      ]
-    },
-    {
-      "name": "MobileActions-270M",
-      "modelId": "litert-community/functiongemma-270m-ft-mobile-actions",
-      "modelFile": "mobile_actions_q8_ekv1024.litertlm",
-      "description": "Fine-tuned Function Gemma 270M model for Mobile Actions.",
-      "sizeInBytes": 288964608,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "38942192c9b723af836d489074823ff33d4a3e7a",
-      "defaultConfig": {
-        "topK": 64,
-        "topP": 0.95,
-        "temperature": 0.0,
-        "maxTokens": 1024,
-        "accelerators": "cpu"
-      },
-      "taskTypes": [
-        "llm_mobile_actions"
-      ],
-      "bestForTaskTypes": [
-        "llm_mobile_actions"
-      ]
-    },
-    {
-      "name": "Magic touch",
-      "modelId": "magic_touch",
-      "modelFile": "interactive_segmentation.task",
-      "description": "This model identifies segments given image coordinates for an area of interest. The model uses a Convolutional Neural Network, similar to a MobileNetV3 architecture, with a customized decoder.",
-      "url": "https://storage.googleapis.com/mediapipe-models/interactive_segmenter_v2/magic_touch/int8/latest/interactive_segmentation.task",
-      "sizeInBytes": 30525312,
-      "commitHash": "20260810",
-      "taskTypes": ["mp_scrapbook"],
-      "bestForTaskTypes": ["mp_scrapbook"]
-    },
-    {
-      "name": "ML Kit TTS",
-      "modelId": "",
-      "modelFile": "system-managed",
-      "commitHash": "",
-      "taskTypes": [],
-      "bestForTaskTypes": ["tts"],
-      "modelType": "tts",
-      "runtimeType": "mlkit_speech",
-      "description": "High-quality expressive on-device text-to-speech powered by ML Kit.",
-      "sizeInBytes": 0,
-      "learnMoreUrl": "https://developers.google.com/ml-kit/genai/text-to-speech/android",
-      "ttsConfig": {
-        "engineModelId": "mlkit_tts",
-        "defaultVoice": "Puck",
-        "languages": [
-          "da-DK",
-          "de-DE",
-          "en-GB",
-          "en-US",
-          "es-ES",
-          "es-US",
-          "fr-CA",
-          "fr-FR",
-          "hi-IN",
-          "id-ID",
-          "it-IT",
-          "ja-JP",
-          "ko-KR",
-          "nb-NO",
-          "nl-NL",
-          "pl-PL",
-          "pt-BR",
-          "ru-RU",
-          "sv-SE",
-          "tr-TR"
-        ]
-      }
-    },
-    {
-      "name": "Kokoro 82M (TTS)",
-      "modelId": "litert-community/Kokoro-82M",
-      "modelFile": "kokoro_int8_gpu_fp16.litertlm",
-      "description": "Kokoro 82M open-weight on-device text-to-speech model.",
-      "sizeInBytes": 294750530,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "81e43a025bccabcbbd487f08bc3ebd65b5fc7295",
-      "modelType": "tts",
-      "ttsConfig": {
-        "engineModelId": "mediapipe_kokoro_82m",
-        "defaultVoice": "af_heart",
-        "languages": [
-          "en-US",
-          "en-GB",
-          "es-ES",
-          "fr-FR",
-          "hi-IN",
-          "it-IT",
-          "pt-BR",
-          "ja-JP",
-          "zh-CN"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "gpu,cpu"
-      },
-      "learnMoreUrl": "https://developers.google.com/edge/mediapipe/solutions/audio/text_to_speech",
-      "taskTypes": []
-    },
-    {
-      "name": "PocketTTS 100M (TTS)",
-      "modelId": "litert-community/pocket-tts",
-      "modelFile": "pocket_tts_int8.litertlm",
-      "description": "PocketTTS 100M multilingual on-device text-to-speech model.",
-      "sizeInBytes": 760061960,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "bca93d6756489f9403f94d66826cfa65f80023a1",
-      "modelType": "tts",
-      "ttsConfig": {
-        "engineModelId": "mediapipe_pocket_tts_100m",
-        "defaultVoice": "alba",
-        "languages": [
-          "en-US",
-          "fr-FR",
-          "de-DE",
-          "es-ES",
-          "it-IT",
-          "pt-BR",
-          "nl-NL"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "cpu"
-      },
-      "learnMoreUrl": "https://developers.google.com/edge/mediapipe/solutions/audio/text_to_speech",
-      "taskTypes": []
-    },
-    {
-      "name": "Phonon 31M (TTS)",
-      "modelId": "litert-community/phonon-31m-en",
-      "modelFile": "phonon_int8.litertlm",
-      "description": "Phonon 31M open-weight on-device text-to-speech model.",
-      "sizeInBytes": 87205888,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "5831f6fe488a37eae179c2a22bb297f9bc175a5c",
-      "modelType": "tts",
-      "ttsConfig": {
-        "engineModelId": "mediapipe_phonon_31m",
-        "defaultVoice": "freya",
-        "languages": [
-          "en-US"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "cpu"
-      },
-      "learnMoreUrl": "https://developers.google.com/edge/mediapipe/solutions/audio/text_to_speech",
-      "taskTypes": []
-    },
-    {
-      "name": "Qwen3-TTS 0.6B (TTS)",
-      "modelId": "litert-community/Qwen3-TTS-12Hz-0.6B-Base",
-      "modelFile": "qwen3_tts_int8.litertlm",
-      "description": "Qwen3-TTS 0.6B open-weight 10-language on-device text-to-speech model.",
-      "sizeInBytes": 2550845440,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "3993383816e7108c6c57cf9329e6446e55fd3bde",
-      "modelType": "tts",
-      "ttsConfig": {
-        "engineModelId": "mediapipe_qwen3_tts_0_6b",
-        "defaultVoice": "demo_speaker",
-        "voices": [
-          {
-            "id": "demo_speaker",
-            "displayName": "Demo Speaker"
-          }
-        ],
-        "languages": [
-          "en-US",
-          "zh-CN",
-          "ja-JP",
-          "ko-KR",
-          "es-ES",
-          "fr-FR",
-          "de-DE",
-          "it-IT",
-          "pt-BR",
-          "ru-RU"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "gpu,cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-TTS-12Hz-0.6B-Base",
-      "taskTypes": []
-    },
-    {
-      "name": "Ming-3.0-tts-0.5B (TTS)",
-      "modelId": "litert-community/Ming-3.0-tts-0.5B",
-      "modelFile": "lm2_wfp16.tflite",
-      "description": "Ming-3.0-tts-0.5B multilingual on-device neural text-to-speech model (Qwen2.5-0.5B + CFM flow matching + ISTFT) running on LiteRT CompiledModel across English, Chinese, Japanese, Korean, German, French, and Spanish.",
-      "sizeInBytes": 716899024,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "b152e98c14fdf19c850d26f6c8ae64b680c986f4",
-      "modelType": "tts",
-      "ttsConfig": {
-        "engineModelId": "ming_3_0_tts_0_5b",
-        "defaultVoice": "US_Emma",
-        "voices": [
-          { "id": "US_Emma", "displayName": "Emma (English)", "locale": "en-US" },
-          { "id": "US_James", "displayName": "James (English)", "locale": "en-US" },
-          { "id": "US_Stella", "displayName": "Stella (English)", "locale": "en-US" },
-          { "id": "UK_George", "displayName": "George (British English)", "locale": "en-GB" },
-          { "id": "UK_Charlotte", "displayName": "Charlotte (British English)", "locale": "en-GB" },
-          { "id": "灵小萌", "displayName": "Ling Xiaomeng (Chinese)", "locale": "zh-CN" },
-          { "id": "灵岩", "displayName": "Ling Yan (Chinese)", "locale": "zh-CN" },
-          { "id": "灵小雅", "displayName": "Ling Xiaoya (Chinese)", "locale": "zh-CN" }
-        ],
-        "languages": ["en-US", "zh-CN", "ja-JP", "ko-KR", "de-DE", "fr-FR", "es-ES"]
-      },
-      "extraDataFiles": [
-        { "name": "VAE decoder graph", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/dec_c16_wfp16.tflite?download=true", "downloadFileName": "dec_c16_wfp16.tflite", "sizeInBytes": 722909248 },
-        { "name": "Flow matching graph", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/flow_r4b_s10_wfp16.tflite?download=true", "downloadFileName": "flow_r4b_s10_wfp16.tflite", "sizeInBytes": 204500864 },
-        { "name": "Aggregator graph", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/agg_r4b_wfp16.tflite?download=true", "downloadFileName": "agg_r4b_wfp16.tflite", "sizeInBytes": 203752128 },
-        { "name": "Token embeddings", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/embed_tokens_f16.bin?download=true", "downloadFileName": "embed_tokens_f16.bin", "sizeInBytes": 272269312 },
-        { "name": "Flow timestep embeddings", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/temb_epss10.bin?download=true", "downloadFileName": "temb_epss10.bin", "sizeInBytes": 40960 },
-        { "name": "ISTFT Hann window", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/istft_window.bin?download=true", "downloadFileName": "istft_window.bin", "sizeInBytes": 14112 },
-        { "name": "Stop head weights", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/stop_head.bin?download=true", "downloadFileName": "stop_head.bin", "sizeInBytes": 7176 },
-        { "name": "Unicode char classes", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/char_classes.bin?download=true", "downloadFileName": "char_classes.bin", "sizeInBytes": 13540 },
-        { "name": "Tokenizer vocab", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/tokenizer_vocab.txt?download=true", "downloadFileName": "tokenizer_vocab.txt", "sizeInBytes": 1521126 },
-        { "name": "Tokenizer merges", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/tokenizer_merges.txt?download=true", "downloadFileName": "tokenizer_merges.txt", "sizeInBytes": 1671839 },
-        { "name": "Tokenizer added tokens", "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/tokenizer_added.txt?download=true", "downloadFileName": "tokenizer_added.txt", "sizeInBytes": 1344 }
-      ],
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "gpu,cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B",
-      "taskTypes": []
-    },
-    {
-      "name": "Supertonic 3 TTS (ONNX)",
-      "modelId": "Supertone/supertonic-3",
-      "modelFile": "onnx/duration_predictor.onnx",
-      "description": "Supertonic 3 fast on-device multilingual neural text-to-speech model running natively via ONNX Runtime across 31 languages with 10 built-in voice styles.",
-      "sizeInBytes": 3700147,
-      "minDeviceMemoryInGb": 2,
-      "commitHash": "3cadd1ee6394adea1bd021217a0e650ede09a323",
-      "modelType": "tts",
-      "ttsConfig": {
-        "engineModelId": "supertonic_tts_onnx",
-        "defaultVoice": "F1",
-        "voices": [
-          { "id": "F1", "displayName": "Female 1", "locale": "" },
-          { "id": "F2", "displayName": "Female 2", "locale": "" },
-          { "id": "F3", "displayName": "Female 3", "locale": "" },
-          { "id": "F4", "displayName": "Female 4", "locale": "" },
-          { "id": "F5", "displayName": "Female 5", "locale": "" },
-          { "id": "M1", "displayName": "Male 1", "locale": "" },
-          { "id": "M2", "displayName": "Male 2", "locale": "" },
-          { "id": "M3", "displayName": "Male 3", "locale": "" },
-          { "id": "M4", "displayName": "Male 4", "locale": "" },
-          { "id": "M5", "displayName": "Male 5", "locale": "" }
-        ],
-        "languages": [
-          "en-US",
-          "ko-KR",
-          "ja-JP",
-          "ar-SA",
-          "bg-BG",
-          "cs-CZ",
-          "da-DK",
-          "de-DE",
-          "el-GR",
-          "es-ES",
-          "et-EE",
-          "fi-FI",
-          "fr-FR",
-          "hi-IN",
-          "hr-HR",
-          "hu-HU",
-          "id-ID",
-          "it-IT",
-          "lt-LT",
-          "lv-LV",
-          "nl-NL",
-          "pl-PL",
-          "pt-PT",
-          "ro-RO",
-          "ru-RU",
-          "sk-SK",
-          "sl-SI",
-          "sv-SE",
-          "tr-TR",
-          "uk-UA",
-          "vi-VN"
-        ]
-      },
-      "extraDataFiles": [
-        { "name": "Text encoder graph", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/text_encoder.onnx?download=true", "downloadFileName": "text_encoder.onnx", "sizeInBytes": 36416150 },
-        { "name": "Vector estimator graph", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vector_estimator.onnx?download=true", "downloadFileName": "vector_estimator.onnx", "sizeInBytes": 256534781 },
-        { "name": "Vocoder graph", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vocoder.onnx?download=true", "downloadFileName": "vocoder.onnx", "sizeInBytes": 101424195 },
-        { "name": "Audio config", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/tts.json?download=true", "downloadFileName": "tts.json", "sizeInBytes": 8253 },
-        { "name": "Unicode indexer", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/unicode_indexer.json?download=true", "downloadFileName": "unicode_indexer.json", "sizeInBytes": 277676 },
-        { "name": "Voice style F1", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F1.json?download=true", "downloadFileName": "F1.json", "sizeInBytes": 292046 },
-        { "name": "Voice style F2", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F2.json?download=true", "downloadFileName": "F2.json", "sizeInBytes": 292423 },
-        { "name": "Voice style F3", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F3.json?download=true", "downloadFileName": "F3.json", "sizeInBytes": 290794 },
-        { "name": "Voice style F4", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F4.json?download=true", "downloadFileName": "F4.json", "sizeInBytes": 291808 },
-        { "name": "Voice style F5", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F5.json?download=true", "downloadFileName": "F5.json", "sizeInBytes": 291479 },
-        { "name": "Voice style M1", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M1.json?download=true", "downloadFileName": "M1.json", "sizeInBytes": 291748 },
-        { "name": "Voice style M2", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M2.json?download=true", "downloadFileName": "M2.json", "sizeInBytes": 292055 },
-        { "name": "Voice style M3", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M3.json?download=true", "downloadFileName": "M3.json", "sizeInBytes": 290198 },
-        { "name": "Voice style M4", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M4.json?download=true", "downloadFileName": "M4.json", "sizeInBytes": 291522 },
-        { "name": "Voice style M5", "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M5.json?download=true", "downloadFileName": "M5.json", "sizeInBytes": 291469 }
-      ],
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/Supertone/supertonic-3",
-      "taskTypes": []
     },
     {
       "name": "ML Kit ASR (Basic)",
@@ -922,45 +302,6 @@
       },
       "runtimeType": "mlkit_asr",
       "description": "Legacy speech recognition API for converting speech to text using ML Kit.",
-      "sizeInBytes": 0,
-      "learnMoreUrl": "https://developers.google.com/ml-kit/genai/speech-recognition/android"
-    },
-    {
-      "name": "ML Kit ASR (Advanced)",
-      "modelId": "mlkit_asr_advanced",
-      "modelFile": "system-managed",
-      "commitHash": "",
-      "taskTypes": [],
-      "bestForTaskTypes": ["asr"],
-      "modelType": "asr",
-      "asrConfig": {
-        "languages": [
-          "en-US",
-          "ko-KR",
-          "es-ES",
-          "fr-FR",
-          "de-DE",
-          "it-IT",
-          "pt-PT",
-          "cmn-Hans-CN",
-          "cmn-Hant-TW",
-          "ja-JP",
-          "th-TH",
-          "ru-RU",
-          "nl-NL",
-          "da-DK",
-          "sv-SE",
-          "pl-PL",
-          "hi-IN",
-          "vi-VN",
-          "id-ID",
-          "ar-SA",
-          "tr-TR"
-        ]
-      },
-      "runtimeType": "mlkit_asr",
-      "deviceRequirement": "mlkit_asr_advanced",
-      "description": "High-quality speech recognition API for converting speech to text using ML Kit.",
       "sizeInBytes": 0,
       "learnMoreUrl": "https://developers.google.com/ml-kit/genai/speech-recognition/android"
     },
@@ -1010,279 +351,6 @@
         "accelerators": "gpu,cpu"
       },
       "learnMoreUrl": "https://developers.google.com/edge/mediapipe/solutions/audio/audio_transcriber",
-      "taskTypes": []
-    },
-    {
-      "name": "Cohere Transcribe 2 Nano ASR",
-      "modelId": "litert-community/cohere-transcribe-2.0-nano",
-      "modelFile": "cohere-transcribe-2.0-nano_int8.litertlm",
-      "description": "Cohere Transcribe 2 Nano (450M) high-accuracy English on-device ASR model with punctuation.",
-      "sizeInBytes": 451279680,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "c1dab14d136d7c2b2b4d27159eeacdee8a55911a",
-      "modelType": "asr",
-      "asrConfig": {
-        "languages": [
-          "en-US"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/cohere-transcribe-2.0-nano",
-      "taskTypes": []
-    },
-    {
-      "name": "Cohere Transcribe 2.0 ASR",
-      "modelId": "litert-community/cohere-transcribe-2.0",
-      "modelFile": "cohere-transcribe-2.0_int8.litertlm",
-      "description": "Cohere Transcribe 2.0 (2.1B) high-accuracy English on-device ASR model with punctuation.",
-      "sizeInBytes": 2150788112,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "5b3e9238b5635e670c6487eb31eacd88a1d11523",
-      "modelType": "asr",
-      "asrConfig": {
-        "languages": [
-          "en-US"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/cohere-transcribe-2.0",
-      "taskTypes": []
-    },
-    {
-      "name": "Qwen3-ASR 0.6B",
-      "modelId": "litert-community/Qwen3-ASR-0.6B",
-      "modelFile": "qwen3_asr_0.6b_5s_i8.litertlm",
-      "description": "Qwen3-ASR 0.6B on-device ASR model supporting 30 languages and 22 Chinese dialects with auto language detection.",
-      "sizeInBytes": 959627232,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "5028edc410addd0f9cf0b35a58a38aeb8bea4604",
-      "modelType": "asr",
-      "asrConfig": {
-        "languages": [
-          "zh-CN",
-          "en-US",
-          "yue-HK",
-          "ar-SA",
-          "de-DE",
-          "fr-FR",
-          "es-ES",
-          "pt-PT",
-          "id-ID",
-          "it-IT",
-          "ko-KR",
-          "ru-RU",
-          "th-TH",
-          "vi-VN",
-          "ja-JP",
-          "tr-TR",
-          "hi-IN",
-          "ms-MY",
-          "nl-NL",
-          "sv-SE",
-          "da-DK",
-          "fi-FI",
-          "pl-PL",
-          "cs-CZ",
-          "fil-PH",
-          "fa-IR",
-          "el-GR",
-          "hu-HU",
-          "mk-MK",
-          "ro-RO"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "gpu,cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-ASR-0.6B",
-      "taskTypes": []
-    },
-    {
-      "name": "Qwen3-ASR 1.7B",
-      "modelId": "litert-community/Qwen3-ASR-1.7B",
-      "modelFile": "Qwen3-ASR-1.7B.litertlm",
-      "description": "Qwen3-ASR 1.7B high-accuracy on-device ASR model supporting 30 languages and 22 Chinese dialects with auto language detection or forced language decoding.",
-      "sizeInBytes": 2693267456,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "68880f9ce4b968411fca740597edb823b51cb2fe",
-      "modelType": "asr",
-      "asrConfig": {
-        "languages": [
-          "zh-CN",
-          "en-US",
-          "yue-HK",
-          "ar-SA",
-          "de-DE",
-          "fr-FR",
-          "es-ES",
-          "pt-PT",
-          "id-ID",
-          "it-IT",
-          "ko-KR",
-          "ru-RU",
-          "th-TH",
-          "vi-VN",
-          "ja-JP",
-          "tr-TR",
-          "hi-IN",
-          "ms-MY",
-          "nl-NL",
-          "sv-SE",
-          "da-DK",
-          "fi-FI",
-          "pl-PL",
-          "cs-CZ",
-          "fil-PH",
-          "fa-IR",
-          "el-GR",
-          "hu-HU",
-          "mk-MK",
-          "ro-RO"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 1,
-        "topP": 1.0,
-        "temperature": 0.0,
-        "maxTokens": 1024,
-        "accelerators": "gpu,cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-ASR-1.7B",
-      "taskTypes": []
-    },
-    {
-      "name": "Fun-ASR-Nano-2512",
-      "modelId": "litert-community/Fun-ASR-Nano-2512",
-      "modelFile": "Fun-ASR-Nano-2512.litertlm",
-      "description": "Fun-ASR-Nano-2512 compact multilingual ASR model (SenseVoice encoder + Qwen3-0.6B) for Chinese (dialects/accents), English, and Japanese.",
-      "sizeInBytes": 1256292352,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "d0ec3398c2bff5769d79ddbfeadab5acf0998515",
-      "modelType": "asr",
-      "asrConfig": {
-        "languages": [
-          "zh-CN",
-          "en-US",
-          "ja-JP"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 1,
-        "topP": 1.0,
-        "temperature": 0.0,
-        "maxTokens": 512,
-        "accelerators": "gpu,cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/Fun-ASR-Nano-2512",
-      "taskTypes": []
-    },
-    {
-      "name": "Whisper Large v3 Turbo (int4)",
-      "modelId": "litert-community/whisper-large-v3-turbo",
-      "modelFile": "whisper_large_v3_turbo_30s_i4.tflite",
-      "description": "Whisper Large v3 Turbo (int4 blockwise-64, 30s window) multilingual on-device speech recognition model.",
-      "sizeInBytes": 755273648,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "4e3af6a1597a54b6e47d2899cf4f6c39932b0b7e",
-      "modelType": "asr",
-      "asrConfig": {
-        "languages": [
-          "en-US",
-          "zh-CN",
-          "yue-HK",
-          "ja-JP",
-          "ko-KR",
-          "de-DE",
-          "fr-FR",
-          "es-ES",
-          "pt-PT",
-          "ru-RU",
-          "it-IT",
-          "nl-NL",
-          "pl-PL",
-          "tr-TR",
-          "ar-SA",
-          "hi-IN",
-          "vi-VN",
-          "th-TH",
-          "id-ID",
-          "ms-MY",
-          "uk-UA",
-          "cs-CZ",
-          "ro-RO",
-          "hu-HU",
-          "el-GR",
-          "sv-SE",
-          "da-DK",
-          "fi-FI",
-          "nb-NO",
-          "he-IL",
-          "fa-IR",
-          "bn-BD",
-          "ta-IN",
-          "te-IN",
-          "ur-PK",
-          "bg-BG",
-          "hr-HR",
-          "sk-SK",
-          "sl-SI",
-          "ca-ES",
-          "sr-RS"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 1,
-        "topP": 1.0,
-        "temperature": 0.0,
-        "maxTokens": 128,
-        "accelerators": "cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/whisper-large-v3-turbo",
-      "taskTypes": []
-    },
-    {
-      "name": "Granite Speech 5.0 2B ASR",
-      "modelId": "litert-community/granite-speech-5.0-2b",
-      "modelFile": "granite-speech-5.0-2b.litertlm",
-      "description": "IBM Granite Speech 5.0 2B multilingual on-device speech recognition model.",
-      "sizeInBytes": 2847148032,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "af149458c2f3d6e4cafe4ebddb2e5dc1939896c7",
-      "modelType": "asr",
-      "asrConfig": {
-        "languages": [
-          "en-US",
-          "fr-FR",
-          "de-DE",
-          "es-ES",
-          "pt-PT",
-          "ja-JP"
-        ]
-      },
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "gpu,cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/granite-speech-5.0-2b",
       "taskTypes": []
     },
     {
@@ -1394,116 +462,169 @@
       "taskTypes": []
     },
     {
-      "name": "Parakeet Ultra 0.6B (ONNX)",
-      "modelId": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
-      "modelFile": "encoder.int8.onnx",
-      "description": "Moondream Parakeet Ultra 0.6B (INT8 ONNX) post-trained FastConformer-TDT ASR model with improved German, French, and Spanish accuracy across 25 European languages.",
-      "sizeInBytes": 653312951,
+      "name": "Fun-ASR-Nano-2512",
+      "modelId": "litert-community/Fun-ASR-Nano-2512",
+      "modelFile": "Fun-ASR-Nano-2512.litertlm",
+      "description": "Fun-ASR-Nano-2512 compact multilingual ASR model (SenseVoice encoder + Qwen3-0.6B) for Chinese (dialects/accents), English, and Japanese.",
+      "sizeInBytes": 1256292352,
       "minDeviceMemoryInGb": 4,
-      "commitHash": "4b0343cafa24552cee726dedd0c36d7aaf97d87d",
+      "commitHash": "d0ec3398c2bff5769d79ddbfeadab5acf0998515",
       "modelType": "asr",
       "asrConfig": {
         "languages": [
-          "bg-BG",
-          "hr-HR",
-          "cs-CZ",
-          "da-DK",
-          "nl-NL",
+          "zh-CN",
           "en-US",
-          "et-EE",
-          "fi-FI",
-          "fr-FR",
-          "de-DE",
-          "el-GR",
-          "hu-HU",
-          "it-IT",
-          "lv-LV",
-          "lt-LT",
-          "mt-MT",
-          "pl-PL",
-          "pt-PT",
-          "ro-RO",
-          "ru-RU",
-          "sk-SK",
-          "sl-SI",
-          "es-ES",
-          "sv-SE",
-          "uk-UA"
+          "ja-JP"
         ]
       },
-      "extraDataFiles": [
-        {
-          "name": "TDT decoder (INT8)",
-          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d/decoder.int8.onnx?download=true",
-          "downloadFileName": "decoder.int8.onnx",
-          "sizeInBytes": 11845274
-        },
-        {
-          "name": "TDT joiner (INT8)",
-          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d/joiner.int8.onnx?download=true",
-          "downloadFileName": "joiner.int8.onnx",
-          "sizeInBytes": 6355277
-        },
-        {
-          "name": "Tokenizer vocabulary",
-          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d/tokens.txt?download=true",
-          "downloadFileName": "tokens.txt",
-          "sizeInBytes": 93939
-        }
-      ],
       "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
+        "topK": 1,
+        "topP": 1.0,
         "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "cpu"
+        "maxTokens": 512,
+        "accelerators": "gpu,cpu"
       },
-      "learnMoreUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
-      "taskTypes": []
+      "learnMoreUrl": "https://huggingface.co/litert-community/Fun-ASR-Nano-2512",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
     },
     {
-      "name": "Parakeet Primeline DE (ONNX)",
-      "modelId": "Buttermilk03/parakeet-primeline-onnx",
-      "modelFile": "encoder-model-int8.onnx",
-      "description": "primeLine Parakeet-Primeline (0.6B INT8 ONNX) German-specialized FastConformer-TDT ASR model with punctuation and capitalization.",
-      "sizeInBytes": 879746906,
+      "name": "Qwen3-ASR 0.6B",
+      "modelId": "litert-community/Qwen3-ASR-0.6B",
+      "modelFile": "qwen3_asr_0.6b_5s_i8.litertlm",
+      "description": "Qwen3-ASR 0.6B on-device ASR model supporting 30 languages and 22 Chinese dialects with auto language detection.",
+      "sizeInBytes": 959627232,
       "minDeviceMemoryInGb": 4,
-      "commitHash": "2e2f9169c7030984cf0e9e35c0a68eadfac376e4",
+      "commitHash": "5028edc410addd0f9cf0b35a58a38aeb8bea4604",
       "modelType": "asr",
       "asrConfig": {
         "languages": [
-          "de-DE"
+          "zh-CN",
+          "en-US",
+          "yue-HK",
+          "ar-SA",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "pt-PT",
+          "id-ID",
+          "it-IT",
+          "ko-KR",
+          "ru-RU",
+          "th-TH",
+          "vi-VN",
+          "ja-JP",
+          "tr-TR",
+          "hi-IN",
+          "ms-MY",
+          "nl-NL",
+          "sv-SE",
+          "da-DK",
+          "fi-FI",
+          "pl-PL",
+          "cs-CZ",
+          "fil-PH",
+          "fa-IR",
+          "el-GR",
+          "hu-HU",
+          "mk-MK",
+          "ro-RO"
         ]
       },
-      "extraDataFiles": [
-        {
-          "name": "Fused TDT decoder & joiner (INT8)",
-          "url": "https://huggingface.co/Buttermilk03/parakeet-primeline-onnx/resolve/2e2f9169c7030984cf0e9e35c0a68eadfac376e4/decoder_joint-model-int8.onnx?download=true",
-          "downloadFileName": "decoder_joint-model-int8.onnx",
-          "sizeInBytes": 53592358
-        },
-        {
-          "name": "Tokenizer vocabulary",
-          "url": "https://huggingface.co/Buttermilk03/parakeet-primeline-onnx/resolve/2e2f9169c7030984cf0e9e35c0a68eadfac376e4/vocab.txt?download=true",
-          "downloadFileName": "vocab.txt",
-          "sizeInBytes": 93939
-        },
-        {
-          "name": "Model config",
-          "url": "https://huggingface.co/Buttermilk03/parakeet-primeline-onnx/resolve/2e2f9169c7030984cf0e9e35c0a68eadfac376e4/config.json?download=true",
-          "downloadFileName": "config.json",
-          "sizeInBytes": 127
-        }
-      ],
       "defaultConfig": {
         "topK": 0,
         "topP": 0.0,
         "temperature": 0.0,
         "maxTokens": 0,
-        "accelerators": "cpu"
+        "accelerators": "gpu,cpu"
       },
-      "learnMoreUrl": "https://huggingface.co/Buttermilk03/parakeet-primeline-onnx",
-      "taskTypes": []
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-ASR-0.6B",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
+    },
+    {
+      "name": "Qwen3-ASR 1.7B",
+      "modelId": "litert-community/Qwen3-ASR-1.7B",
+      "modelFile": "Qwen3-ASR-1.7B.litertlm",
+      "description": "Qwen3-ASR 1.7B high-accuracy on-device ASR model supporting 30 languages and 22 Chinese dialects with auto language detection or forced language decoding.",
+      "sizeInBytes": 2693267456,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "68880f9ce4b968411fca740597edb823b51cb2fe",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "zh-CN",
+          "en-US",
+          "yue-HK",
+          "ar-SA",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "pt-PT",
+          "id-ID",
+          "it-IT",
+          "ko-KR",
+          "ru-RU",
+          "th-TH",
+          "vi-VN",
+          "ja-JP",
+          "tr-TR",
+          "hi-IN",
+          "ms-MY",
+          "nl-NL",
+          "sv-SE",
+          "da-DK",
+          "fi-FI",
+          "pl-PL",
+          "cs-CZ",
+          "fil-PH",
+          "fa-IR",
+          "el-GR",
+          "hu-HU",
+          "mk-MK",
+          "ro-RO"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 1024,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-ASR-1.7B",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
+    },
+    {
+      "name": "Granite Speech 5.0 2B ASR",
+      "modelId": "litert-community/granite-speech-5.0-2b",
+      "modelFile": "granite-speech-5.0-2b.litertlm",
+      "description": "IBM Granite Speech 5.0 2B multilingual on-device speech recognition model.",
+      "sizeInBytes": 2847148032,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "af149458c2f3d6e4cafe4ebddb2e5dc1939896c7",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "fr-FR",
+          "de-DE",
+          "es-ES",
+          "pt-PT",
+          "ja-JP"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/granite-speech-5.0-2b",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
     },
     {
       "name": "Canary 1B v2 (ONNX)",
@@ -1571,7 +692,8 @@
         "accelerators": "cpu"
       },
       "learnMoreUrl": "https://huggingface.co/istupakov/canary-1b-v2-onnx",
-      "taskTypes": []
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
     },
     {
       "name": "Canary 180M Flash (ONNX)",
@@ -1618,7 +740,776 @@
         "accelerators": "cpu"
       },
       "learnMoreUrl": "https://huggingface.co/istupakov/canary-180m-flash-onnx",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
+    },
+    {
+      "name": "Whisper Large v3 Turbo (int4)",
+      "modelId": "litert-community/whisper-large-v3-turbo",
+      "modelFile": "whisper_large_v3_turbo_30s_i4.tflite",
+      "description": "Whisper Large v3 Turbo (int4 blockwise-64, 30s window) multilingual on-device speech recognition model.",
+      "sizeInBytes": 755273648,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "4e3af6a1597a54b6e47d2899cf4f6c39932b0b7e",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "zh-CN",
+          "yue-HK",
+          "ja-JP",
+          "ko-KR",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "pt-PT",
+          "ru-RU",
+          "it-IT",
+          "nl-NL",
+          "pl-PL",
+          "tr-TR",
+          "ar-SA",
+          "hi-IN",
+          "vi-VN",
+          "th-TH",
+          "id-ID",
+          "ms-MY",
+          "uk-UA",
+          "cs-CZ",
+          "ro-RO",
+          "hu-HU",
+          "el-GR",
+          "sv-SE",
+          "da-DK",
+          "fi-FI",
+          "nb-NO",
+          "he-IL",
+          "fa-IR",
+          "bn-BD",
+          "ta-IN",
+          "te-IN",
+          "ur-PK",
+          "bg-BG",
+          "hr-HR",
+          "sk-SK",
+          "sl-SI",
+          "ca-ES",
+          "sr-RS"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 128,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/whisper-large-v3-turbo",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
+    },
+    {
+      "name": "ML Kit ASR (Advanced)",
+      "modelId": "mlkit_asr_advanced",
+      "modelFile": "system-managed",
+      "commitHash": "",
+      "taskTypes": [],
+      "bestForTaskTypes": [
+        "asr"
+      ],
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "ko-KR",
+          "es-ES",
+          "fr-FR",
+          "de-DE",
+          "it-IT",
+          "pt-PT",
+          "cmn-Hans-CN",
+          "cmn-Hant-TW",
+          "ja-JP",
+          "th-TH",
+          "ru-RU",
+          "nl-NL",
+          "da-DK",
+          "sv-SE",
+          "pl-PL",
+          "hi-IN",
+          "vi-VN",
+          "id-ID",
+          "ar-SA",
+          "tr-TR"
+        ]
+      },
+      "runtimeType": "mlkit_asr",
+      "deviceRequirement": "mlkit_asr_advanced",
+      "description": "High-quality speech recognition API for converting speech to text using ML Kit.",
+      "sizeInBytes": 0,
+      "learnMoreUrl": "https://developers.google.com/ml-kit/genai/speech-recognition/android",
+      "visibleInLiveFeatures": false
+    },
+    {
+      "name": "ML Kit TTS",
+      "modelId": "",
+      "modelFile": "system-managed",
+      "commitHash": "",
+      "taskTypes": [],
+      "bestForTaskTypes": [
+        "tts"
+      ],
+      "modelType": "tts",
+      "runtimeType": "mlkit_speech",
+      "description": "High-quality expressive on-device text-to-speech powered by ML Kit.",
+      "sizeInBytes": 0,
+      "learnMoreUrl": "https://developers.google.com/ml-kit/genai/text-to-speech/android",
+      "ttsConfig": {
+        "engineModelId": "mlkit_tts",
+        "defaultVoice": "Puck",
+        "languages": [
+          "da-DK",
+          "de-DE",
+          "en-GB",
+          "en-US",
+          "es-ES",
+          "es-US",
+          "fr-CA",
+          "fr-FR",
+          "hi-IN",
+          "id-ID",
+          "it-IT",
+          "ja-JP",
+          "ko-KR",
+          "nb-NO",
+          "nl-NL",
+          "pl-PL",
+          "pt-BR",
+          "ru-RU",
+          "sv-SE",
+          "tr-TR"
+        ]
+      }
+    },
+    {
+      "name": "Kokoro 82M (TTS)",
+      "modelId": "litert-community/Kokoro-82M",
+      "modelFile": "kokoro_int8_gpu_fp16.litertlm",
+      "description": "Kokoro 82M open-weight on-device text-to-speech model.",
+      "sizeInBytes": 294750530,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "81e43a025bccabcbbd487f08bc3ebd65b5fc7295",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "mediapipe_kokoro_82m",
+        "defaultVoice": "af_heart",
+        "languages": [
+          "en-US",
+          "en-GB",
+          "es-ES",
+          "fr-FR",
+          "hi-IN",
+          "it-IT",
+          "pt-BR",
+          "ja-JP",
+          "zh-CN"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://developers.google.com/edge/mediapipe/solutions/audio/text_to_speech",
       "taskTypes": []
+    },
+    {
+      "name": "PocketTTS 100M (TTS)",
+      "modelId": "litert-community/pocket-tts",
+      "modelFile": "pocket_tts_int8.litertlm",
+      "description": "PocketTTS 100M multilingual on-device text-to-speech model.",
+      "sizeInBytes": 760061960,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "bca93d6756489f9403f94d66826cfa65f80023a1",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "mediapipe_pocket_tts_100m",
+        "defaultVoice": "alba",
+        "languages": [
+          "en-US",
+          "fr-FR",
+          "de-DE",
+          "es-ES",
+          "it-IT",
+          "pt-BR",
+          "nl-NL"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://developers.google.com/edge/mediapipe/solutions/audio/text_to_speech",
+      "taskTypes": []
+    },
+    {
+      "name": "Supertonic 3 TTS (ONNX)",
+      "modelId": "Supertone/supertonic-3",
+      "modelFile": "onnx/duration_predictor.onnx",
+      "description": "Supertonic 3 fast on-device multilingual neural text-to-speech model running natively via ONNX Runtime across 31 languages with 10 built-in voice styles.",
+      "sizeInBytes": 3700147,
+      "minDeviceMemoryInGb": 2,
+      "commitHash": "3cadd1ee6394adea1bd021217a0e650ede09a323",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "supertonic_tts_onnx",
+        "defaultVoice": "F1",
+        "voices": [
+          {
+            "id": "F1",
+            "displayName": "Female 1",
+            "locale": ""
+          },
+          {
+            "id": "F2",
+            "displayName": "Female 2",
+            "locale": ""
+          },
+          {
+            "id": "F3",
+            "displayName": "Female 3",
+            "locale": ""
+          },
+          {
+            "id": "F4",
+            "displayName": "Female 4",
+            "locale": ""
+          },
+          {
+            "id": "F5",
+            "displayName": "Female 5",
+            "locale": ""
+          },
+          {
+            "id": "M1",
+            "displayName": "Male 1",
+            "locale": ""
+          },
+          {
+            "id": "M2",
+            "displayName": "Male 2",
+            "locale": ""
+          },
+          {
+            "id": "M3",
+            "displayName": "Male 3",
+            "locale": ""
+          },
+          {
+            "id": "M4",
+            "displayName": "Male 4",
+            "locale": ""
+          },
+          {
+            "id": "M5",
+            "displayName": "Male 5",
+            "locale": ""
+          }
+        ],
+        "languages": [
+          "en-US",
+          "ko-KR",
+          "ja-JP",
+          "ar-SA",
+          "bg-BG",
+          "cs-CZ",
+          "da-DK",
+          "de-DE",
+          "el-GR",
+          "es-ES",
+          "et-EE",
+          "fi-FI",
+          "fr-FR",
+          "hi-IN",
+          "hr-HR",
+          "hu-HU",
+          "id-ID",
+          "it-IT",
+          "lt-LT",
+          "lv-LV",
+          "nl-NL",
+          "pl-PL",
+          "pt-PT",
+          "ro-RO",
+          "ru-RU",
+          "sk-SK",
+          "sl-SI",
+          "sv-SE",
+          "tr-TR",
+          "uk-UA",
+          "vi-VN"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "Text encoder graph",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/text_encoder.onnx?download=true",
+          "downloadFileName": "text_encoder.onnx",
+          "sizeInBytes": 36416150
+        },
+        {
+          "name": "Vector estimator graph",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vector_estimator.onnx?download=true",
+          "downloadFileName": "vector_estimator.onnx",
+          "sizeInBytes": 256534781
+        },
+        {
+          "name": "Vocoder graph",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/vocoder.onnx?download=true",
+          "downloadFileName": "vocoder.onnx",
+          "sizeInBytes": 101424195
+        },
+        {
+          "name": "Audio config",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/tts.json?download=true",
+          "downloadFileName": "tts.json",
+          "sizeInBytes": 8253
+        },
+        {
+          "name": "Unicode indexer",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/onnx/unicode_indexer.json?download=true",
+          "downloadFileName": "unicode_indexer.json",
+          "sizeInBytes": 277676
+        },
+        {
+          "name": "Voice style F1",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F1.json?download=true",
+          "downloadFileName": "F1.json",
+          "sizeInBytes": 292046
+        },
+        {
+          "name": "Voice style F2",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F2.json?download=true",
+          "downloadFileName": "F2.json",
+          "sizeInBytes": 292423
+        },
+        {
+          "name": "Voice style F3",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F3.json?download=true",
+          "downloadFileName": "F3.json",
+          "sizeInBytes": 290794
+        },
+        {
+          "name": "Voice style F4",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F4.json?download=true",
+          "downloadFileName": "F4.json",
+          "sizeInBytes": 291808
+        },
+        {
+          "name": "Voice style F5",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/F5.json?download=true",
+          "downloadFileName": "F5.json",
+          "sizeInBytes": 291479
+        },
+        {
+          "name": "Voice style M1",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M1.json?download=true",
+          "downloadFileName": "M1.json",
+          "sizeInBytes": 291748
+        },
+        {
+          "name": "Voice style M2",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M2.json?download=true",
+          "downloadFileName": "M2.json",
+          "sizeInBytes": 292055
+        },
+        {
+          "name": "Voice style M3",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M3.json?download=true",
+          "downloadFileName": "M3.json",
+          "sizeInBytes": 290198
+        },
+        {
+          "name": "Voice style M4",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M4.json?download=true",
+          "downloadFileName": "M4.json",
+          "sizeInBytes": 291522
+        },
+        {
+          "name": "Voice style M5",
+          "url": "https://huggingface.co/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650ede09a323/voice_styles/M5.json?download=true",
+          "downloadFileName": "M5.json",
+          "sizeInBytes": 291469
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/Supertone/supertonic-3",
+      "taskTypes": []
+    },
+    {
+      "name": "Phonon 31M (TTS)",
+      "modelId": "litert-community/phonon-31m-en",
+      "modelFile": "phonon_int8.litertlm",
+      "description": "Phonon 31M open-weight on-device text-to-speech model.",
+      "sizeInBytes": 87205888,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "5831f6fe488a37eae179c2a22bb297f9bc175a5c",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "mediapipe_phonon_31m",
+        "defaultVoice": "freya",
+        "languages": [
+          "en-US"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://developers.google.com/edge/mediapipe/solutions/audio/text_to_speech",
+      "taskTypes": []
+    },
+    {
+      "name": "Qwen3-TTS 0.6B (TTS)",
+      "modelId": "litert-community/Qwen3-TTS-12Hz-0.6B-Base",
+      "modelFile": "qwen3_tts_int8.litertlm",
+      "description": "Qwen3-TTS 0.6B open-weight 10-language on-device text-to-speech model.",
+      "sizeInBytes": 2550845440,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "3993383816e7108c6c57cf9329e6446e55fd3bde",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "mediapipe_qwen3_tts_0_6b",
+        "defaultVoice": "demo_speaker",
+        "voices": [
+          {
+            "id": "demo_speaker",
+            "displayName": "Demo Speaker"
+          }
+        ],
+        "languages": [
+          "en-US",
+          "zh-CN",
+          "ja-JP",
+          "ko-KR",
+          "es-ES",
+          "fr-FR",
+          "de-DE",
+          "it-IT",
+          "pt-BR",
+          "ru-RU"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-TTS-12Hz-0.6B-Base",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
+    },
+    {
+      "name": "Ming-3.0-tts-0.5B (TTS)",
+      "modelId": "litert-community/Ming-3.0-tts-0.5B",
+      "modelFile": "lm2_wfp16.tflite",
+      "description": "Ming-3.0-tts-0.5B multilingual on-device neural text-to-speech model (Qwen2.5-0.5B + CFM flow matching + ISTFT) running on LiteRT CompiledModel across English, Chinese, Japanese, Korean, German, French, and Spanish.",
+      "sizeInBytes": 716899024,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "b152e98c14fdf19c850d26f6c8ae64b680c986f4",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "ming_3_0_tts_0_5b",
+        "defaultVoice": "US_Emma",
+        "voices": [
+          {
+            "id": "US_Emma",
+            "displayName": "Emma (English)",
+            "locale": "en-US"
+          },
+          {
+            "id": "US_James",
+            "displayName": "James (English)",
+            "locale": "en-US"
+          },
+          {
+            "id": "US_Stella",
+            "displayName": "Stella (English)",
+            "locale": "en-US"
+          },
+          {
+            "id": "UK_George",
+            "displayName": "George (British English)",
+            "locale": "en-GB"
+          },
+          {
+            "id": "UK_Charlotte",
+            "displayName": "Charlotte (British English)",
+            "locale": "en-GB"
+          },
+          {
+            "id": "灵小萌",
+            "displayName": "Ling Xiaomeng (Chinese)",
+            "locale": "zh-CN"
+          },
+          {
+            "id": "灵岩",
+            "displayName": "Ling Yan (Chinese)",
+            "locale": "zh-CN"
+          },
+          {
+            "id": "灵小雅",
+            "displayName": "Ling Xiaoya (Chinese)",
+            "locale": "zh-CN"
+          }
+        ],
+        "languages": [
+          "en-US",
+          "zh-CN",
+          "ja-JP",
+          "ko-KR",
+          "de-DE",
+          "fr-FR",
+          "es-ES"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "VAE decoder graph",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/dec_c16_wfp16.tflite?download=true",
+          "downloadFileName": "dec_c16_wfp16.tflite",
+          "sizeInBytes": 722909248
+        },
+        {
+          "name": "Flow matching graph",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/flow_r4b_s10_wfp16.tflite?download=true",
+          "downloadFileName": "flow_r4b_s10_wfp16.tflite",
+          "sizeInBytes": 204500864
+        },
+        {
+          "name": "Aggregator graph",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/agg_r4b_wfp16.tflite?download=true",
+          "downloadFileName": "agg_r4b_wfp16.tflite",
+          "sizeInBytes": 203752128
+        },
+        {
+          "name": "Token embeddings",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/embed_tokens_f16.bin?download=true",
+          "downloadFileName": "embed_tokens_f16.bin",
+          "sizeInBytes": 272269312
+        },
+        {
+          "name": "Flow timestep embeddings",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/temb_epss10.bin?download=true",
+          "downloadFileName": "temb_epss10.bin",
+          "sizeInBytes": 40960
+        },
+        {
+          "name": "ISTFT Hann window",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/istft_window.bin?download=true",
+          "downloadFileName": "istft_window.bin",
+          "sizeInBytes": 14112
+        },
+        {
+          "name": "Stop head weights",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/stop_head.bin?download=true",
+          "downloadFileName": "stop_head.bin",
+          "sizeInBytes": 7176
+        },
+        {
+          "name": "Unicode char classes",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/char_classes.bin?download=true",
+          "downloadFileName": "char_classes.bin",
+          "sizeInBytes": 13540
+        },
+        {
+          "name": "Tokenizer vocab",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/tokenizer_vocab.txt?download=true",
+          "downloadFileName": "tokenizer_vocab.txt",
+          "sizeInBytes": 1521126
+        },
+        {
+          "name": "Tokenizer merges",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/tokenizer_merges.txt?download=true",
+          "downloadFileName": "tokenizer_merges.txt",
+          "sizeInBytes": 1671839
+        },
+        {
+          "name": "Tokenizer added tokens",
+          "url": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B/resolve/b152e98c14fdf19c850d26f6c8ae64b680c986f4/tokenizer_added.txt?download=true",
+          "downloadFileName": "tokenizer_added.txt",
+          "sizeInBytes": 1344
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Ming-3.0-tts-0.5B",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
+    },
+    {
+      "name": "Magpie TTS 357M (ONNX)",
+      "modelId": "Masterx/magpie-tts-multilingual-357m-ONNX",
+      "modelFile": "text_encoder_int8.onnx",
+      "description": "NVIDIA Magpie TTS Multilingual 357M (INT8 ONNX) neural text-to-speech model running on ONNX Runtime across 10 languages with 5 expressive speakers.",
+      "sizeInBytes": 390242041,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "1b33fbc4057bb4f67effd6944b3a471f886aad9c",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "magpie_tts_multilingual_357m",
+        "defaultVoice": "sofia",
+        "voices": [
+          {
+            "id": "aria",
+            "displayName": "Aria (Female)",
+            "locale": ""
+          },
+          {
+            "id": "jason",
+            "displayName": "Jason (Male)",
+            "locale": ""
+          },
+          {
+            "id": "john",
+            "displayName": "John (Male)",
+            "locale": ""
+          },
+          {
+            "id": "leo",
+            "displayName": "Leo (Male)",
+            "locale": ""
+          },
+          {
+            "id": "sofia",
+            "displayName": "Sofia (Female)",
+            "locale": ""
+          }
+        ],
+        "languages": [
+          "en-US",
+          "de-DE",
+          "es-ES",
+          "fr-FR",
+          "it-IT",
+          "pt-BR",
+          "hi-IN",
+          "ar-SA",
+          "ko-KR",
+          "vi-VN"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "Decoder step graph (INT8)",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/decoder_step_int8.onnx?download=true",
+          "downloadFileName": "decoder_step_int8.onnx",
+          "sizeInBytes": 119720820
+        },
+        {
+          "name": "Local step graph (INT8)",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/local_step_int8.onnx?download=true",
+          "downloadFileName": "local_step_int8.onnx",
+          "sizeInBytes": 113947162
+        },
+        {
+          "name": "NanoCodec decoder graph",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/codec_decoder.onnx?download=true",
+          "downloadFileName": "codec_decoder.onnx",
+          "sizeInBytes": 128130025
+        },
+        {
+          "name": "Audio embeddings table",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/audio_embeddings.bin?download=true",
+          "downloadFileName": "audio_embeddings.bin",
+          "sizeInBytes": 99483648
+        },
+        {
+          "name": "Speaker context embeddings",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/speaker_context.bin?download=true",
+          "downloadFileName": "speaker_context.bin",
+          "sizeInBytes": 3333120
+        },
+        {
+          "name": "Magpie tokenizer vocab",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/magpie_tokenizers.json?download=true",
+          "downloadFileName": "magpie_tokenizers.json",
+          "sizeInBytes": 16139
+        },
+        {
+          "name": "English IPA dictionary",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/en_ipa_cmudict-0.7b_nv23.01.txt?download=true",
+          "downloadFileName": "en_ipa_cmudict-0.7b_nv23.01.txt",
+          "sizeInBytes": 3093097
+        },
+        {
+          "name": "English heteronyms list",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/en_heteronyms-052722.txt?download=true",
+          "downloadFileName": "en_heteronyms-052722.txt",
+          "sizeInBytes": 1606
+        },
+        {
+          "name": "German IPA dictionary",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/de_nv230119.dict?download=true",
+          "downloadFileName": "de_nv230119.dict",
+          "sizeInBytes": 4313907
+        },
+        {
+          "name": "German heteronyms list",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/de_nv230119.heteronym?download=true",
+          "downloadFileName": "de_nv230119.heteronym",
+          "sizeInBytes": 44566
+        },
+        {
+          "name": "Spanish IPA dictionary",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/es_ES_nv230301.dict?download=true",
+          "downloadFileName": "es_ES_nv230301.dict",
+          "sizeInBytes": 2230910
+        },
+        {
+          "name": "Portuguese IPA dictionary",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/pt_br_prondict-v1.0.dict?download=true",
+          "downloadFileName": "pt_br_prondict-v1.0.dict",
+          "sizeInBytes": 3580284
+        },
+        {
+          "name": "Hindi IPA dictionary",
+          "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/hi_phoneme_merged_phoneme_dict.dict?download=true",
+          "downloadFileName": "hi_phoneme_merged_phoneme_dict.dict",
+          "sizeInBytes": 7319864
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
     },
     {
       "name": "Audio8-TTS Realistic 0.6B (TTS)",
@@ -1633,9 +1524,21 @@
         "engineModelId": "audio8_tts_realistic_0_6b",
         "defaultVoice": "default",
         "voices": [
-          { "id": "default", "displayName": "Default (Neutral)", "locale": "" },
-          { "id": "en_librispeech_1272", "displayName": "LibriSpeech 1272 (English)", "locale": "" },
-          { "id": "ja_funasr_example", "displayName": "FunASR Sample (Japanese)", "locale": "" }
+          {
+            "id": "default",
+            "displayName": "Default (Neutral)",
+            "locale": ""
+          },
+          {
+            "id": "en_librispeech_1272",
+            "displayName": "LibriSpeech 1272 (English)",
+            "locale": ""
+          },
+          {
+            "id": "ja_funasr_example",
+            "displayName": "FunASR Sample (Japanese)",
+            "locale": ""
+          }
         ],
         "languages": [
           "zh-CN",
@@ -1664,14 +1567,54 @@
         ]
       },
       "extraDataFiles": [
-        { "name": "Fast AR graph", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/fast_ar_int8.tflite?download=true", "downloadFileName": "fast_ar_int8.tflite", "sizeInBytes": 67780320 },
-        { "name": "Codec decoder T128", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/codec_decoder_fp16_T128.tflite?download=true", "downloadFileName": "codec_decoder_fp16_T128.tflite", "sizeInBytes": 261633152 },
-        { "name": "Codec decoder T192", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/codec_decoder_fp16_T192.tflite?download=true", "downloadFileName": "codec_decoder_fp16_T192.tflite", "sizeInBytes": 261829760 },
-        { "name": "BPE tokenizer", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/tokenizer.json?download=true", "downloadFileName": "tokenizer.json", "sizeInBytes": 12217872 },
-        { "name": "English reference codes", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/en_librispeech_1272/codes.npy?download=true", "downloadFileName": "en_codes.npy", "sizeInBytes": 3188 },
-        { "name": "English reference metadata", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/en_librispeech_1272/meta.json?download=true", "downloadFileName": "en_meta.json", "sizeInBytes": 428 },
-        { "name": "Japanese reference codes", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/ja_funasr_example/codes.npy?download=true", "downloadFileName": "ja_codes.npy", "sizeInBytes": 3248 },
-        { "name": "Japanese reference metadata", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/ja_funasr_example/meta.json?download=true", "downloadFileName": "ja_meta.json", "sizeInBytes": 446 }
+        {
+          "name": "Fast AR graph",
+          "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/fast_ar_int8.tflite?download=true",
+          "downloadFileName": "fast_ar_int8.tflite",
+          "sizeInBytes": 67780320
+        },
+        {
+          "name": "Codec decoder T128",
+          "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/codec_decoder_fp16_T128.tflite?download=true",
+          "downloadFileName": "codec_decoder_fp16_T128.tflite",
+          "sizeInBytes": 261633152
+        },
+        {
+          "name": "Codec decoder T192",
+          "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/codec_decoder_fp16_T192.tflite?download=true",
+          "downloadFileName": "codec_decoder_fp16_T192.tflite",
+          "sizeInBytes": 261829760
+        },
+        {
+          "name": "BPE tokenizer",
+          "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/tokenizer.json?download=true",
+          "downloadFileName": "tokenizer.json",
+          "sizeInBytes": 12217872
+        },
+        {
+          "name": "English reference codes",
+          "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/en_librispeech_1272/codes.npy?download=true",
+          "downloadFileName": "en_codes.npy",
+          "sizeInBytes": 3188
+        },
+        {
+          "name": "English reference metadata",
+          "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/en_librispeech_1272/meta.json?download=true",
+          "downloadFileName": "en_meta.json",
+          "sizeInBytes": 428
+        },
+        {
+          "name": "Japanese reference codes",
+          "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/ja_funasr_example/codes.npy?download=true",
+          "downloadFileName": "ja_codes.npy",
+          "sizeInBytes": 3248
+        },
+        {
+          "name": "Japanese reference metadata",
+          "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/ja_funasr_example/meta.json?download=true",
+          "downloadFileName": "ja_meta.json",
+          "sizeInBytes": 446
+        }
       ],
       "defaultConfig": {
         "topK": 0,
@@ -1681,180 +1624,8 @@
         "accelerators": "cpu"
       },
       "learnMoreUrl": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b",
-      "taskTypes": []
-    },
-    {
-      "name": "Magpie TTS 357M (ONNX)",
-      "modelId": "Masterx/magpie-tts-multilingual-357m-ONNX",
-      "modelFile": "text_encoder_int8.onnx",
-      "description": "NVIDIA Magpie TTS Multilingual 357M (INT8 ONNX) neural text-to-speech model running on ONNX Runtime across 10 languages with 5 expressive speakers.",
-      "sizeInBytes": 390242041,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "1b33fbc4057bb4f67effd6944b3a471f886aad9c",
-      "modelType": "tts",
-      "ttsConfig": {
-        "engineModelId": "magpie_tts_multilingual_357m",
-        "defaultVoice": "sofia",
-        "voices": [
-          { "id": "aria", "displayName": "Aria (Female)", "locale": "" },
-          { "id": "jason", "displayName": "Jason (Male)", "locale": "" },
-          { "id": "john", "displayName": "John (Male)", "locale": "" },
-          { "id": "leo", "displayName": "Leo (Male)", "locale": "" },
-          { "id": "sofia", "displayName": "Sofia (Female)", "locale": "" }
-        ],
-        "languages": [
-          "en-US",
-          "de-DE",
-          "es-ES",
-          "fr-FR",
-          "it-IT",
-          "pt-BR",
-          "hi-IN",
-          "ar-SA",
-          "ko-KR",
-          "vi-VN"
-        ]
-      },
-      "extraDataFiles": [
-        { "name": "Decoder step graph (INT8)", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/decoder_step_int8.onnx?download=true", "downloadFileName": "decoder_step_int8.onnx", "sizeInBytes": 119720820 },
-        { "name": "Local step graph (INT8)", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/local_step_int8.onnx?download=true", "downloadFileName": "local_step_int8.onnx", "sizeInBytes": 113947162 },
-        { "name": "NanoCodec decoder graph", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/codec_decoder.onnx?download=true", "downloadFileName": "codec_decoder.onnx", "sizeInBytes": 128130025 },
-        { "name": "Audio embeddings table", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/audio_embeddings.bin?download=true", "downloadFileName": "audio_embeddings.bin", "sizeInBytes": 99483648 },
-        { "name": "Speaker context embeddings", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/speaker_context.bin?download=true", "downloadFileName": "speaker_context.bin", "sizeInBytes": 3333120 },
-        { "name": "Magpie tokenizer vocab", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/magpie_tokenizers.json?download=true", "downloadFileName": "magpie_tokenizers.json", "sizeInBytes": 16139 },
-        { "name": "English IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/en_ipa_cmudict-0.7b_nv23.01.txt?download=true", "downloadFileName": "en_ipa_cmudict-0.7b_nv23.01.txt", "sizeInBytes": 3093097 },
-        { "name": "English heteronyms list", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/en_heteronyms-052722.txt?download=true", "downloadFileName": "en_heteronyms-052722.txt", "sizeInBytes": 1606 },
-        { "name": "German IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/de_nv230119.dict?download=true", "downloadFileName": "de_nv230119.dict", "sizeInBytes": 4313907 },
-        { "name": "German heteronyms list", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/de_nv230119.heteronym?download=true", "downloadFileName": "de_nv230119.heteronym", "sizeInBytes": 44566 },
-        { "name": "Spanish IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/es_ES_nv230301.dict?download=true", "downloadFileName": "es_ES_nv230301.dict", "sizeInBytes": 2230910 },
-        { "name": "Portuguese IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/pt_br_prondict-v1.0.dict?download=true", "downloadFileName": "pt_br_prondict-v1.0.dict", "sizeInBytes": 3580284 },
-        { "name": "Hindi IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/hi_phoneme_merged_phoneme_dict.dict?download=true", "downloadFileName": "hi_phoneme_merged_phoneme_dict.dict", "sizeInBytes": 7319864 }
-      ],
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX",
-      "taskTypes": []
-    },
-    {
-      "name": "Chatterbox Multilingual (ONNX)",
-      "modelId": "onnx-community/chatterbox-multilingual-ONNX",
-      "modelFile": "onnx/language_model_q4.onnx",
-      "description": "Resemble AI Chatterbox Multilingual (Q4 ONNX) expressive text-to-speech model running on ONNX Runtime across 23 languages.",
-      "sizeInBytes": 227911,
-      "minDeviceMemoryInGb": 6,
-      "commitHash": "452d3f434aa592098f1eedac9099f33642ab2da5",
-      "modelType": "tts",
-      "ttsConfig": {
-        "engineModelId": "chatterbox_multilingual_onnx",
-        "defaultVoice": "default",
-        "voices": [
-          { "id": "default", "displayName": "Default Expressive Voice", "locale": "" }
-        ],
-        "languages": [
-          "en-US",
-          "zh-CN",
-          "ja-JP",
-          "ko-KR",
-          "de-DE",
-          "fr-FR",
-          "es-ES",
-          "it-IT",
-          "pt-PT",
-          "ru-RU",
-          "ar-SA",
-          "hi-IN",
-          "nl-NL",
-          "pl-PL",
-          "tr-TR",
-          "sv-SE",
-          "da-DK",
-          "fi-FI",
-          "nb-NO",
-          "el-GR",
-          "he-IL",
-          "ms-MY",
-          "sw-KE"
-        ]
-      },
-      "extraDataFiles": [
-        { "name": "Language model weights (Q4)", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/language_model_q4.onnx_data?download=true", "downloadFileName": "language_model_q4.onnx_data", "sizeInBytes": 353621248 },
-        { "name": "Speech encoder graph", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/speech_encoder.onnx?download=true", "downloadFileName": "speech_encoder.onnx", "sizeInBytes": 1184608 },
-        { "name": "Speech encoder weights", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/speech_encoder.onnx_data?download=true", "downloadFileName": "speech_encoder.onnx_data", "sizeInBytes": 591274880 },
-        { "name": "Token embedding graph", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/embed_tokens.onnx?download=true", "downloadFileName": "embed_tokens.onnx", "sizeInBytes": 13286 },
-        { "name": "Token embedding weights", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/embed_tokens.onnx_data?download=true", "downloadFileName": "embed_tokens.onnx_data", "sizeInBytes": 68390912 },
-        { "name": "Conditional decoder graph", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/conditional_decoder.onnx?download=true", "downloadFileName": "conditional_decoder.onnx", "sizeInBytes": 6350448 },
-        { "name": "Conditional decoder weights", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/conditional_decoder.onnx_data?download=true", "downloadFileName": "conditional_decoder.onnx_data", "sizeInBytes": 533970816 },
-        { "name": "BPE tokenizer", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/tokenizer.json?download=true", "downloadFileName": "tokenizer.json", "sizeInBytes": 71798 },
-        { "name": "Cangjie Chinese mapping", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/Cangjie5_TC.json?download=true", "downloadFileName": "Cangjie5_TC.json", "sizeInBytes": 1920163 },
-        { "name": "Default voice reference WAV", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/default_voice.wav?download=true", "downloadFileName": "default_voice.wav", "sizeInBytes": 714320 }
-      ],
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX",
-      "taskTypes": []
-    },
-    {
-      "name": "Sopro v2 Turbo (LiteRT)",
-      "modelId": "litert-community/sopro-v2-turbo",
-      "modelFile": "int8/sopro_ar_merged_r6_int8.tflite",
-      "description": "Sopro v2 Turbo compact streaming neural text-to-speech model running natively on LiteRT CompiledModel across English, Portuguese, French, and German.",
-      "sizeInBytes": 55249192,
-      "minDeviceMemoryInGb": 4,
-      "commitHash": "ae735c30c3319ff71ccae9035222e00d36aa39a7",
-      "modelType": "tts",
-      "ttsConfig": {
-        "engineModelId": "sopro_v2_turbo",
-        "defaultVoice": "demo_voice",
-        "voices": [
-          { "id": "demo_voice", "displayName": "Demo Voice (CC0)", "locale": "" }
-        ],
-        "languages": [
-          "en-US",
-          "pt-PT",
-          "fr-FR",
-          "de-DE"
-        ]
-      },
-      "extraDataFiles": [
-        { "name": "Runtime contract", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/contract.json?download=true", "downloadFileName": "contract.json", "sizeInBytes": 198247 },
-        { "name": "R6 graph contract", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/contract_r6.json?download=true", "downloadFileName": "contract_r6.json", "sizeInBytes": 93961 },
-        { "name": "R9 graph contract", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/contract_r9.json?download=true", "downloadFileName": "contract_r9.json", "sizeInBytes": 2383 },
-        { "name": "AR lookup tables", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/ar_tables_fp32.bin?download=true", "downloadFileName": "ar_tables_fp32.bin", "sizeInBytes": 25741312 },
-        { "name": "AR lookup table manifest", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/ar_tables_fp32.json?download=true", "downloadFileName": "ar_tables_fp32.json", "sizeInBytes": 801 },
-        { "name": "Demo reference WAV", "url": "https://huggingface.co/kyutai/tts-voices/resolve/323332d33f997de8394f24a193e1a76df720e01a/voice-donations/0a67.wav?download=true", "downloadFileName": "demo_voice.wav", "sizeInBytes": 480044 },
-        { "name": "DSP filterbank constants", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/dsp_constants_fp32.bin?download=true", "downloadFileName": "dsp_constants_fp32.bin", "sizeInBytes": 446224 },
-        { "name": "DSP constants manifest", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/host_assets.json?download=true", "downloadFileName": "host_assets.json", "sizeInBytes": 6665 },
-        { "name": "SentencePiece tokenizer", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/tokenizer.model?download=true", "downloadFileName": "tokenizer.model", "sizeInBytes": 370821 },
-        { "name": "Acoustic condition T4096", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_acoustic_condition_t4096_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_acoustic_condition_t4096_wfp16.tflite", "sizeInBytes": 50820160 },
-        { "name": "Acoustic condition T2048", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_acoustic_condition_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_acoustic_condition_wfp16.tflite", "sizeInBytes": 50820160 },
-        { "name": "Acoustic velocity T4096", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_acoustic_velocity_t4096_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_acoustic_velocity_t4096_wfp16.tflite", "sizeInBytes": 65712384 },
-        { "name": "Acoustic velocity T2048", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_acoustic_velocity_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_acoustic_velocity_wfp16.tflite", "sizeInBytes": 64655616 },
-        { "name": "Semantic encoder", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_semantic_encoder_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_semantic_encoder_wfp16.tflite", "sizeInBytes": 41371840 },
-        { "name": "Style prefix graph", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/fp32/sopro_style_prefix_r9_fp32.tflite?download=true", "downloadFileName": "sopro_style_prefix_fp32.tflite", "sizeInBytes": 3193116 },
-        { "name": "Speaker encoder", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_speaker_encoder_wfp16.tflite?download=true", "downloadFileName": "sopro_speaker_encoder_wfp16.tflite", "sizeInBytes": 6516144 },
-        { "name": "Vocoder flush graph", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_vocoder_stream_flush_wfp16.tflite?download=true", "downloadFileName": "sopro_vocoder_stream_flush_wfp16.tflite", "sizeInBytes": 27246640 },
-        { "name": "Vocoder start graph", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_vocoder_stream_start_wfp16.tflite?download=true", "downloadFileName": "sopro_vocoder_stream_start_wfp16.tflite", "sizeInBytes": 27250512 },
-        { "name": "Vocoder step graph", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_vocoder_stream_step_wfp16.tflite?download=true", "downloadFileName": "sopro_vocoder_stream_step_wfp16.tflite", "sizeInBytes": 27247488 }
-      ],
-      "defaultConfig": {
-        "topK": 0,
-        "topP": 0.0,
-        "temperature": 0.0,
-        "maxTokens": 0,
-        "accelerators": "cpu"
-      },
-      "learnMoreUrl": "https://huggingface.co/litert-community/sopro-v2-turbo",
-      "taskTypes": []
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
     }
   ],
   "deviceRequirements": {
@@ -1898,7 +1669,7 @@
             "Pixel 11",
             "Pixel 11 Pro",
             "Pixel 11 Pro XL",
-            "Pixel 11 Pro Fold",
+            "Pixel 11 Pro Fold"
           ]
         },
         {

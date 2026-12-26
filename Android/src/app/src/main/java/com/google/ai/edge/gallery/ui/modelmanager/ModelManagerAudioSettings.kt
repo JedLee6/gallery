@@ -25,6 +25,7 @@ import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelDownloadFailureReason
 import com.google.ai.edge.gallery.data.ModelDownloadStatus
 import com.google.ai.edge.gallery.data.ModelDownloadStatusType
+import com.google.ai.edge.gallery.data.ModelSelectionTarget
 import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.RuntimeType
 import com.google.ai.edge.gallery.data.Task
@@ -139,6 +140,14 @@ internal fun createDefaultSpeechSelectionUseCase(
     asrServiceProvider = asrServiceProvider,
     scope = scope,
   )
+}
+
+internal fun ModelManagerViewModel.observeSupplementaryModelStates() {
+  viewModelScope.launch {
+    supplementarySpeechModelRepository.modelStates.collect { states ->
+      mutableUiState.update { it.copy(supplementaryModelStates = states) }
+    }
+  }
 }
 
 internal fun ModelManagerViewModel.observeTtsSettingsUiState() {
@@ -775,8 +784,16 @@ fun ModelManagerViewModel.buildAudioTabUiState(
   currentShowInterimResults: Boolean = showInterimResults.value,
   currentVoicePreviewUiState: VoicePreviewUiState = voicePreviewUiState.value,
 ): ConfigAudioTabUiState {
-  val hideSystemSpeechDefaults =
-    getCustomTaskByTaskId(task.id)?.modelSelectionConfig?.hideSystemSpeechDefaults == true
+  val selectionConfig = getCustomTaskByTaskId(task.id)?.modelSelectionConfig
+  val hideSystemSpeechDefaults = selectionConfig?.hideSystemSpeechDefaults == true
+  val asrModelFilter: (Model) -> Boolean =
+    selectionConfig?.sections
+      ?.firstOrNull { it.target == ModelSelectionTarget.ASR_MODEL }
+      ?.modelFilter ?: { true }
+  val ttsModelFilter: (Model) -> Boolean =
+    selectionConfig?.sections
+      ?.firstOrNull { it.target == ModelSelectionTarget.TTS_MODEL }
+      ?.modelFilter ?: { true }
   val repository = supplementarySpeechModelRepository
   val selectedTtsModel =
     currentUiState.supplementaryModels.firstOrNull {
@@ -790,6 +807,8 @@ fun ModelManagerViewModel.buildAudioTabUiState(
     enableTts = true,
     hideSystemSpeechDefaults = hideSystemSpeechDefaults,
     supplementaryModels = currentUiState.supplementaryModels,
+    asrModelFilter = asrModelFilter,
+    ttsModelFilter = ttsModelFilter,
     modelStates = repository.modelStates.value,
     languageStates = repository.languageStates.value,
     modelDownloadStatus = currentUiState.modelDownloadStatus,

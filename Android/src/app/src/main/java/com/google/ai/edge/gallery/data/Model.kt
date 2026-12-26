@@ -158,6 +158,9 @@ data class Model(
   /** A map of model capability to the task type ids that the model capability is allowed for. */
   val capabilityToTaskTypes: Map<ModelCapability, List<String>> = mapOf(),
 
+  /** Whether the model is shown in real-time live feature selectors (Live Chat, Translate, Caption). */
+  val visibleInLiveFeatures: Boolean = true,
+
   /** (optional) Strongly-typed metadata for the model. See [ModelMetadata] for more details. */
   val metadata: ModelMetadata = ModelMetadata(),
 

@@ -81,6 +81,7 @@ import com.google.ai.edge.gallery.data.markInitializationFailed
 import com.google.ai.edge.gallery.data.markInitializationStarted
 import com.google.ai.edge.gallery.data.markInitialized
 import com.google.ai.edge.gallery.data.resetInitialization
+import com.google.ai.edge.gallery.data.supplementary.SpeechModelState
 import com.google.ai.edge.gallery.data.supplementary.SpeechSelectionUseCase
 import com.google.ai.edge.gallery.data.supplementary.SupplementarySpeechModelRepository
 import com.google.ai.edge.gallery.di.IoDispatcher
@@ -261,6 +262,9 @@ data class ModelManagerUiState(
 
   /** Supplementary models that are not bound to a specific task. */
   val supplementaryModels: List<Model> = emptyList(),
+
+  /** Latest availability/gating states for supplementary speech models, keyed by model name. */
+  val supplementaryModelStates: Map<String, SpeechModelState> = emptyMap(),
 
   /**
    * The name of the main model last launched from the model selection screen of each task that has
@@ -609,6 +613,7 @@ constructor(
 
   init {
     observeTtsSettingsUiState()
+    observeSupplementaryModelStates()
   }
 
   open fun fetchModelDetails(modelId: String, onResult: (HfModelItemProto?) -> Unit) {
@@ -2952,6 +2957,7 @@ constructor(
       downloadOptionalComponents = _uiState.value.downloadOptionalComponents,
       extraDataDownloadStatus = extraDataDownloadStatus,
       supplementaryModels = _supplementaryModels.toList(),
+      supplementaryModelStates = supplementarySpeechModelRepository.modelStates.value,
       lastMainModelByTaskId = lastMainModelByTaskId,
     )
   }
@@ -3118,26 +3124,17 @@ internal fun mergeMissingBundledModels(
   allowlist: ModelAllowlist,
   bundledAllowlist: ModelAllowlist?,
 ): ModelAllowlist {
-  val bundledModels =
-    bundledAllowlist?.models.orEmpty().filter { it.runtimeType == null && it.name.isNotBlank() }
+  val bundledModels = bundledAllowlist?.models.orEmpty().filter { it.name.isNotBlank() }
   if (bundledModels.isEmpty()) {
     return allowlist
   }
-  val existingNames = allowlist.models.mapNotNull { it.name.ifBlank { null } }.toSet()
-  val existingRepoFiles =
-    allowlist.models
-      .mapNotNull { model -> model.modelId.ifBlank { null }?.let { id -> id to model.modelFile } }
-      .toSet()
-  val missingModels =
-    bundledModels.filter { bundled ->
-      bundled.name !in existingNames &&
-        (bundled.modelId.isBlank() || (bundled.modelId to bundled.modelFile) !in existingRepoFiles)
-    }
-  return if (missingModels.isEmpty()) {
-    allowlist
-  } else {
-    allowlist.copy(models = allowlist.models + missingModels)
-  }
+  // Enforce the bundled fork allowlist as authoritative for model membership and display order,
+  // preventing upstream remote or previously cached allowlists from re-introducing removed models
+  // or altering the curated order.
+  return allowlist.copy(
+    models = bundledModels,
+    deviceRequirements = bundledAllowlist?.deviceRequirements ?: allowlist.deviceRequirements,
+  )
 }
 
 private fun getAllowlistUrl(version: String): String {

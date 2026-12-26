@@ -296,7 +296,13 @@ fun candidatesFor(
       task.models.filter { !it.downloadInfo.imported && section.modelFilter(it) }
     ModelSelectionTarget.ASR_MODEL ->
       modelManagerUiState.supplementaryModels.filter {
-        it.modelType == ModelType.ASR && section.modelFilter(it)
+        it.modelType == ModelType.ASR &&
+          isSpeechModelVisible(
+            model = it,
+            speechState = modelManagerUiState.supplementaryModelStates[it.name],
+            downloadStatus = modelManagerUiState.modelDownloadStatus[it.name],
+          ) &&
+          section.modelFilter(it)
       }
     ModelSelectionTarget.TTS_MODEL ->
       buildList {
@@ -305,7 +311,13 @@ fun candidatesFor(
         }
         addAll(
           modelManagerUiState.supplementaryModels.filter {
-            it.modelType == ModelType.TTS && section.modelFilter(it)
+            it.modelType == ModelType.TTS &&
+              isSpeechModelVisible(
+                model = it,
+                speechState = modelManagerUiState.supplementaryModelStates[it.name],
+                downloadStatus = modelManagerUiState.modelDownloadStatus[it.name],
+              ) &&
+              section.modelFilter(it)
           }
         )
       }

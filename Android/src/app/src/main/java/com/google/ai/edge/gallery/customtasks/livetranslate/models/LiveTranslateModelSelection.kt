@@ -32,9 +32,11 @@ const val LIVE_TRANSLATE_ASR_MODEL_SECTION_ID = "live_translate_asr"
 /** Section ID for the Live Translate text-to-speech (TTS) model. */
 const val LIVE_TRANSLATE_TTS_MODEL_SECTION_ID = "live_translate_tts"
 
-internal fun isLiveTranslateAsrModel(model: Model): Boolean = model.modelType == ModelType.ASR
+internal fun isLiveTranslateAsrModel(model: Model): Boolean =
+  model.modelType == ModelType.ASR && model.visibleInLiveFeatures
 
-internal fun isLiveTranslateTtsModel(model: Model): Boolean = model.modelType == ModelType.TTS
+internal fun isLiveTranslateTtsModel(model: Model): Boolean =
+  model.modelType == ModelType.TTS && model.visibleInLiveFeatures
 
 /**
  * Model selection configuration for Live Translate: lets the user pick any LLM main model, any

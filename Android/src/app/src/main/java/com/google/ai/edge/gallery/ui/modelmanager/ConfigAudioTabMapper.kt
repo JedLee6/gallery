@@ -50,6 +50,8 @@ internal fun buildConfigAudioTabUiState(
   enableTts: Boolean = true,
   hideSystemSpeechDefaults: Boolean = false,
   supplementaryModels: List<Model> = emptyList(),
+  asrModelFilter: (Model) -> Boolean = { true },
+  ttsModelFilter: (Model) -> Boolean = { true },
   modelStates: Map<String, SpeechModelState> = emptyMap(),
   languageStates: Map<String, Map<String, LanguageState>> = emptyMap(),
   modelDownloadStatus: Map<String, ModelDownloadStatus> = emptyMap(),
@@ -72,6 +74,7 @@ internal fun buildConfigAudioTabUiState(
         task = task,
         hideSystemSpeechDefaults = hideSystemSpeechDefaults,
         supplementaryModels = supplementaryModels,
+        asrModelFilter = asrModelFilter,
         modelStates = modelStates,
         languageStates = languageStates,
         modelDownloadStatus = modelDownloadStatus,
@@ -95,6 +98,7 @@ internal fun buildConfigAudioTabUiState(
         task = task,
         hideSystemSpeechDefaults = hideSystemSpeechDefaults,
         supplementaryModels = supplementaryModels,
+        ttsModelFilter = ttsModelFilter,
         modelStates = modelStates,
         languageStates = languageStates,
         modelDownloadStatus = modelDownloadStatus,
@@ -114,6 +118,7 @@ private fun buildConfigAsrSection(
   task: Task,
   hideSystemSpeechDefaults: Boolean,
   supplementaryModels: List<Model>,
+  asrModelFilter: (Model) -> Boolean,
   modelStates: Map<String, SpeechModelState>,
   languageStates: Map<String, Map<String, LanguageState>>,
   modelDownloadStatus: Map<String, ModelDownloadStatus>,
@@ -130,6 +135,7 @@ private fun buildConfigAsrSection(
   val allAsrModels =
     (supplementaryModels.filter { it.modelType == ModelType.ASR } + downloadedAsrModels)
       .distinctBy { it.name }
+      .filter(asrModelFilter)
 
   val selectedAsrModel = allAsrModels.firstOrNull { model ->
     isAsrModelSelected(model, selectedAsrEngineType, selectedAsrModelId)
@@ -292,7 +298,7 @@ private fun buildAsrModelDropdownItems(
         fallbackDownloadStatus = null,
         supportedAsrEngines = supportedAsrEngines,
       )
-    if (state is SpeechModelState.Hidden) {
+    if (!isSpeechModelVisible(model, state, modelDownloadStatus[model.name])) {
       continue
     }
     val itemStatus =
@@ -569,6 +575,7 @@ private fun buildConfigTtsSection(
   task: Task,
   hideSystemSpeechDefaults: Boolean,
   supplementaryModels: List<Model>,
+  ttsModelFilter: (Model) -> Boolean,
   modelStates: Map<String, SpeechModelState>,
   languageStates: Map<String, Map<String, LanguageState>>,
   modelDownloadStatus: Map<String, ModelDownloadStatus>,
@@ -581,6 +588,7 @@ private fun buildConfigTtsSection(
     (supplementaryModels.filter { it.modelType == ModelType.TTS } +
         ttsSettingsUiState.downloadedModels)
       .distinctBy { it.name }
+      .filter(ttsModelFilter)
 
   val selectedModelId = ttsSettingsUiState.selectedModelId
   val selectedTtsModel = allTtsModels.firstOrNull { model ->
@@ -623,7 +631,7 @@ private fun buildConfigTtsSection(
             if (model.name == selectedTtsModel?.name) ttsDownloadStatus else null,
           downloadedModels = ttsSettingsUiState.downloadedModels,
         )
-      if (state is SpeechModelState.Hidden) {
+      if (!isSpeechModelVisible(model, state, modelDownloadStatus[model.name] ?: ttsDownloadStatus)) {
         continue
       }
       val engineId = SpeechSelectionUseCase.ttsEngineIdOf(model)

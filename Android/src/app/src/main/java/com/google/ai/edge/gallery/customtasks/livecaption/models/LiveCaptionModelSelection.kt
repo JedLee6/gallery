@@ -29,7 +29,8 @@ const val LIVE_CAPTION_ASR_MODEL_SECTION_ID = "live_caption_asr"
 /** Section ID for the optional main AI model translating live captions. */
 const val LIVE_CAPTION_MAIN_MODEL_SECTION_ID = "live_caption_main"
 
-internal fun isLiveCaptionAsrModel(model: Model): Boolean = model.modelType == ModelType.ASR
+internal fun isLiveCaptionAsrModel(model: Model): Boolean =
+  model.modelType == ModelType.ASR && model.visibleInLiveFeatures
 
 internal fun isLiveCaptionLlmModel(model: Model): Boolean = model.modelType == ModelType.TASK
 

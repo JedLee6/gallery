@@ -33,10 +33,12 @@ const val LIVE_CHAT_ASR_MODEL_SECTION_ID = "live_chat_asr"
 const val LIVE_CHAT_TTS_MODEL_SECTION_ID = "live_chat_tts"
 
 /** Whether [model] is a speech recognition model selectable in Live Chat's ASR section. */
-internal fun isLiveChatAsrModel(model: Model): Boolean = model.modelType == ModelType.ASR
+internal fun isLiveChatAsrModel(model: Model): Boolean =
+  model.modelType == ModelType.ASR && model.visibleInLiveFeatures
 
 /** Whether [model] is a text-to-speech model selectable in Live Chat's TTS section. */
-internal fun isLiveChatTtsModel(model: Model): Boolean = model.modelType == ModelType.TTS
+internal fun isLiveChatTtsModel(model: Model): Boolean =
+  model.modelType == ModelType.TTS && model.visibleInLiveFeatures
 
 /**
  * Model selection configuration for Live Chat: allows picking any LLM main model, any ASR model

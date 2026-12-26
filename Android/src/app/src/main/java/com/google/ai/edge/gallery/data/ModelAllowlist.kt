@@ -138,6 +138,11 @@ data class AllowedModel(
    * [DeviceRequirementSets.AICORE_LLM].
    */
   val deviceRequirement: String? = null,
+  /**
+   * Whether this speech model is shown in real-time live features (Live Chat, Live Translate,
+   * Live Caption, XR Language Teacher). Defaults to `true` when omitted.
+   */
+  @SerializedName("visibleInLiveFeatures") val visibleInLiveFeatures: Boolean? = null,
 ) {
   /**
    * The device-requirement set this model needs, falling back to [DeviceRequirementSets.AICORE_LLM]
@@ -377,6 +382,7 @@ data class AllowedModel(
       capabilities = capabilities ?: emptyList(),
       capabilityToTaskTypes = capabilityToTaskTypes ?: emptyMap(),
       bestForTaskIds = resolvedBestForTaskIds,
+      visibleInLiveFeatures = visibleInLiveFeatures ?: true,
       metadata = metadata ?: ModelMetadata(),
     )
   }
