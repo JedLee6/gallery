@@ -28,15 +28,19 @@ import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioPauseSegmenter
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioSpeechSegment
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeHistorySession
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribePhase
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranslationPromptHelper
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.AudioTranscribeHistoryRepository
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.FileAsrTranscriber
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.StreamingAudioFileDecoder
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.defaultMainLanguage
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.mapEngineLocalesToLanguages
@@ -108,6 +112,7 @@ constructor(
   @param:ApplicationContext private val context: Context,
   private val streamingAudioFileDecoder: StreamingAudioFileDecoder,
   private val fileAsrTranscriber: FileAsrTranscriber,
+  private val historyRepository: AudioTranscribeHistoryRepository,
   private val asrServiceProvider: AsrServiceProvider,
   private val asrSettingsRepository: AsrSettingsRepository,
   private val speechSelectionUseCase: SpeechSelectionUseCase,
@@ -136,8 +141,16 @@ constructor(
   private var playbackTickerJob: Job? = null
   private var quickSwitchResolveJob: Job? = null
   private var hasInitializedHostSelection = false
+  private var currentSessionId: String = UUID.randomUUID().toString()
+  private var currentSessionStartTimestampMs: Long = 0L
 
   init {
+    viewModelScope.launch {
+      historyRepository.ensureLoaded()
+      historyRepository.sessions.collect { sessions ->
+        _uiState.update { it.copy(historySessions = sessions) }
+      }
+    }
     viewModelScope.launch {
       combine(
           asrSettingsRepository.selectedModelId,
@@ -517,8 +530,93 @@ constructor(
     _uiState.update { it.copy(srtExportMode = mode) }
   }
 
+  fun onExportFormatSelected(format: TranscriptExportFormat) {
+    _uiState.update { it.copy(exportFormat = format) }
+  }
+
   fun setShowSrtPreview(show: Boolean) {
     _uiState.update { it.copy(showSrtPreview = show) }
+  }
+
+  fun toggleReaderMode() {
+    _uiState.update { it.copy(isReaderMode = !it.isReaderMode) }
+  }
+
+  fun setReaderMode(enabled: Boolean) {
+    _uiState.update { it.copy(isReaderMode = enabled) }
+  }
+
+  fun openHistorySheet() {
+    _uiState.update { it.copy(isHistorySheetOpen = true) }
+  }
+
+  fun dismissHistorySheet() {
+    _uiState.update { it.copy(isHistorySheetOpen = false) }
+  }
+
+  fun deleteHistorySession(sessionId: String) {
+    viewModelScope.launch {
+      historyRepository.deleteSession(sessionId)
+      if (_uiState.value.activeSessionId == sessionId) {
+        currentSessionId = UUID.randomUUID().toString()
+        currentSessionStartTimestampMs = 0L
+        _uiState.update { it.copy(activeSessionId = null) }
+      }
+    }
+  }
+
+  fun clearAllHistorySessions() {
+    viewModelScope.launch {
+      historyRepository.clearAll()
+      currentSessionId = UUID.randomUUID().toString()
+      currentSessionStartTimestampMs = 0L
+      _uiState.update { it.copy(activeSessionId = null) }
+    }
+  }
+
+  fun loadHistorySession(session: AudioTranscribeHistorySession) {
+    cancelProcessing(saveHistory = false)
+    releaseMediaPlayer()
+    currentSessionId = session.sessionId
+    currentSessionStartTimestampMs = session.startTimestampMs
+    val restoredTargetLang =
+      runCatching { Language.valueOf(session.targetLanguageName) }
+        .getOrDefault(_uiState.value.targetLanguage)
+    val hasTranslations =
+      session.translationEnabled || session.segments.any { it.translatedText.isNotBlank() }
+    val uriStr = session.audioUri?.takeIf { it.isNotBlank() }
+    _uiState.update { current ->
+      current.copy(
+        selectedAudioUri = uriStr,
+        selectedAudioName = session.audioName,
+        fileDurationMs = session.fileDurationMs,
+        processedDurationMs = session.fileDurationMs,
+        progressFraction = 1f,
+        playbackPositionMs = 0L,
+        isPlayingAudio = false,
+        activeSegmentId = null,
+        phase = AudioTranscribePhase.COMPLETED,
+        translationEnabled = hasTranslations,
+        targetLanguage = restoredTargetLang,
+        segments = session.segments.map { it.copy(isTranslating = false) },
+        searchQuery = "",
+        errorMessage = null,
+        translatedSegmentCount = session.segments.count { it.translatedText.isNotBlank() },
+        totalSegmentsDiscovered = session.segments.size,
+        isVideoFile = session.isVideoFile,
+        videoAspectRatio = session.videoAspectRatio.coerceIn(0.4f, 2.5f),
+        isHistorySheetOpen = false,
+        activeSessionId = session.sessionId,
+        mediaPlaybackUnavailable = false,
+      )
+    }
+    if (!session.isVideoFile && uriStr != null) {
+      prepareMediaPlayer(Uri.parse(uriStr))
+    }
+  }
+
+  fun onMediaPlaybackError() {
+    _uiState.update { it.copy(isPlayingAudio = false, mediaPlaybackUnavailable = true) }
   }
 
   fun setUserScrolledUp(scrolledUp: Boolean) {
@@ -536,6 +634,8 @@ constructor(
     }
     viewModelScope.launch {
       val metadata = withContext(ioDispatcher) { streamingAudioFileDecoder.inspectFileMetadata(uri) }
+      currentSessionId = UUID.randomUUID().toString()
+      currentSessionStartTimestampMs = 0L
       _uiState.update {
         it.copy(
           selectedAudioUri = uri.toString(),
@@ -553,6 +653,8 @@ constructor(
           translatedSegmentCount = 0,
           totalSegmentsDiscovered = 0,
           errorMessage = null,
+          activeSessionId = null,
+          mediaPlaybackUnavailable = false,
         )
       }
       if (!metadata.isVideo) {
@@ -585,6 +687,8 @@ constructor(
     translationJob?.cancel()
     pauseMediaPlayer()
 
+    currentSessionId = UUID.randomUUID().toString()
+    currentSessionStartTimestampMs = System.currentTimeMillis()
     _uiState.update {
       it.copy(
         phase = AudioTranscribePhase.PREPARING_ASR,
@@ -594,6 +698,8 @@ constructor(
         translatedSegmentCount = 0,
         totalSegmentsDiscovered = 0,
         errorMessage = null,
+        activeSessionId = currentSessionId,
+        mediaPlaybackUnavailable = false,
       )
     }
     onRunningStateChangedCallback(true)
@@ -699,6 +805,7 @@ constructor(
                   totalSegmentsDiscovered = processedBlocks,
                 )
               }
+              autoSaveCurrentSession()
             } else {
               _uiState.update { it.copy(totalSegmentsDiscovered = processedBlocks) }
             }
@@ -723,6 +830,7 @@ constructor(
                 progressFraction = 1f,
               )
             }
+            autoSaveCurrentSession()
           }
         } catch (e: CancellationException) {
           _uiState.update {
@@ -847,6 +955,7 @@ constructor(
         progressFraction = 1f,
       )
     }
+    autoSaveCurrentSession()
   }
 
   private suspend fun ensureAiModelInitialized(model: Model) {
@@ -936,7 +1045,7 @@ constructor(
       }
     }
 
-  fun cancelProcessing() {
+  fun cancelProcessing(saveHistory: Boolean = true) {
     pipelineJob?.cancel()
     translationJob?.cancel()
     viewModelScope.launch {
@@ -950,7 +1059,43 @@ constructor(
         segments = current.segments.map { it.copy(isTranslating = false) },
       )
     }
+    if (saveHistory) {
+      viewModelScope.launch { autoSaveCurrentSession() }
+    }
     onRunningStateChangedCallback(false)
+  }
+
+  private suspend fun autoSaveCurrentSession() {
+    val state = _uiState.value
+    val nonBlankSegments = state.segments.filter { it.originalText.isNotBlank() }
+    if (nonBlankSegments.isEmpty()) return
+    val sessionId =
+      currentSessionId.ifBlank { UUID.randomUUID().toString().also { currentSessionId = it } }
+    val startMs =
+      currentSessionStartTimestampMs.takeIf { it > 0L }
+        ?: System.currentTimeMillis().also { currentSessionStartTimestampMs = it }
+    val title = LiveTranslateLanguageHelper.buildSessionTitle(nonBlankSegments.first().originalText)
+    historyRepository.upsertSession(
+      AudioTranscribeHistorySession(
+        sessionId = sessionId,
+        title = title,
+        startTimestampMs = startMs,
+        audioUri = state.selectedAudioUri,
+        audioName = state.selectedAudioName,
+        fileDurationMs = state.fileDurationMs,
+        isVideoFile = state.isVideoFile,
+        videoAspectRatio = state.videoAspectRatio,
+        asrModelName = state.asrModelName,
+        asrLanguageCode = state.asrLanguageCode,
+        translationEnabled =
+          state.translationEnabled || nonBlankSegments.any { it.translatedText.isNotBlank() },
+        targetLanguageName = state.targetLanguage.name,
+        segments = nonBlankSegments,
+      )
+    )
+    _uiState.update { current ->
+      if (current.activeSessionId == null) current.copy(activeSessionId = sessionId) else current
+    }
   }
 
   private fun updateSegment(id: String, transform: (TranscriptSegment) -> TranscriptSegment) {
@@ -986,6 +1131,7 @@ constructor(
         }
       } catch (e: Exception) {
         Log.w(TAG, "MediaPlayer failed to prepare for $uri", e)
+        _uiState.update { it.copy(mediaPlaybackUnavailable = true) }
       }
     }
   }
@@ -1140,44 +1286,66 @@ constructor(
       ?: segments.lastOrNull { posMs >= it.startMs && posMs <= it.endMs + 400L }?.id
   }
 
+  fun buildExportContent(): String =
+    SrtFormatter.formatTranscript(
+      segments = _uiState.value.segments,
+      mode = _uiState.value.srtExportMode,
+      format = _uiState.value.exportFormat,
+      audioFileName = _uiState.value.selectedAudioName,
+    )
+
+  fun suggestedExportFileName(): String =
+    SrtFormatter.buildExportFileName(
+      audioFileName = _uiState.value.selectedAudioName,
+      format = _uiState.value.exportFormat,
+    )
+
+  fun currentExportMimeType(): String = _uiState.value.exportFormat.mimeType
+
   fun buildSrtContent(): String =
     SrtFormatter.formatSrt(_uiState.value.segments, _uiState.value.srtExportMode)
 
   fun suggestedSrtFileName(): String =
     SrtFormatter.buildSrtFileName(_uiState.value.selectedAudioName)
 
-  suspend fun writeSrtToUri(uri: Uri): Boolean =
+  suspend fun writeExportToUri(uri: Uri): Boolean =
     withContext(ioDispatcher) {
       runCatching {
-        val srt = buildSrtContent()
+        val content = buildExportContent()
         context.contentResolver.openOutputStream(uri)?.use { stream ->
-          stream.write(srt.toByteArray(Charsets.UTF_8))
+          stream.write(content.toByteArray(Charsets.UTF_8))
           stream.flush()
         } ?: error("Failed to open output stream")
         true
       }.getOrElse { e ->
-        Log.e(TAG, "Failed writing SRT file", e)
+        Log.e(TAG, "Failed writing exported transcript file", e)
         false
       }
     }
 
-  suspend fun createShareSrtIntent(): Intent? =
+  suspend fun writeSrtToUri(uri: Uri): Boolean = writeExportToUri(uri)
+
+  suspend fun createShareExportIntent(): Intent? =
     withContext(ioDispatcher) {
       runCatching {
-        val srt = buildSrtContent()
-        if (srt.isBlank()) return@runCatching null
+        val content = buildExportContent()
+        if (content.isBlank()) return@runCatching null
+        val fileName = suggestedExportFileName()
+        val mime = currentExportMimeType()
         val dir = File(context.cacheDir, "srt_exports").apply { mkdirs() }
-        val file = File(dir, suggestedSrtFileName())
-        file.writeText(srt, Charsets.UTF_8)
+        val file = File(dir, fileName)
+        file.writeText(content, Charsets.UTF_8)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         Intent(Intent.ACTION_SEND).apply {
-          type = "application/x-subrip"
+          type = mime
           putExtra(Intent.EXTRA_STREAM, uri)
-          putExtra(Intent.EXTRA_SUBJECT, suggestedSrtFileName())
+          putExtra(Intent.EXTRA_SUBJECT, fileName)
           addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
       }.getOrNull()
     }
+
+  suspend fun createShareSrtIntent(): Intent? = createShareExportIntent()
 
   private fun releaseMediaPlayer() {
     playbackTickerJob?.cancel()

@@ -16,7 +16,10 @@
 
 package com.google.ai.edge.gallery.customtasks.audiotranscribe
 
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeHistorySession
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.AudioFileMetadata
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.computeNormalizedVideoAspectRatio
 import com.google.ai.edge.gallery.data.AsrProfile
@@ -51,6 +54,47 @@ class AudioTranscribeTranslationStateAndVideoTest {
     assertFalse(state.isVideoFile)
     assertEquals(16f / 9f, state.videoAspectRatio, 0.01f)
     assertTrue(state.quickSwitchForcingAsrModels.isEmpty())
+    assertFalse(state.isReaderMode)
+    assertEquals(TranscriptExportFormat.SRT, state.exportFormat)
+    assertTrue(state.historySessions.isEmpty())
+    assertFalse(state.isHistorySheetOpen)
+    assertFalse(state.mediaPlaybackUnavailable)
+  }
+
+  @Test
+  fun historySession_countsBlocksAndCharactersAccurately() {
+    val session =
+      AudioTranscribeHistorySession(
+        sessionId = "s1",
+        title = "First spoken block",
+        startTimestampMs = 1_798_285_000_000L,
+        audioUri = "content://media/audio/1",
+        audioName = "meeting.m4a",
+        fileDurationMs = 45_000L,
+        isVideoFile = false,
+        videoAspectRatio = 16f / 9f,
+        segments =
+          listOf(
+            TranscriptSegment(
+              id = "1",
+              index = 0,
+              startMs = 0L,
+              endMs = 2000L,
+              originalText = "  Hello  ",
+              translatedText = "Hallo",
+            ),
+            TranscriptSegment(
+              id = "2",
+              index = 1,
+              startMs = 2500L,
+              endMs = 5000L,
+              originalText = "world!",
+              translatedText = "Welt!",
+            ),
+          ),
+      )
+    assertEquals(2, session.segmentCount)
+    assertEquals(11, session.transcribedCharCount)
   }
 
   @Test

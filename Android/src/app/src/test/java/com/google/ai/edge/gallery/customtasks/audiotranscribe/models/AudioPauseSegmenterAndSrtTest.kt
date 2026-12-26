@@ -187,6 +187,64 @@ class AudioPauseSegmenterAndSrtTest {
   }
 
   @Test
+  fun transcriptExportFormatsSupportTxtCsvJsonAndAllContentModes() {
+    assertEquals("interview.txt", SrtFormatter.buildExportFileName("interview.mp4", TranscriptExportFormat.TXT))
+    assertEquals("interview.srt", SrtFormatter.buildExportFileName("interview.mp4", TranscriptExportFormat.SRT))
+    assertEquals("interview.csv", SrtFormatter.buildExportFileName("interview.mp4", TranscriptExportFormat.CSV))
+    assertEquals("interview.json", SrtFormatter.buildExportFileName("interview.mp4", TranscriptExportFormat.JSON))
+
+    val segs =
+      listOf(
+        TranscriptSegment(
+          id = "1",
+          index = 0,
+          startMs = 1_000L,
+          endMs = 3_500L,
+          originalText = "Hello, \"world\"!",
+          translatedText = "Hallo, \"Welt\"!",
+        )
+      )
+
+    val txtBilingual =
+      SrtFormatter.formatTranscript(segs, SrtExportMode.BILINGUAL, TranscriptExportFormat.TXT)
+    assertTrue(txtBilingual.contains("[00:01 - 00:03]"))
+    assertTrue(txtBilingual.contains("Hello, \"world\"!\nHallo, \"Welt\"!"))
+
+    val txtOrig =
+      SrtFormatter.formatTranscript(segs, SrtExportMode.ORIGINAL_ONLY, TranscriptExportFormat.TXT)
+    assertTrue(txtOrig.contains("Hello, \"world\"!"))
+    assertTrue(!txtOrig.contains("Hallo, \"Welt\"!"))
+
+    val txtTrans =
+      SrtFormatter.formatTranscript(segs, SrtExportMode.TRANSLATED_ONLY, TranscriptExportFormat.TXT)
+    assertTrue(txtTrans.contains("Hallo, \"Welt\"!"))
+    assertTrue(!txtTrans.contains("Hello, \"world\"!"))
+
+    val csvBilingual =
+      SrtFormatter.formatTranscript(segs, SrtExportMode.BILINGUAL, TranscriptExportFormat.CSV)
+    assertTrue(csvBilingual.startsWith("block,start_ms,end_ms,start_time,end_time,original,translation\n"))
+    assertTrue(csvBilingual.contains("\"Hello, \"\"world\"\"!\""))
+    assertTrue(csvBilingual.contains("\"Hallo, \"\"Welt\"\"!\""))
+
+    val csvTrans =
+      SrtFormatter.formatTranscript(segs, SrtExportMode.TRANSLATED_ONLY, TranscriptExportFormat.CSV)
+    assertTrue(csvTrans.startsWith("block,start_ms,end_ms,start_time,end_time,translation\n"))
+    assertTrue(!csvTrans.contains("Hello,"))
+
+    val jsonOrig =
+      SrtFormatter.formatTranscript(
+        segs,
+        SrtExportMode.ORIGINAL_ONLY,
+        TranscriptExportFormat.JSON,
+        audioFileName = "interview.mp4",
+      )
+    assertTrue(jsonOrig.contains("\"fileName\": \"interview.mp4\""))
+    assertTrue(jsonOrig.contains("\"mode\": \"ORIGINAL_ONLY\""))
+    assertTrue(jsonOrig.contains("\"original\": \"Hello, \\\"world\\\"!\""))
+    assertTrue(!jsonOrig.contains("\"translation\":"))
+  }
+
+  @Test
   fun translationPromptAndSanitizerCleanTagsAndQuotes() {
     val prompt =
       AudioTranslationPromptHelper.buildSegmentTranslationPrompt(

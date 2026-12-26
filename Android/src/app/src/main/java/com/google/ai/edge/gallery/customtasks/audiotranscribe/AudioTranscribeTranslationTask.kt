@@ -131,8 +131,10 @@ constructor(@ApplicationContext private val context: Context) : CustomTask {
       viewModel.setRunningStateCallback { isBusy ->
         customTaskData.setAppBarControlsDisabled(isBusy)
       }
+      customTaskData.setHistoryClickHandler { viewModel.openHistorySheet() }
       onDispose {
         customTaskData.setAppBarControlsDisabled(false)
+        customTaskData.setHistoryClickHandler(null)
       }
     }
 

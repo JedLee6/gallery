@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -79,6 +80,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -120,6 +122,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -130,6 +133,7 @@ import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTransc
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels.AudioTranscribeTranslationViewModel
@@ -222,6 +226,11 @@ fun AudioTranscribeTranslationScreen(
               durationMs = exoPlayer.duration.coerceAtLeast(0L),
             )
           }
+
+          override fun onPlayerError(error: PlaybackException) {
+            isExoPlaying = false
+            viewModel.onMediaPlaybackError()
+          }
         }
 
       val controller =
@@ -265,17 +274,18 @@ fun AudioTranscribeTranslationScreen(
       }
     }
 
-  val saveSrtLauncher =
+  val saveExportLauncher =
     rememberLauncherForActivityResult(
-      ActivityResultContracts.CreateDocument("application/x-subrip")
+      ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
       if (uri != null) {
+        val savedName = viewModel.suggestedExportFileName()
         scope.launch {
-          val ok = viewModel.writeSrtToUri(uri)
+          val ok = viewModel.writeExportToUri(uri)
           if (ok) {
             Toast.makeText(
                 context,
-                context.getString(R.string.audiotranscribe_srt_saved),
+                context.getString(R.string.audiotranscribe_srt_saved, savedName),
                 Toast.LENGTH_SHORT,
               )
               .show()
@@ -335,24 +345,26 @@ fun AudioTranscribeTranslationScreen(
         .navigationBarsPadding()
         .padding(bottom = bottomPadding),
   ) {
-    SetupAndControlsCard(
-      uiState = uiState,
-      isExpanded = isSetupExpanded,
-      onToggleExpand = { isSetupExpanded = !isSetupExpanded },
-      onPickAudio = { pickAudioLauncher.launch(arrayOf("audio/*", "video/*")) },
-      onChooseAsrModel = onChooseAsrModel,
-      onAsrLanguageCodeSelected = { viewModel.onAsrLanguageCodeSelected(it) },
-      onShowAutoDetectOnlyInfo = { showAutoDetectInfoDialog = true },
-      onSwitchToForcingAsrModel = { viewModel.switchToForcingAsrModel(it) },
-      onSwitchToSystemDefaultAsr = { viewModel.switchToSystemDefaultAsr() },
-      onTranslationToggle = { viewModel.onTranslationEnabledChanged(it) },
-      onSelectAiModel = { viewModel.onSelectAiModel(it) },
-      onChooseAiModelFromManager = onChooseAiModel,
-      onOpenTargetLanguageSheet = { showTargetLanguageSheet = true },
-      onStartTranscription = { viewModel.startTranscription() },
-      onTranslateBlocks = { viewModel.translateExistingSegments(forceAll = true) },
-      onCancel = { viewModel.cancelProcessing() },
-    )
+    AnimatedVisibility(visible = !uiState.isReaderMode || uiState.segments.isEmpty()) {
+      SetupAndControlsCard(
+        uiState = uiState,
+        isExpanded = isSetupExpanded,
+        onToggleExpand = { isSetupExpanded = !isSetupExpanded },
+        onPickAudio = { pickAudioLauncher.launch(arrayOf("audio/*", "video/*")) },
+        onChooseAsrModel = onChooseAsrModel,
+        onAsrLanguageCodeSelected = { viewModel.onAsrLanguageCodeSelected(it) },
+        onShowAutoDetectOnlyInfo = { showAutoDetectInfoDialog = true },
+        onSwitchToForcingAsrModel = { viewModel.switchToForcingAsrModel(it) },
+        onSwitchToSystemDefaultAsr = { viewModel.switchToSystemDefaultAsr() },
+        onTranslationToggle = { viewModel.onTranslationEnabledChanged(it) },
+        onSelectAiModel = { viewModel.onSelectAiModel(it) },
+        onChooseAiModelFromManager = onChooseAiModel,
+        onOpenTargetLanguageSheet = { showTargetLanguageSheet = true },
+        onStartTranscription = { viewModel.startTranscription() },
+        onTranslateBlocks = { viewModel.translateExistingSegments(forceAll = true) },
+        onCancel = { viewModel.cancelProcessing() },
+      )
+    }
 
     AnimatedVisibility(visible = uiState.isBusy) {
       ProgressStatusBanner(
@@ -376,46 +388,51 @@ fun AudioTranscribeTranslationScreen(
       }
     }
 
+    if (uiState.mediaPlaybackUnavailable && uiState.selectedAudioUri != null) {
+      Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+      ) {
+        Text(
+          text = stringResource(R.string.audiotranscribe_history_media_unavailable),
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          style = MaterialTheme.typography.bodySmall,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+      }
+    }
+
     if (uiState.segments.isNotEmpty()) {
       TranscriptToolbar(
         uiState = uiState,
         matchCount = filteredSegments.size,
+        isVideoAvailable =
+          uiState.isVideoFile && exoPlayer != null && !uiState.mediaPlaybackUnavailable,
+        showVideoPreview = showVideoPreview,
         onSearchQueryChanged = { viewModel.onSearchQueryChanged(it) },
         onViewModeSelected = { viewModel.onViewModeSelected(it) },
-        onOpenSrtSheet = { viewModel.setShowSrtPreview(true) },
+        onToggleReaderMode = { viewModel.toggleReaderMode() },
+        onOpenExportSheet = { viewModel.setShowSrtPreview(true) },
+        onToggleVideoPreview = { showVideoPreview = !showVideoPreview },
       )
     }
 
-    if (uiState.isVideoFile && exoPlayer != null) {
-      if (showVideoPreview) {
-        VideoPlayerCard(
-          exoPlayer = exoPlayer,
-          aspectRatio = uiState.videoAspectRatio,
-          isPlaying = isExoPlaying,
-          isExpanded = isVideoExpanded,
-          onTogglePlayPause = { viewModel.togglePlayPause() },
-          onToggleExpand = { isVideoExpanded = !isVideoExpanded },
-          onHideVideo = { showVideoPreview = false },
-        )
-      } else {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-          horizontalArrangement = Arrangement.End,
-        ) {
-          FilterChip(
-            selected = false,
-            onClick = { showVideoPreview = true },
-            leadingIcon = {
-              Icon(
-                imageVector = Icons.Rounded.VideoFile,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-              )
-            },
-            label = { Text(stringResource(R.string.audiotranscribe_show_video)) },
-          )
-        }
-      }
+    if (
+      uiState.isVideoFile &&
+        exoPlayer != null &&
+        showVideoPreview &&
+        !uiState.mediaPlaybackUnavailable
+    ) {
+      VideoPlayerCard(
+        exoPlayer = exoPlayer,
+        aspectRatio = uiState.videoAspectRatio,
+        isPlaying = isExoPlaying,
+        isExpanded = isVideoExpanded,
+        onTogglePlayPause = { viewModel.togglePlayPause() },
+        onToggleExpand = { isVideoExpanded = !isVideoExpanded },
+        onHideVideo = { showVideoPreview = false },
+      )
     }
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -459,7 +476,7 @@ fun AudioTranscribeTranslationScreen(
       }
     }
 
-    if (uiState.selectedAudioUri != null) {
+    if (uiState.selectedAudioUri != null && !uiState.mediaPlaybackUnavailable) {
       DockedAudioPlayerBar(
         uiState = uiState,
         onTogglePlayPause = { viewModel.togglePlayPause() },
@@ -481,15 +498,18 @@ fun AudioTranscribeTranslationScreen(
   }
 
   if (uiState.showSrtPreview) {
+    val exportContent = viewModel.buildExportContent()
+    val suggestedExportName = viewModel.suggestedExportFileName()
     SrtExportBottomSheet(
       uiState = uiState,
-      srtContent = viewModel.buildSrtContent(),
-      suggestedFileName = viewModel.suggestedSrtFileName(),
+      exportContent = exportContent,
+      suggestedFileName = suggestedExportName,
+      onExportFormatSelected = { viewModel.onExportFormatSelected(it) },
       onExportModeSelected = { viewModel.onSrtExportModeSelected(it) },
-      onSaveFile = { saveSrtLauncher.launch(viewModel.suggestedSrtFileName()) },
+      onSaveFile = { saveExportLauncher.launch(suggestedExportName) },
       onCopy = {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
-        clipboard?.setPrimaryClip(ClipData.newPlainText("SubRip SRT", viewModel.buildSrtContent()))
+        clipboard?.setPrimaryClip(ClipData.newPlainText(suggestedExportName, exportContent))
         Toast.makeText(
             context,
             context.getString(R.string.audiotranscribe_srt_copied),
@@ -499,7 +519,7 @@ fun AudioTranscribeTranslationScreen(
       },
       onShare = {
         scope.launch {
-          val intent = viewModel.createShareSrtIntent()
+          val intent = viewModel.createShareExportIntent()
           if (intent != null) {
             context.startActivity(
               Intent.createChooser(intent, context.getString(R.string.audiotranscribe_share_srt))
@@ -508,6 +528,17 @@ fun AudioTranscribeTranslationScreen(
         }
       },
       onDismiss = { viewModel.setShowSrtPreview(false) },
+    )
+  }
+
+  if (uiState.isHistorySheetOpen) {
+    AudioTranscribeHistorySheet(
+      sessions = uiState.historySessions,
+      activeSessionId = uiState.activeSessionId,
+      onSelectSession = { viewModel.loadHistorySession(it) },
+      onDeleteSession = { viewModel.deleteHistorySession(it) },
+      onClearAll = { viewModel.clearAllHistorySessions() },
+      onDismiss = { viewModel.dismissHistorySheet() },
     )
   }
 
@@ -703,12 +734,12 @@ private fun SetupAndControlsCard(
   ) {
     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Row(
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier.fillMaxWidth(),
       ) {
         Row(
-          verticalAlignment = Alignment.CenterVertically,
+          verticalAlignment = Alignment.Top,
           horizontalArrangement = Arrangement.spacedBy(10.dp),
           modifier = Modifier.weight(1f).clickable(enabled = !uiState.isBusy) { onPickAudio() },
         ) {
@@ -733,7 +764,7 @@ private fun SetupAndControlsCard(
                 else stringResource(R.string.audiotranscribe_pick_audio_title),
               style = MaterialTheme.typography.titleSmall,
               fontWeight = FontWeight.SemiBold,
-              maxLines = 1,
+              maxLines = 2,
               overflow = TextOverflow.Ellipsis,
             )
             val langSummary = formatActiveAsrLanguageSummary(uiState)
@@ -746,31 +777,43 @@ private fun SetupAndControlsCard(
                 },
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 2,
+              maxLines = 4,
               overflow = TextOverflow.Ellipsis,
             )
           }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          TextButton(onClick = onPickAudio, enabled = !uiState.isBusy) {
-            Text(
-              text =
-                if (uiState.selectedAudioUri != null) {
-                  stringResource(R.string.audiotranscribe_change_file)
-                } else {
-                  stringResource(R.string.audiotranscribe_select_file)
-                }
+        if (uiState.segments.isNotEmpty() || uiState.selectedAudioUri != null) {
+          IconButton(onClick = onToggleExpand, modifier = Modifier.size(32.dp)) {
+            Icon(
+              imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+              contentDescription = null,
             )
           }
-          if (uiState.segments.isNotEmpty() || uiState.selectedAudioUri != null) {
-            IconButton(onClick = onToggleExpand, modifier = Modifier.size(32.dp)) {
-              Icon(
-                imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = null,
-              )
-            }
-          }
         }
+      }
+
+      FilledTonalButton(
+        onClick = onPickAudio,
+        enabled = !uiState.isBusy,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Icon(
+          imageVector = if (uiState.isVideoFile) Icons.Rounded.VideoFile else Icons.Rounded.AudioFile,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+          text =
+            if (uiState.selectedAudioUri != null) {
+              stringResource(R.string.audiotranscribe_change_file)
+            } else {
+              stringResource(R.string.audiotranscribe_select_file)
+            },
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
 
       AnimatedVisibility(visible = isExpanded) {
@@ -1156,9 +1199,9 @@ private fun SetupAndControlsCard(
             }
           }
 
-          // Primary CTAs
-          Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          // Primary CTAs (each action in its own dedicated row)
+          Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
           ) {
             if (uiState.isBusy) {
@@ -1176,7 +1219,7 @@ private fun SetupAndControlsCard(
                   uiState.selectedAudioUri != null &&
                     uiState.asrReadiness != SpeechEngineReadiness.ERROR,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
               ) {
                 Icon(
                   imageVector = Icons.Rounded.GraphicEq,
@@ -1202,13 +1245,14 @@ private fun SetupAndControlsCard(
                 FilledTonalButton(
                   onClick = onTranslateBlocks,
                   shape = RoundedCornerShape(14.dp),
+                  modifier = Modifier.fillMaxWidth(),
                 ) {
                   Icon(
                     imageVector = Icons.Rounded.Translate,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                   )
-                  Spacer(Modifier.width(6.dp))
+                  Spacer(Modifier.width(8.dp))
                   Text(stringResource(R.string.audiotranscribe_translate_now_button))
                 }
               }
@@ -1285,79 +1329,162 @@ private fun ProgressStatusBanner(
 private fun TranscriptToolbar(
   uiState: AudioTranscribeTranslationUiState,
   matchCount: Int,
+  isVideoAvailable: Boolean,
+  showVideoPreview: Boolean,
   onSearchQueryChanged: (String) -> Unit,
   onViewModeSelected: (TranscriptViewMode) -> Unit,
-  onOpenSrtSheet: () -> Unit,
+  onToggleReaderMode: () -> Unit,
+  onOpenExportSheet: () -> Unit,
+  onToggleVideoPreview: () -> Unit,
 ) {
+  var showDisplayStyleMenu by remember { mutableStateOf(false) }
+
   Column(
     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    OutlinedTextField(
-      value = uiState.searchQuery,
-      onValueChange = onSearchQueryChanged,
-      singleLine = true,
-      placeholder = { Text(stringResource(R.string.audiotranscribe_search_placeholder)) },
-      leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-      trailingIcon = {
-        if (uiState.searchQuery.isNotEmpty()) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-              text = "$matchCount",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            IconButton(onClick = { onSearchQueryChanged("") }) {
-              Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+    AnimatedVisibility(visible = !uiState.isReaderMode) {
+      OutlinedTextField(
+        value = uiState.searchQuery,
+        onValueChange = onSearchQueryChanged,
+        singleLine = true,
+        placeholder = { Text(stringResource(R.string.audiotranscribe_search_placeholder)) },
+        leadingIcon = {
+          Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+        },
+        trailingIcon = {
+          if (uiState.searchQuery.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Text(
+                text = "$matchCount",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              IconButton(onClick = { onSearchQueryChanged("") }) {
+                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+              }
             }
           }
-        }
-      },
-      shape = RoundedCornerShape(14.dp),
-      colors =
-        OutlinedTextFieldDefaults.colors(
-          unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-          focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        ),
-      modifier = Modifier.fillMaxWidth(),
-    )
+        },
+        shape = RoundedCornerShape(14.dp),
+        colors =
+          OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+          ),
+        modifier = Modifier.fillMaxWidth(),
+      )
+    }
 
     Row(
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
-      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
     ) {
-      Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-      ) {
+      FilterChip(
+        selected = uiState.isReaderMode,
+        onClick = onToggleReaderMode,
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.Rounded.MenuBook,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+        },
+        label = { Text(stringResource(R.string.audiotranscribe_reader_mode)) },
+        colors =
+          FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+          ),
+        border =
+          FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = uiState.isReaderMode,
+            selectedBorderColor = MaterialTheme.colorScheme.primary,
+            selectedBorderWidth = 1.5.dp,
+          ),
+      )
+
+      Box {
         FilterChip(
-          selected = uiState.viewMode == TranscriptViewMode.BILINGUAL,
-          onClick = { onViewModeSelected(TranscriptViewMode.BILINGUAL) },
-          label = { Text(stringResource(R.string.audiotranscribe_view_bilingual)) },
+          selected = false,
+          onClick = { showDisplayStyleMenu = true },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Rounded.Subtitles,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          trailingIcon = {
+            Icon(
+              imageVector = Icons.Rounded.ExpandMore,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          label = { Text(stringResource(R.string.audiotranscribe_text_display_style)) },
         )
-        FilterChip(
-          selected = uiState.viewMode == TranscriptViewMode.ORIGINAL_ONLY,
-          onClick = { onViewModeSelected(TranscriptViewMode.ORIGINAL_ONLY) },
-          label = { Text(stringResource(R.string.audiotranscribe_view_original)) },
-        )
-        FilterChip(
-          selected = uiState.viewMode == TranscriptViewMode.TRANSLATED_ONLY,
-          onClick = { onViewModeSelected(TranscriptViewMode.TRANSLATED_ONLY) },
-          label = { Text(stringResource(R.string.audiotranscribe_view_translated)) },
-        )
+
+        DropdownMenu(
+          expanded = showDisplayStyleMenu,
+          onDismissRequest = { showDisplayStyleMenu = false },
+        ) {
+          val styleOptions =
+            listOf(
+              TranscriptViewMode.BILINGUAL to R.string.audiotranscribe_view_bilingual,
+              TranscriptViewMode.ORIGINAL_ONLY to R.string.audiotranscribe_view_original,
+              TranscriptViewMode.TRANSLATED_ONLY to R.string.audiotranscribe_view_translated,
+            )
+          styleOptions.forEach { (mode, labelRes) ->
+            DropdownMenuItem(
+              text = { Text(stringResource(labelRes)) },
+              trailingIcon = {
+                if (uiState.viewMode == mode) {
+                  Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              },
+              onClick = {
+                showDisplayStyleMenu = false
+                onViewModeSelected(mode)
+              },
+            )
+          }
+        }
       }
 
-      Spacer(Modifier.width(8.dp))
+      FilterChip(
+        selected = false,
+        onClick = onOpenExportSheet,
+        leadingIcon = {
+          Icon(
+            imageVector = Icons.Rounded.Download,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+        },
+        label = { Text(stringResource(R.string.audiotranscribe_export_srt)) },
+      )
 
-      FilledTonalButton(
-        onClick = onOpenSrtSheet,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(12.dp),
-      ) {
-        Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(stringResource(R.string.audiotranscribe_export_srt))
+      if (isVideoAvailable) {
+        FilterChip(
+          selected = showVideoPreview,
+          onClick = onToggleVideoPreview,
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Rounded.VideoFile,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          label = { Text(stringResource(R.string.audiotranscribe_show_video)) },
+        )
       }
     }
   }
@@ -1715,8 +1842,9 @@ private fun TargetLanguagePickerSheet(
 @Composable
 private fun SrtExportBottomSheet(
   uiState: AudioTranscribeTranslationUiState,
-  srtContent: String,
+  exportContent: String,
   suggestedFileName: String,
+  onExportFormatSelected: (TranscriptExportFormat) -> Unit,
   onExportModeSelected: (SrtExportMode) -> Unit,
   onSaveFile: () -> Unit,
   onCopy: () -> Unit,
@@ -1726,7 +1854,7 @@ private fun SrtExportBottomSheet(
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
   ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
     Column(
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
       modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
     ) {
       Text(
@@ -1740,7 +1868,33 @@ private fun SrtExportBottomSheet(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
 
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Text(
+        text = stringResource(R.string.audiotranscribe_export_format_label),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      ) {
+        TranscriptExportFormat.entries.forEach { format ->
+          FilterChip(
+            selected = uiState.exportFormat == format,
+            onClick = { onExportFormatSelected(format) },
+            label = { Text(format.label) },
+          )
+        }
+      }
+
+      Text(
+        text = stringResource(R.string.audiotranscribe_export_content_label),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      ) {
         FilterChip(
           selected = uiState.srtExportMode == SrtExportMode.BILINGUAL,
           onClick = { onExportModeSelected(SrtExportMode.BILINGUAL) },
@@ -1762,10 +1916,10 @@ private fun SrtExportBottomSheet(
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 300.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 260.dp),
       ) {
         Text(
-          text = srtContent.ifBlank { "(No subtitles yet)" },
+          text = exportContent.ifBlank { "(No transcript content yet)" },
           style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
           modifier = Modifier.verticalScroll(rememberScrollState()).padding(12.dp),
         )
@@ -1777,7 +1931,7 @@ private fun SrtExportBottomSheet(
       ) {
         Button(
           onClick = onSaveFile,
-          enabled = srtContent.isNotBlank(),
+          enabled = exportContent.isNotBlank(),
           shape = RoundedCornerShape(12.dp),
           modifier = Modifier.weight(1.2f),
         ) {
@@ -1787,14 +1941,14 @@ private fun SrtExportBottomSheet(
         }
         FilledTonalButton(
           onClick = onCopy,
-          enabled = srtContent.isNotBlank(),
+          enabled = exportContent.isNotBlank(),
           shape = RoundedCornerShape(12.dp),
         ) {
           Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
         }
         FilledTonalButton(
           onClick = onShare,
-          enabled = srtContent.isNotBlank(),
+          enabled = exportContent.isNotBlank(),
           shape = RoundedCornerShape(12.dp),
         ) {
           Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))

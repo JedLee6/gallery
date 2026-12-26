@@ -2403,9 +2403,9 @@
   <string name="livechat_history_delete_all_confirm" translatable="true" description="Confirmation body text when clearing all Live Chat history. [CHAR_LIMIT=80]">Clear all saved Live Chat conversations?</string>
 
   <!-- Live Translate -->
-  <string name="livetranslate_task_title" translatable="true" description="Title of the Live Translate custom task shown in the task list. [CHAR_LIMIT=30]">Live Translate</string>
-  <string name="livetranslate_task_short_description" translatable="true" description="Short subtitle shown under Live Translate on the home screen task card. [CHAR_LIMIT=60]">Two-way live voice conversation translator</string>
-  <string name="livetranslate_task_description" translatable="true" description="Description of the Live Translate task shown on the model selection screen. [CHAR_LIMIT=240]">Translate real-time spoken conversations between two languages on-device. Take turns speaking with automatic language detection and spoken translations.</string>
+  <string name="livetranslate_task_title" translatable="true" description="Title of the Live Translate &amp; Transcribe custom task shown in the task list. [CHAR_LIMIT=36]">Live Translate &amp; Transcribe</string>
+  <string name="livetranslate_task_short_description" translatable="true" description="Short subtitle shown under Live Translate &amp; Transcribe on the home screen task card. [CHAR_LIMIT=60]">Two-way live voice translation &amp; transcription</string>
+  <string name="livetranslate_task_description" translatable="true" description="Description of the Live Translate &amp; Transcribe task shown on the model selection screen. [CHAR_LIMIT=240]">Translate or transcribe real-time spoken conversations on-device. Take turns speaking with automatic language detection, live subtitles, and optional spoken translations.</string>
   <string name="livetranslate_model_selection_main_info" translatable="true" description="Tooltip for Main models section in Live Translate model selection. [CHAR_LIMIT=220]">Translates recognized speech accurately between your selected language pair in real time.</string>
   <string name="livetranslate_model_selection_asr_info" translatable="true" description="Tooltip for ASR models section in Live Translate model selection. [CHAR_LIMIT=220]">Listens continuously with echo cancellation to transcribe spoken turns from either speaker.</string>
   <string name="livetranslate_model_selection_tts_info" translatable="true" description="Tooltip for TTS models section in Live Translate model selection. [CHAR_LIMIT=220]">Reads translated replies aloud in the target language.</string>
@@ -2461,10 +2461,10 @@
   <string name="livetranslate_history_original_label" translatable="true" description="Section badge above original transcribed text in saved history details. [CHAR_LIMIT=25]">Transcribed</string>
   <string name="livetranslate_history_translated_label" translatable="true" description="Section badge above translated text in saved history details. [CHAR_LIMIT=25]">Translated</string>
 
-  <!-- Audio Transcribe & Translation -->
-  <string name="audiotranscribe_task_title" translatable="true" description="Title of the Transcribe and Translation task shown in the task list. [CHAR_LIMIT=32]">Transcribe &amp; Translation</string>
-  <string name="audiotranscribe_task_short_description" translatable="true" description="Short subtitle shown under Transcribe and Translation on the home screen task card. [CHAR_LIMIT=65]">Long-audio transcription, AI translation &amp; SRT export</string>
-  <string name="audiotranscribe_task_description" translatable="true" description="Description of the Transcribe and Translation task shown on the model selection screen. [CHAR_LIMIT=260]">Transcribe long audio files (60+ minutes) on-device split automatically at natural speaking pauses. Optionally select an AI model and target language to translate every block and export timed .srt subtitles.</string>
+  <!-- Audio/Video Translate & Transcribe -->
+  <string name="audiotranscribe_task_title" translatable="true" description="Title of the Audio/Video Translate &amp; Transcribe task shown in the task list. [CHAR_LIMIT=42]">Audio/Video Translate &amp; Transcribe</string>
+  <string name="audiotranscribe_task_short_description" translatable="true" description="Short subtitle shown under Audio/Video Translate &amp; Transcribe on the home screen task card. [CHAR_LIMIT=65]">Audio/video transcription, AI translation &amp; export</string>
+  <string name="audiotranscribe_task_description" translatable="true" description="Description of the Audio/Video Translate &amp; Transcribe task shown on the model selection screen. [CHAR_LIMIT=260]">Transcribe long audio and video files (60+ minutes) on-device split automatically at natural speaking pauses. Optionally select an AI model and target language to translate every block and export as TXT, SRT, CSV, or JSON.</string>
   <string name="audiotranscribe_model_selection_asr_info" translatable="true" description="Tooltip for ASR models section in Transcribe and Translation model selection. [CHAR_LIMIT=220]">Required. Transcribes your audio file segment by segment along natural speaking pauses.</string>
   <string name="audiotranscribe_model_selection_main_info" translatable="true" description="Tooltip for Main AI models section in Transcribe and Translation model selection. [CHAR_LIMIT=240]">Optional. Select an AI model if you want to translate transcribed blocks into a target language. You can skip this to transcribe only.</string>
   <string name="audiotranscribe_pick_audio_title" translatable="true" description="Headline on audio file picker card in Transcribe and Translation. [CHAR_LIMIT=50]">Choose an audio or video file</string>
@@ -2481,21 +2481,33 @@
   <string name="audiotranscribe_retranscribe_button" translatable="true" description="Button label to transcribe the audio file again. [CHAR_LIMIT=30]">Transcribe again</string>
   <string name="audiotranscribe_translate_now_button" translatable="true" description="Button label to translate or re-translate already transcribed segments. [CHAR_LIMIT=30]">Translate blocks</string>
   <string name="audiotranscribe_cancel_button" translatable="true" description="Button label to cancel ongoing transcription or translation. [CHAR_LIMIT=20]">Cancel</string>
-  <string name="audiotranscribe_export_srt" translatable="true" description="Button label to preview or export SRT subtitles. [CHAR_LIMIT=25]">Export .srt</string>
-  <string name="audiotranscribe_save_srt" translatable="true" description="Action label to save generated SRT file. [CHAR_LIMIT=25]">Save .srt file</string>
-  <string name="audiotranscribe_copy_srt" translatable="true" description="Action label to copy SRT content to clipboard. [CHAR_LIMIT=25]">Copy SRT</string>
-  <string name="audiotranscribe_share_srt" translatable="true" description="Action label to share SRT file. [CHAR_LIMIT=25]">Share .srt</string>
+  <string name="audiotranscribe_export_srt" translatable="true" description="Button label to preview or export transcript. [CHAR_LIMIT=25]">Export</string>
+  <string name="audiotranscribe_save_srt" translatable="true" description="Action label to save exported transcript file. [CHAR_LIMIT=25]">Save file</string>
+  <string name="audiotranscribe_copy_srt" translatable="true" description="Action label to copy exported content to clipboard. [CHAR_LIMIT=25]">Copy</string>
+  <string name="audiotranscribe_share_srt" translatable="true" description="Action label to share exported transcript file. [CHAR_LIMIT=25]">Share</string>
   <string name="audiotranscribe_search_placeholder" translatable="true" description="Search box placeholder in transcript view. [CHAR_LIMIT=40]">Search transcript &amp; translations…</string>
-  <string name="audiotranscribe_view_bilingual" translatable="true" description="Filter chip for showing both original and translated text. [CHAR_LIMIT=20]">Bilingual</string>
-  <string name="audiotranscribe_view_original" translatable="true" description="Filter chip for showing only original transcribed text. [CHAR_LIMIT=20]">Original</string>
-  <string name="audiotranscribe_view_translated" translatable="true" description="Filter chip for showing only translated text. [CHAR_LIMIT=20]">Translated</string>
+  <string name="audiotranscribe_view_bilingual" translatable="true" description="Option for showing both original and translated text. [CHAR_LIMIT=20]">Bilingual</string>
+  <string name="audiotranscribe_view_original" translatable="true" description="Option for showing only original transcribed text. [CHAR_LIMIT=20]">Original</string>
+  <string name="audiotranscribe_view_translated" translatable="true" description="Option for showing only translated text. [CHAR_LIMIT=20]">Translation</string>
+  <string name="audiotranscribe_text_display_style" translatable="true" description="Button label opening dropdown to switch between Bilingual, Original, and Translation text display. [CHAR_LIMIT=28]">Text display Style</string>
+  <string name="audiotranscribe_reader_mode" translatable="true" description="Toggle chip label hiding setup, configuration, and search bar for distraction-free transcript reading. [CHAR_LIMIT=24]">Reader mode</string>
+  <string name="audiotranscribe_export_format_label" translatable="true" description="Heading for export file format chips (TXT, SRT, CSV, JSON). [CHAR_LIMIT=25]">Format</string>
+  <string name="audiotranscribe_export_content_label" translatable="true" description="Heading for export text content chips (Bilingual, Original, Translation). [CHAR_LIMIT=25]">Content</string>
   <string name="audiotranscribe_status_preparing_asr" translatable="true" description="Progress message while preparing speech recognition model. [CHAR_LIMIT=45]">Preparing speech recognition engine…</string>
   <string name="audiotranscribe_status_transcribing" translatable="true" description="Progress message during audio transcription. [CHAR_LIMIT=60]">Transcribing %1$s / %2$s • %3$d blocks</string>
   <string name="audiotranscribe_status_translating" translatable="true" description="Progress message while AI translates transcript blocks. [CHAR_LIMIT=50]">Translating %1$d / %2$d blocks…</string>
-  <string name="audiotranscribe_empty_hint" translatable="true" description="Empty state hint in transcript area before first run. [CHAR_LIMIT=120]">Select an audio file and tap Start transcription. Speaking pauses split blocks cleanly with timestamps.</string>
-  <string name="audiotranscribe_srt_saved" translatable="true" description="Confirmation toast when SRT file is saved. [CHAR_LIMIT=40]">Saved .srt file</string>
-  <string name="audiotranscribe_srt_copied" translatable="true" description="Confirmation toast when SRT content is copied. [CHAR_LIMIT=40]">SRT copied to clipboard</string>
-  <string name="audiotranscribe_srt_preview_title" translatable="true" description="Title for the SRT export bottom sheet. [CHAR_LIMIT=40]">SubRip (.srt) Subtitles</string>
+  <string name="audiotranscribe_empty_hint" translatable="true" description="Empty state hint in transcript area before first run. [CHAR_LIMIT=120]">Select an audio or video file and tap Start transcription. Speaking pauses split blocks cleanly with timestamps.</string>
+  <string name="audiotranscribe_srt_saved" translatable="true" description="Confirmation toast when exported transcript file is saved. [CHAR_LIMIT=40]">Saved %1$s</string>
+  <string name="audiotranscribe_srt_copied" translatable="true" description="Confirmation toast when exported content is copied. [CHAR_LIMIT=40]">Export copied to clipboard</string>
+  <string name="audiotranscribe_srt_preview_title" translatable="true" description="Title for the transcript export bottom sheet. [CHAR_LIMIT=40]">Export transcript</string>
+  <string name="audiotranscribe_history_cd" translatable="true" description="Accessibility label for top-right transcript history button. [CHAR_LIMIT=30]">History</string>
+  <string name="audiotranscribe_history_title" translatable="true" description="Title shown at the top of the transcript history sheet. [CHAR_LIMIT=35]">History</string>
+  <string name="audiotranscribe_history_empty" translatable="true" description="Empty state message when no saved transcripts exist yet. [CHAR_LIMIT=140]">No saved transcripts yet.\nTranscriptions and translations are saved automatically.</string>
+  <string name="audiotranscribe_history_untitled" translatable="true" description="Fallback title when a saved transcript has no text. [CHAR_LIMIT=35]">Untitled transcript</string>
+  <string name="audiotranscribe_history_clear_confirm_title" translatable="true" description="Dialog title confirming clearing all saved transcript history. [CHAR_LIMIT=45]">Clear all history?</string>
+  <string name="audiotranscribe_history_clear_confirm_body" translatable="true" description="Dialog message warning that clearing transcript history deletes saved entries. [CHAR_LIMIT=140]">This will permanently remove all saved transcription and translation conversations.</string>
+  <string name="audiotranscribe_history_counts" translatable="true" description="Subtitle showing block and character counts for a saved transcript session. [CHAR_LIMIT=45]">%1$d blocks • %2$d chars</string>
+  <string name="audiotranscribe_history_media_unavailable" translatable="true" description="Notice shown when loading a historical transcript whose original media file can no longer be opened. [CHAR_LIMIT=120]">Original audio/video file could not be opened; showing saved transcript text.</string>
   <string name="audiotranscribe_preparing_ai_model" translatable="true" description="Status while AI translation model loads. [CHAR_LIMIT=45]">Loading AI model…</string>
 
   <!-- Forced ASR Language Support -->

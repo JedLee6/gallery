@@ -25,6 +25,7 @@ import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
 import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
+import com.google.gson.GsonBuilder
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -47,11 +48,46 @@ enum class TranscriptViewMode {
   TRANSLATED_ONLY,
 }
 
-/** Content included when exporting or copying the generated `.srt` subtitle file. */
+/** Content included when exporting or copying the generated transcript file. */
 enum class SrtExportMode {
   BILINGUAL,
   ORIGINAL_ONLY,
   TRANSLATED_ONLY,
+}
+
+/** Supported export file formats for Audio/Video Translate & Transcribe. */
+enum class TranscriptExportFormat(
+  val label: String,
+  val extension: String,
+  val mimeType: String,
+) {
+  TXT(label = "TXT", extension = "txt", mimeType = "text/plain"),
+  SRT(label = "SRT", extension = "srt", mimeType = "application/x-subrip"),
+  CSV(label = "CSV", extension = "csv", mimeType = "text/csv"),
+  JSON(label = "JSON", extension = "json", mimeType = "application/json"),
+}
+
+/** Persisted auto-saved Audio/Video Translate & Transcribe conversation record. */
+data class AudioTranscribeHistorySession(
+  val sessionId: String,
+  val title: String,
+  val startTimestampMs: Long,
+  val audioUri: String?,
+  val audioName: String,
+  val fileDurationMs: Long,
+  val isVideoFile: Boolean,
+  val videoAspectRatio: Float,
+  val asrModelName: String = "",
+  val asrLanguageCode: String = "",
+  val translationEnabled: Boolean = false,
+  val targetLanguageName: String = Language.LANGUAGE_ENGLISH.name,
+  val segments: List<TranscriptSegment> = emptyList(),
+) {
+  val segmentCount: Int
+    get() = segments.size
+
+  val transcribedCharCount: Int
+    get() = segments.sumOf { it.originalText.trim().length }
 }
 
 /** One pause-delimited utterance block shown in the transcript view and exported to `.srt`. */
@@ -100,7 +136,9 @@ data class AudioTranscribeTranslationUiState(
   val searchQuery: String = "",
   val viewMode: TranscriptViewMode = TranscriptViewMode.BILINGUAL,
   val srtExportMode: SrtExportMode = SrtExportMode.BILINGUAL,
+  val exportFormat: TranscriptExportFormat = TranscriptExportFormat.SRT,
   val showSrtPreview: Boolean = false,
+  val isReaderMode: Boolean = false,
   val isUserScrolledUp: Boolean = false,
   val errorMessage: String? = null,
   val speechEngineError: SpeechEngineError? = null,
@@ -109,6 +147,10 @@ data class AudioTranscribeTranslationUiState(
   val isVideoFile: Boolean = false,
   val videoAspectRatio: Float = 16f / 9f,
   val quickSwitchForcingAsrModels: List<Model> = emptyList(),
+  val historySessions: List<AudioTranscribeHistorySession> = emptyList(),
+  val isHistorySheetOpen: Boolean = false,
+  val activeSessionId: String? = null,
+  val mediaPlaybackUnavailable: Boolean = false,
 ) {
   val isBusy: Boolean
     get() =
@@ -411,24 +453,28 @@ object SrtFormatter {
     }
   }
 
+  /** Resolves segment body text according to [mode]. */
+  fun resolveSegmentBody(segment: TranscriptSegment, mode: SrtExportMode): String {
+    val original = segment.originalText.trim()
+    val translated = segment.translatedText.trim()
+    return when (mode) {
+      SrtExportMode.ORIGINAL_ONLY -> original
+      SrtExportMode.TRANSLATED_ONLY -> translated.ifEmpty { original }
+      SrtExportMode.BILINGUAL ->
+        when {
+          original.isNotEmpty() && translated.isNotEmpty() -> "$original\n$translated"
+          translated.isNotEmpty() -> translated
+          else -> original
+        }
+    }
+  }
+
   /** Generates standard UTF-8 SubRip (`.srt`) content from [segments] according to [mode]. */
   fun formatSrt(segments: List<TranscriptSegment>, mode: SrtExportMode): String {
     val builder = StringBuilder()
     var cueNumber = 1
     for (segment in segments) {
-      val original = segment.originalText.trim()
-      val translated = segment.translatedText.trim()
-      val body =
-        when (mode) {
-          SrtExportMode.ORIGINAL_ONLY -> original
-          SrtExportMode.TRANSLATED_ONLY -> translated.ifEmpty { original }
-          SrtExportMode.BILINGUAL ->
-            when {
-              original.isNotEmpty() && translated.isNotEmpty() -> "$original\n$translated"
-              translated.isNotEmpty() -> translated
-              else -> original
-            }
-        }
+      val body = resolveSegmentBody(segment, mode)
       if (body.isBlank()) continue
       val start = segment.startMs.coerceAtLeast(0L)
       val end = maxOf(segment.endMs, start + MIN_CUE_DURATION_MS)
@@ -443,13 +489,139 @@ object SrtFormatter {
     return builder.toString()
   }
 
+  /** Generates plain readable `.txt` transcript blocks with timestamps. */
+  fun formatTxt(segments: List<TranscriptSegment>, mode: SrtExportMode): String {
+    val builder = StringBuilder()
+    var blockIndex = 0
+    for (segment in segments) {
+      val body = resolveSegmentBody(segment, mode)
+      if (body.isBlank()) continue
+      if (blockIndex > 0) {
+        builder.append("\n\n")
+      }
+      val start = segment.startMs.coerceAtLeast(0L)
+      val end = maxOf(segment.endMs, start + MIN_CUE_DURATION_MS)
+      builder
+        .append('[')
+        .append(formatUiTimestamp(start))
+        .append(" - ")
+        .append(formatUiTimestamp(end))
+        .append("]\n")
+        .append(body)
+      blockIndex++
+    }
+    return if (builder.isEmpty()) "" else builder.append('\n').toString()
+  }
+
+  /** Generates RFC-4180 CSV content for [segments] according to [mode]. */
+  fun formatCsv(segments: List<TranscriptSegment>, mode: SrtExportMode): String {
+    val nonEmpty = segments.filter { resolveSegmentBody(it, mode).isNotBlank() }
+    if (nonEmpty.isEmpty()) return ""
+    val builder = StringBuilder()
+    when (mode) {
+      SrtExportMode.BILINGUAL -> builder.append("block,start_ms,end_ms,start_time,end_time,original,translation\n")
+      SrtExportMode.ORIGINAL_ONLY -> builder.append("block,start_ms,end_ms,start_time,end_time,original\n")
+      SrtExportMode.TRANSLATED_ONLY -> builder.append("block,start_ms,end_ms,start_time,end_time,translation\n")
+    }
+    nonEmpty.forEachIndexed { idx, segment ->
+      val start = segment.startMs.coerceAtLeast(0L)
+      val end = maxOf(segment.endMs, start + MIN_CUE_DURATION_MS)
+      val original = segment.originalText.trim()
+      val translated = segment.translatedText.trim().ifEmpty { original }
+      builder
+        .append(idx + 1)
+        .append(',')
+        .append(start)
+        .append(',')
+        .append(end)
+        .append(',')
+        .append(csvEscape(formatUiTimestamp(start)))
+        .append(',')
+        .append(csvEscape(formatUiTimestamp(end)))
+      when (mode) {
+        SrtExportMode.BILINGUAL ->
+          builder.append(',').append(csvEscape(original)).append(',').append(csvEscape(segment.translatedText.trim()))
+        SrtExportMode.ORIGINAL_ONLY ->
+          builder.append(',').append(csvEscape(original))
+        SrtExportMode.TRANSLATED_ONLY ->
+          builder.append(',').append(csvEscape(translated))
+      }
+      builder.append('\n')
+    }
+    return builder.toString()
+  }
+
+  /** Generates formatted JSON export for [segments] according to [mode]. */
+  fun formatJson(
+    segments: List<TranscriptSegment>,
+    mode: SrtExportMode,
+    audioFileName: String = "",
+  ): String {
+    val nonEmpty = segments.filter { resolveSegmentBody(it, mode).isNotBlank() }
+    if (nonEmpty.isEmpty()) return ""
+    val items =
+      nonEmpty.mapIndexed { idx, segment ->
+        val start = segment.startMs.coerceAtLeast(0L)
+        val end = maxOf(segment.endMs, start + MIN_CUE_DURATION_MS)
+        val base =
+          linkedMapOf<String, Any>(
+            "block" to (idx + 1),
+            "startMs" to start,
+            "endMs" to end,
+            "startTime" to formatUiTimestamp(start),
+            "endTime" to formatUiTimestamp(end),
+          )
+        when (mode) {
+          SrtExportMode.BILINGUAL -> {
+            base["original"] = segment.originalText.trim()
+            base["translation"] = segment.translatedText.trim()
+          }
+          SrtExportMode.ORIGINAL_ONLY -> base["original"] = segment.originalText.trim()
+          SrtExportMode.TRANSLATED_ONLY ->
+            base["translation"] = segment.translatedText.trim().ifEmpty { segment.originalText.trim() }
+        }
+        base
+      }
+    val root =
+      linkedMapOf<String, Any>(
+        "fileName" to audioFileName.trim(),
+        "mode" to mode.name,
+        "segments" to items,
+      )
+    return GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(root) + "\n"
+  }
+
+  /** Formats [segments] in the requested [format] and [mode]. */
+  fun formatTranscript(
+    segments: List<TranscriptSegment>,
+    mode: SrtExportMode,
+    format: TranscriptExportFormat,
+    audioFileName: String = "",
+  ): String =
+    when (format) {
+      TranscriptExportFormat.TXT -> formatTxt(segments, mode)
+      TranscriptExportFormat.SRT -> formatSrt(segments, mode)
+      TranscriptExportFormat.CSV -> formatCsv(segments, mode)
+      TranscriptExportFormat.JSON -> formatJson(segments, mode, audioFileName)
+    }
+
+  private fun csvEscape(value: String): String {
+    val needsQuotes = value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }
+    if (!needsQuotes) return value
+    return "\"" + value.replace("\"", "\"\"") + "\""
+  }
+
   /** Builds a clean suggested `.srt` filename derived from the selected audio name. */
-  fun buildSrtFileName(audioFileName: String): String {
+  fun buildSrtFileName(audioFileName: String): String =
+    buildExportFileName(audioFileName = audioFileName, format = TranscriptExportFormat.SRT)
+
+  /** Builds a clean suggested filename for [format] derived from the selected media name. */
+  fun buildExportFileName(audioFileName: String, format: TranscriptExportFormat): String {
     val base =
       audioFileName.trim().substringAfterLast('/').substringBeforeLast('.').ifBlank {
         "transcript"
       }
-    return "$base.srt"
+    return "$base.${format.extension}"
   }
 }
 
