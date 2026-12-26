@@ -47,7 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 
-private const val ASR_FINALIZE_TIMEOUT_MS = 3_000L
+private const val ASR_FINALIZE_TIMEOUT_MS = 12_000L
 private const val SILENCE_AMPLITUDE_POLL_INTERVAL_MS = 100L
 
 internal fun LiveChatViewModel.prepareAsrEngine() {

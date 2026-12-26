@@ -18,9 +18,9 @@ package com.google.ai.edge.gallery.services.asr.onnx
 
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AudioTranscribing
-import com.google.ai.edge.gallery.services.asr.LiteRtLmAudioTranscriber
 import com.google.ai.edge.gallery.services.asr.SpeechProcessorAsrService
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult
+import kotlin.math.sqrt
 
 /**
  * Base [AudioTranscribing] adapter that buffers 16 kHz mono float PCM frames streamed by
@@ -65,11 +65,34 @@ internal abstract class OnnxBufferedAudioTranscriber(
     val segmentSamples = bufferedSamples.copyOf(bufferedCount)
     bufferedCount = 0
 
-    if (!LiteRtLmAudioTranscriber.hasVoiceEnergy(segmentSamples)) {
+    var sumSq = 0.0
+    var maxAbs = 0f
+    for (s in segmentSamples) {
+      val clamped = s.coerceIn(-1f, 1f)
+      val a = if (clamped < 0f) -clamped else clamped
+      if (a > maxAbs) maxAbs = a
+      sumSq += clamped * clamped
+    }
+    val rms = sqrt(sumSq / segmentSamples.size).toFloat()
+    if (segmentSamples.size < MIN_SPEECH_SAMPLES || rms < MIN_SIGNAL_RMS) {
+      OnnxAsrRuntime.logD(
+        "AGOnnxBufferedAsr",
+        "Skipped segment (${javaClass.simpleName}): samples=${segmentSamples.size} rms=$rms maxAbs=$maxAbs",
+      )
       return emptyResult()
     }
 
-    val transcript = transcribeSegment(segmentSamples, forcedLanguageCode).trim()
+    val transcript =
+      try {
+        transcribeSegment(segmentSamples, forcedLanguageCode).trim()
+      } catch (t: Throwable) {
+        OnnxAsrRuntime.logE(
+          "AGOnnxBufferedAsr",
+          "transcribeSegment failed (${javaClass.simpleName}, lang=$forcedLanguageCode, samples=${segmentSamples.size})",
+          t,
+        )
+        throw t
+      }
     if (transcript.isEmpty()) {
       return emptyResult()
     }
@@ -114,6 +137,10 @@ internal abstract class OnnxBufferedAudioTranscriber(
 
   companion object {
     internal const val DEFAULT_MAX_SEGMENT_SAMPLES = 25 * 16_000
+    internal const val MIN_SPEECH_SAMPLES = 2_400 // 150 ms at 16 kHz
+    // NeMo log-mel normalization is scale-invariant; only skip digital silence / quantization floor
+    // so quiet speech (e.g. -60 dBFS) and silence-wrapped segments still transcribe.
+    internal const val MIN_SIGNAL_RMS = 0.0002f
     private const val INITIAL_BUFFER_CAPACITY = 16_000 * 5
   }
 }

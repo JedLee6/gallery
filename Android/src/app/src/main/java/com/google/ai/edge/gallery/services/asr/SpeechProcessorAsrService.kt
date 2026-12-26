@@ -428,6 +428,7 @@ internal constructor(
     }
     try {
       return withContext(engineDispatcher) {
+        Log.i(TAG, "Initializing $engineLabel engine (lang=$languageCode)")
         val instance = factory()
         instance.setLanguageCode(languageCode)
         if (

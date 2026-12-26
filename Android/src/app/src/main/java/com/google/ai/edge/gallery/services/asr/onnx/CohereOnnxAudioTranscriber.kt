@@ -92,10 +92,8 @@ private class OrtCohereBackend(
       requireNotNull(OnnxAsrRuntime.tensorInfo(decoder, decSelfKInName)) {
         "Missing TensorInfo for $decSelfKInName"
       }
-    cacheShape = cacheInfo.shape.clone()
-    require(cacheShape.size == 5) {
-      "Expected 5D self KV cache shape, got ${cacheShape.contentToString()}"
-    }
+    val rawShape = cacheInfo.shape
+    cacheShape = CohereOnnxAudioTranscriber.resolveSelfCacheShape(rawShape)
     maxSeqLen = cacheShape[3].toInt()
     cacheType = cacheInfo.type
     tokensType = OnnxAsrRuntime.tensorInfo(decoder, decTokensName)?.type ?: OnnxJavaType.INT64
@@ -167,8 +165,8 @@ private class OrtCohereBackend(
       val firstShape = (firstLogitsTensor.info as TensorInfo).shape
       val vocabSize = firstShape.last().toInt()
       val firstLogits = OnnxAsrRuntime.readFloatArray(firstLogitsTensor)
-      var nextToken =
-        OnnxAsrRuntime.argmax(firstLogits, (promptIds.size - 1) * vocabSize, vocabSize)
+      val firstOffset = OnnxAsrRuntime.lastTokenLogitOffset(firstLogits.size, vocabSize, firstShape)
+      var nextToken = OnnxAsrRuntime.argmax(firstLogits, firstOffset, vocabSize)
 
       val outputIds = ArrayList<Int>(maxSteps)
       val singleShape = longArrayOf(1L, 1L)
@@ -206,7 +204,12 @@ private class OrtCohereBackend(
 
         val stepLogits =
           OnnxAsrRuntime.readFloatArray(nextResult.get(decLogitsOutName).get() as OnnxTensor)
-        nextToken = OnnxAsrRuntime.argmax(stepLogits, 0, vocabSize)
+        nextToken =
+          OnnxAsrRuntime.argmax(
+            stepLogits,
+            OnnxAsrRuntime.lastTokenLogitOffset(stepLogits.size, vocabSize),
+            vocabSize,
+          )
       }
       return outputIds
     } finally {
@@ -241,11 +244,20 @@ internal class CohereOnnxAudioTranscriber(
   override fun transcribeSegment(samples: FloatArray, languageCode: String): String {
     val features = melExtractor.extract(samples, includeTrailingFrame = false)
     if (features.maxAbsValue <= SILENCE_FEATURE_ABS_MAX) {
+      OnnxAsrRuntime.logD(
+        TAG,
+        "Cohere skipped low-feature segment: samples=${samples.size} maxAbs=${features.maxAbsValue}",
+      )
       return ""
     }
     val promptIds = buildPromptIds(vocab, languageCode)
     val tokenIds = backend.transcribe(features, promptIds, eosTokenId, noSpeechTokenId)
-    return vocab.decode(tokenIds, stripSpaceBeforePunctuation = false)
+    val text = vocab.decode(tokenIds, stripSpaceBeforePunctuation = false)
+    OnnxAsrRuntime.logI(
+      TAG,
+      "Cohere transcribe: samples=${samples.size} frames=${features.numFrames} maxAbs=${features.maxAbsValue} lang=$languageCode prompt=${promptIds.contentToString()} tokens=${tokenIds.take(20)} (total=${tokenIds.size}) textLen=${text.length}",
+    )
+    return text
   }
 
   override fun closeBackend() {
@@ -255,6 +267,26 @@ internal class CohereOnnxAudioTranscriber(
   companion object {
     // Cohere v2 can hallucinate non-English text on digital silence; skip decoding below threshold.
     internal const val SILENCE_FEATURE_ABS_MAX = 1.0f
+    internal const val DEFAULT_MAX_SEQ_LEN = 1024
+
+    /**
+     * Resolves a 5D self KV cache tensor shape (`[layers, batch, kvHeads, maxSeqLen, headDim]`)
+     * to concrete `batch=1` allocation dimensions, replacing dynamic `-1` axes exported by
+     * `sherpa-onnx` Cohere graphs.
+     */
+    internal fun resolveSelfCacheShape(rawShape: LongArray): LongArray {
+      require(rawShape.size == 5) {
+        "Expected 5D self KV cache shape, got ${rawShape.contentToString()}"
+      }
+      val layers = rawShape[0]
+      val kvHeads = rawShape[2]
+      val headDim = rawShape[4]
+      require(layers > 0L && kvHeads > 0L && headDim > 0L) {
+        "Expected positive layer/head dimensions in cache shape ${rawShape.contentToString()}"
+      }
+      val seqLen = rawShape[3].let { if (it > 0L) it else DEFAULT_MAX_SEQ_LEN.toLong() }
+      return longArrayOf(layers, 1L, kvHeads, seqLen, headDim)
+    }
 
     internal fun buildPromptIds(vocab: OnnxAsrVocab, languageCode: String?): LongArray {
       val iso = OnnxAsrRuntime.normalizeIso639_1(languageCode)

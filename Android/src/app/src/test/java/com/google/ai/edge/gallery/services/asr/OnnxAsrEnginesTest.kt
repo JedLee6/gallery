@@ -391,4 +391,75 @@ class OnnxAsrEnginesTest {
       capturedPrompts.single(),
     )
   }
+
+  @Test
+  fun cohereSelfCacheResolution_andLastTokenLogitOffset_andQuietSpeechGateWork() {
+    // Dynamic batch dim (-1) exported by sherpa-onnx Cohere Nano must resolve concretely to 1L.
+    assertArrayEquals(
+      longArrayOf(4L, 1L, 4L, 1024L, 128L),
+      CohereOnnxAudioTranscriber.resolveSelfCacheShape(longArrayOf(4L, -1L, 4L, 1024L, 128L)),
+    )
+    assertArrayEquals(
+      longArrayOf(8L, 1L, 4L, 1024L, 128L),
+      CohereOnnxAudioTranscriber.resolveSelfCacheShape(longArrayOf(8L, 1L, 4L, -1L, 128L)),
+    )
+
+    // Last-token logit offset handles both [1, 1, V] (Canary v2 / Flash) and [1, promptLen, V].
+    assertEquals(
+      0,
+      OnnxAsrRuntime.lastTokenLogitOffset(
+        logitsSize = 5248,
+        vocabSize = 5248,
+        logitsShape = longArrayOf(1L, 1L, 5248L),
+      ),
+    )
+    assertEquals(
+      5 * 5248,
+      OnnxAsrRuntime.lastTokenLogitOffset(
+        logitsSize = 6 * 5248,
+        vocabSize = 5248,
+        logitsShape = longArrayOf(1L, 6L, 5248L),
+      ),
+    )
+
+    // Quiet audible speech (~0.00105 RMS, e.g. unscaled en_test.wav) still transcribes through ONNX gate.
+    val vocab =
+      OnnxAsrVocab.parse(
+        """
+        <|startofcontext|> 1
+        <|startoftranscript|> 2
+        <|endoftext|> 3
+        <|emo:undefined|> 4
+        <|pnc|> 5
+        <|noitn|> 6
+        <|notimestamp|> 7
+        <|nodiarize|> 8
+        <|en|> 9
+        ▁hello 10
+        """.trimIndent()
+      )
+    var calls = 0
+    val canary =
+      CanaryOnnxAudioTranscriber(
+        backend =
+          object : CanaryOnnxBackend {
+            override fun transcribe(
+              features: NemoMelFeatures,
+              promptIds: LongArray,
+              eosTokenId: Int,
+              maxSequenceLength: Int,
+            ): List<Int> {
+              calls++
+              return listOf(10)
+            }
+
+            override fun close() {}
+          },
+        vocab = vocab,
+      )
+    val quietWave = modulatedSpeechLikeWave(16_000).let { w -> FloatArray(w.size) { w[it] * 0.005f } }
+    val out = canary.transcribe(quietWave, endOfStream = true)
+    assertEquals(1, calls)
+    assertEquals("hello", out.segments().single().transcript())
+  }
 }

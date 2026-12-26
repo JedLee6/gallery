@@ -158,8 +158,8 @@ private class OrtCanaryBackend(
       val firstShape = (firstLogitsTensor.info as TensorInfo).shape
       val vocabSize = firstShape.last().toInt()
       val firstLogits = OnnxAsrRuntime.readFloatArray(firstLogitsTensor)
-      var nextToken =
-        OnnxAsrRuntime.argmax(firstLogits, (promptIds.size - 1) * vocabSize, vocabSize)
+      val firstOffset = OnnxAsrRuntime.lastTokenLogitOffset(firstLogits.size, vocabSize, firstShape)
+      var nextToken = OnnxAsrRuntime.argmax(firstLogits, firstOffset, vocabSize)
 
       val outputIds = ArrayList<Int>(maxSteps)
       val singleShape = longArrayOf(1L, 1L)
@@ -191,7 +191,12 @@ private class OrtCanaryBackend(
 
         val stepLogits =
           OnnxAsrRuntime.readFloatArray(nextResult.get(decLogitsOutName).get() as OnnxTensor)
-        nextToken = OnnxAsrRuntime.argmax(stepLogits, 0, vocabSize)
+        nextToken =
+          OnnxAsrRuntime.argmax(
+            stepLogits,
+            OnnxAsrRuntime.lastTokenLogitOffset(stepLogits.size, vocabSize),
+            vocabSize,
+          )
       }
       return outputIds
     } finally {
@@ -226,7 +231,12 @@ internal class CanaryOnnxAudioTranscriber(
     val features = melExtractor.extract(samples, includeTrailingFrame = true)
     val promptIds = buildTranscriptionPromptIds(vocab, languageCode)
     val tokenIds = backend.transcribe(features, promptIds, eosTokenId, maxSequenceLength)
-    return vocab.decode(tokenIds, stripSpaceBeforePunctuation = false)
+    val text = vocab.decode(tokenIds, stripSpaceBeforePunctuation = false)
+    OnnxAsrRuntime.logI(
+      TAG,
+      "Canary transcribe: samples=${samples.size} frames=${features.numFrames} valid=${features.validFrames} maxAbs=${features.maxAbsValue} lang=$languageCode prompt=${promptIds.contentToString()} tokens=${tokenIds.take(20)} (total=${tokenIds.size}) textLen=${text.length}",
+    )
+    return text
   }
 
   override fun closeBackend() {

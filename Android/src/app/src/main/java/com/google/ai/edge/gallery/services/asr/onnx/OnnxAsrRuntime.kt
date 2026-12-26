@@ -21,6 +21,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import android.util.Log
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -127,6 +128,22 @@ internal object OnnxAsrRuntime {
     return bestIdx
   }
 
+  /**
+   * Computes the flat start offset of the final sequence step inside [logitsSize] floats for an
+   * ONNX decoder whose `logits` output may either include all prompt steps (`[1, N, V]`) or only
+   * the final step (`[1, 1, V]`).
+   */
+  fun lastTokenLogitOffset(logitsSize: Int, vocabSize: Int, logitsShape: LongArray? = null): Int {
+    if (vocabSize <= 0 || logitsSize <= vocabSize) return 0
+    val seqOut =
+      logitsShape
+        ?.getOrNull(1)
+        ?.toInt()
+        ?.takeIf { it > 0 }
+        ?: (logitsSize / vocabSize)
+    return ((seqOut - 1) * vocabSize).coerceIn(0, (logitsSize - vocabSize).coerceAtLeast(0))
+  }
+
   /** Converts a BCP-47 language tag (e.g. `"de-DE"`, `"cmn-Hans-CN"`) to a 2-letter ISO code. */
   fun normalizeIso639_1(languageCode: String?): String? {
     val trimmed = languageCode?.trim().orEmpty()
@@ -139,5 +156,18 @@ internal object OnnxAsrRuntime {
       "", "und" -> null
       else -> subtag
     }
+  }
+
+  /** Logs safely on Android while remaining a no-op under unmocked JVM unit tests. */
+  fun logD(tag: String, message: String) {
+    runCatching { Log.d(tag, message) }
+  }
+
+  fun logI(tag: String, message: String) {
+    runCatching { Log.i(tag, message) }
+  }
+
+  fun logE(tag: String, message: String, throwable: Throwable) {
+    runCatching { Log.e(tag, message, throwable) }
   }
 }
