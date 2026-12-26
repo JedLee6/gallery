@@ -21,7 +21,9 @@ import android.util.Log
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult
 import java.io.DataInputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.InputStream
+import java.io.PushbackInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -580,12 +582,36 @@ internal class WhisperTokenizer(private val vocabTokens: Array<String>) {
     }
 
     fun fromAsset(context: Context, assetPath: String): WhisperTokenizer {
-      context.assets.open(assetPath).use { stream -> return fromGzipStream(stream) }
+      // Android's AAPT2 unpacks .gz assets and strips the ".gz" suffix inside the APK.
+      val candidates =
+        listOfNotNull(
+          assetPath.removeSuffix(".gz").takeIf { it != assetPath },
+          assetPath,
+        )
+      var lastNotFound: FileNotFoundException? = null
+      for (candidate in candidates) {
+        try {
+          context.assets.open(candidate).use { stream ->
+            return fromGzipStream(stream)
+          }
+        } catch (e: FileNotFoundException) {
+          lastNotFound = e
+        }
+      }
+      throw lastNotFound ?: FileNotFoundException(assetPath)
     }
 
     fun fromGzipStream(inputStream: InputStream): WhisperTokenizer {
-      GZIPInputStream(inputStream).use { gzip ->
-        val dis = DataInputStream(gzip)
+      val pb = PushbackInputStream(inputStream, 2)
+      val header = ByteArray(2)
+      val read = pb.read(header)
+      if (read > 0) {
+        pb.unread(header, 0, read)
+      }
+      val isGzip = read == 2 && (header[0].toInt() and 0xFF) == 0x1F && (header[1].toInt() and 0xFF) == 0x8B
+      val payloadStream: InputStream = if (isGzip) GZIPInputStream(pb) else pb
+      payloadStream.use { stream ->
+        val dis = DataInputStream(stream)
         val tokens = ArrayList<String>(EXPECTED_BASE_VOCAB_SIZE)
         for (i in 0 until EXPECTED_BASE_VOCAB_SIZE) {
           val b0 = dis.readUnsignedByte()

@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.math.PI
 import kotlin.math.sin
@@ -77,6 +78,12 @@ class WhisperTfliteAudioTranscriberTest {
     // Whisper vocab IDs: 15947="Hello", 11=",", 1002=" world", 13=".".
     val decoded = tokenizer.decode(listOf(15947, 11, 1002, 13))
     assertEquals("Hello, world.", decoded)
+
+    // Also verify uncompressed stream (matching AAPT2 stripping .gz inside packaged APKs).
+    val rawUncompressed = GZIPInputStream(assetFile.inputStream()).use { it.readBytes() }
+    val uncompressedTokenizer =
+      rawUncompressed.inputStream().use { WhisperTokenizer.fromGzipStream(it) }
+    assertEquals("Hello, world.", uncompressedTokenizer.decode(listOf(15947, 11, 1002, 13)))
 
     // Multi-byte UTF-8 CJK bytes reconstructed across individual byte-level BPE tokens ("你好").
     assertEquals("你好", tokenizer.decode(listOf(160, 121, 254, 161, 98, 121)))
