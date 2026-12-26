@@ -765,10 +765,12 @@ constructor(
       val trimmed = spokenText.trim()
       if (trimmed.isNotEmpty()) {
         val finalAttachment =
-          if (_uiState.value.isScreenShareEnabled && model.supportImage) {
-            captureVisualAttachment() ?: preStopAttachment
-          } else {
-            preStopAttachment
+          when {
+            _uiState.value.isScreenShareEnabled && model.supportImage ->
+              captureVisualAttachment() ?: preStopAttachment
+            _uiState.value.isCameraEnabled && model.supportImage ->
+              preStopAttachment ?: captureVisualAttachment()
+            else -> preStopAttachment
           }
         runLiveTurn(
           model = model,
@@ -886,30 +888,26 @@ constructor(
                       prepareScreenShareBitmap(raw)
                     }
                 if (frame != null && turnThumbnail == null) {
-                  val lazyThumb = createTurnThumbnail(frame)
-                  if (lazyThumb != null) {
-                    _uiState.update { current ->
-                      current.copy(
-                        turns =
-                          current.turns.map { turn ->
-                            if (turn.id == userTurnId) {
-                              turn.copy(
-                                attachedImage = lazyThumb,
-                                visionSource = LiveChatVisionAttachmentSource.SCREEN_SHARE,
-                              )
-                            } else {
-                              turn
-                            }
-                          }
-                      )
-                    }
-                  }
+                  attachTurnImageIfMissing(
+                    turnId = userTurnId,
+                    bitmap = frame,
+                    source = LiveChatVisionAttachmentSource.SCREEN_SHARE,
+                  )
                 }
                 frame
               }
-              LiveChatVisionAttachmentSource.CAMERA ->
-                (initialCapturedFrame?.takeUnless { it.isRecycled } ?: awaitCameraSnapshotBitmap())
-                  ?.let { prepareFrameBitmap(it) }
+              LiveChatVisionAttachmentSource.CAMERA -> {
+                val rawCameraFrame =
+                  initialCapturedFrame?.takeUnless { it.isRecycled } ?: awaitCameraSnapshotBitmap()
+                if (rawCameraFrame != null && turnThumbnail == null) {
+                  attachTurnImageIfMissing(
+                    turnId = userTurnId,
+                    bitmap = rawCameraFrame,
+                    source = LiveChatVisionAttachmentSource.CAMERA,
+                  )
+                }
+                rawCameraFrame?.let { prepareFrameBitmap(it) }
+              }
               LiveChatVisionAttachmentSource.NONE -> null
             }
           } else {
@@ -1299,6 +1297,25 @@ constructor(
     }
   }
 
+  private fun attachTurnImageIfMissing(
+    turnId: String,
+    bitmap: Bitmap,
+    source: LiveChatVisionAttachmentSource,
+  ) {
+    val lazyThumb = createTurnThumbnail(bitmap) ?: return
+    _uiState.update { current ->
+      val updatedTurns =
+        current.turns.map { turn ->
+          if (turn.id == turnId && turn.attachedImage == null) {
+            turn.copy(attachedImage = lazyThumb, visionSource = source)
+          } else {
+            turn
+          }
+        }
+      current.copy(turns = trimOldTurnThumbnails(updatedTurns))
+    }
+  }
+
   private fun createTurnThumbnail(bitmap: Bitmap): Bitmap? {
     if (bitmap.isRecycled) return null
     return try {
@@ -1306,7 +1323,7 @@ constructor(
         LiveChatScreenShareHelper.computeScaledDimensionsPreservingAspect(
           width = bitmap.width,
           height = bitmap.height,
-          maxLongestSide = LiveChatScreenShareHelper.DEFAULT_TURN_THUMBNAIL_MAX_DIMENSION,
+          maxLongestSide = LiveChatScreenShareHelper.DEFAULT_MODEL_SCREEN_MAX_DIMENSION,
         )
       val scaled =
         if (dims.width == bitmap.width && dims.height == bitmap.height) {

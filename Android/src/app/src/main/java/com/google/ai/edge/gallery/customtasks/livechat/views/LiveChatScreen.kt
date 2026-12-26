@@ -35,6 +35,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -59,12 +60,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Keyboard
@@ -99,9 +102,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -125,6 +130,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -136,11 +142,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepStatus
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatScreenShareHelper
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
@@ -159,6 +165,8 @@ import com.google.ai.edge.gallery.ui.common.OnAppBackgroundedEffect
 import com.google.ai.edge.gallery.ui.common.PermissionAccessKind
 import com.google.ai.edge.gallery.ui.common.RotationalLoader
 import com.google.ai.edge.gallery.ui.common.asr.AsrWaveformBars
+import com.google.ai.edge.gallery.ui.common.chat.FullScreenImageViewerDialog
+import com.google.ai.edge.gallery.ui.common.chat.MessageBubbleShape
 import com.google.ai.edge.gallery.ui.common.rememberOpenAppPermissionSettings
 import com.google.ai.edge.gallery.ui.common.rememberPermissionAccessState
 import java.util.concurrent.atomic.AtomicReference
@@ -192,7 +200,8 @@ fun LiveChatScreen(
   var showTextInput by rememberSaveable { mutableStateOf(false) }
   var showSubtitles by rememberSaveable { mutableStateOf(true) }
   var showAsrLanguageSheet by rememberSaveable { mutableStateOf(false) }
-  var inspectedAttachmentBitmap by remember { mutableStateOf<Bitmap?>(null) }
+  var viewerImages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+  var viewerInitialIndex by remember { mutableIntStateOf(0) }
   var textDraft by rememberSaveable { mutableStateOf("") }
   var isCameraDeniedInView by remember { mutableStateOf(false) }
   var autoStartedForModel by remember { mutableStateOf(false) }
@@ -494,7 +503,18 @@ fun LiveChatScreen(
                     onActiveHighlightLineBounds = { topY, bottomY ->
                       highlightScrollRequests.trySend(topY to bottomY)
                     },
-                    onAttachmentClick = { bitmap -> inspectedAttachmentBitmap = bitmap },
+                    onAttachmentClick = { bitmap ->
+                      val allTurnImages =
+                        uiState.turns.mapNotNull { it.attachedImage?.takeUnless { bmp -> bmp.isRecycled } }
+                      val clickedIndex = allTurnImages.indexOfFirst { it === bitmap }
+                      if (clickedIndex >= 0) {
+                        viewerImages = allTurnImages
+                        viewerInitialIndex = clickedIndex
+                      } else {
+                        viewerImages = listOf(bitmap)
+                        viewerInitialIndex = 0
+                      }
+                    },
                   )
                 }
                 if (hasStreamingAssistant) {
@@ -634,10 +654,12 @@ fun LiveChatScreen(
       )
     }
 
-    inspectedAttachmentBitmap?.let { previewBitmap ->
-      LiveChatAttachmentPreviewDialog(
-        bitmap = previewBitmap,
-        onDismiss = { inspectedAttachmentBitmap = null },
+    if (viewerImages.isNotEmpty()) {
+      FullScreenImageViewerDialog(
+        images = viewerImages,
+        initialIndex = viewerInitialIndex,
+        fileNamePrefix = "live_chat_image",
+        onDismissRequest = { viewerImages = emptyList() },
       )
     }
   }
@@ -906,174 +928,190 @@ private fun LiveChatTranscriptBubble(
         else -> MaterialTheme.colorScheme.onSurface
       }
 
-    Surface(
-      shape = RoundedCornerShape(18.dp),
-      color = containerColor,
-      border =
-        if (isStreaming) {
-          BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-        } else {
-          null
-        },
+    Column(
       modifier = Modifier.fillMaxWidth(0.86f),
+      horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
-      Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(
-            text =
-              if (isUser) {
-                stringResource(R.string.livechat_user_label)
-              } else {
-                stringResource(R.string.livechat_assistant_label)
-              },
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = contentColor.copy(alpha = 0.78f),
+      turn.attachedImage?.takeUnless { it.isRecycled }?.let { bitmap ->
+        val attachmentContentDescription =
+          when (turn.visionSource) {
+            LiveChatVisionAttachmentSource.SCREEN_SHARE ->
+              stringResource(R.string.livechat_screen_share_attachment_label)
+            LiveChatVisionAttachmentSource.CAMERA ->
+              stringResource(R.string.livechat_camera_attachment_label)
+            LiveChatVisionAttachmentSource.NONE -> stringResource(R.string.cd_user_image)
+          }
+        val imageShape =
+          MessageBubbleShape(
+            radius = dimensionResource(R.dimen.chat_bubble_corner_radius),
+            hardCornerAtLeftOrRight = !isUser,
           )
-          if (turn.wasInterrupted) {
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-              text = stringResource(R.string.livechat_interrupted_tag),
-              style = MaterialTheme.typography.labelSmall,
-              color =
-                if (overCamera) {
-                  MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                  MaterialTheme.colorScheme.tertiary
-                },
+        val displayDims =
+          remember(bitmap) {
+            LiveChatScreenShareHelper.computeScaledDimensionsPreservingAspect(
+              width = bitmap.width,
+              height = bitmap.height,
+              maxLongestSide = 200,
             )
           }
-        }
-        Spacer(modifier = Modifier.height(2.dp))
-        turn.attachedImage?.takeUnless { it.isRecycled }?.let { bitmap ->
-          val badgeLabel =
-            when (turn.visionSource) {
-              LiveChatVisionAttachmentSource.SCREEN_SHARE ->
-                stringResource(R.string.livechat_screen_share_attachment_label)
-              LiveChatVisionAttachmentSource.CAMERA ->
-                stringResource(R.string.livechat_camera_attachment_label)
-              LiveChatVisionAttachmentSource.NONE -> null
-            }
-          Surface(
-            onClick = { onAttachmentClick(bitmap) },
-            shape = RoundedCornerShape(12.dp),
-            color = Color.Black.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, contentColor.copy(alpha = 0.18f)),
-            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-          ) {
-            Box(modifier = Modifier.heightIn(max = 148.dp)) {
-              Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = badgeLabel,
-                contentScale = ContentScale.Crop,
-                modifier =
-                  Modifier.fillMaxWidth()
-                    .heightIn(min = 84.dp, max = 148.dp)
-                    .clip(RoundedCornerShape(12.dp)),
+        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+        Image(
+          bitmap = imageBitmap,
+          contentDescription = attachmentContentDescription,
+          contentScale = ContentScale.Fit,
+          modifier =
+            Modifier.width(displayDims.width.dp)
+              .height(displayDims.height.dp)
+              .clip(imageShape)
+              .border(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                shape = imageShape,
               )
-              if (badgeLabel != null) {
-                Surface(
-                  color = Color.Black.copy(alpha = 0.65f),
-                  shape = CircleShape,
-                  modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
-                ) {
-                  Text(
-                    text = badgeLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                  )
-                }
+              .clickable { onAttachmentClick(bitmap) },
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+      }
+
+      Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        border =
+          if (isStreaming) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+          } else {
+            null
+          },
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+              text =
+                if (isUser) {
+                  stringResource(R.string.livechat_user_label)
+                } else {
+                  stringResource(R.string.livechat_assistant_label)
+                },
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = contentColor.copy(alpha = 0.78f),
+            )
+            if (turn.wasInterrupted) {
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = stringResource(R.string.livechat_interrupted_tag),
+                style = MaterialTheme.typography.labelSmall,
+                color =
+                  if (overCamera) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                  } else {
+                    MaterialTheme.colorScheme.tertiary
+                  },
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(2.dp))
+          val sentenceHighlightBg =
+            MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.24f else 0.14f)
+          val sentenceFallbackBg =
+            MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.34f else 0.24f)
+          val wordHighlightBg = MaterialTheme.colorScheme.primaryContainer
+          val wordHighlightColor = MaterialTheme.colorScheme.onPrimaryContainer
+          val highlightResult =
+            remember(
+              turn.text,
+              activeSpokenText,
+              activeSpokenWordIndex,
+              activeSpokenWordCharRange,
+              activeSpokenOffsetHint,
+              sentenceHighlightBg,
+              sentenceFallbackBg,
+              wordHighlightBg,
+              wordHighlightColor,
+            ) {
+              if (!isUser && activeSpokenText.isNotBlank()) {
+                LiveChatSpokenHighlightMatcher.buildHighlightedTextWithSpan(
+                  displayText = turn.text,
+                  activeSpokenText = activeSpokenText,
+                  activeWordIndex = activeSpokenWordIndex,
+                  activeWordCharRange = activeSpokenWordCharRange,
+                  searchStartHint = activeSpokenOffsetHint,
+                  sentenceHighlightBg = sentenceHighlightBg,
+                  sentenceFallbackBg = sentenceFallbackBg,
+                  wordHighlightBg = wordHighlightBg,
+                  wordHighlightColor = wordHighlightColor,
+                )
+              } else {
+                null
               }
             }
-          }
-        }
-        val sentenceHighlightBg =
-          MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.24f else 0.14f)
-        val sentenceFallbackBg =
-          MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.34f else 0.24f)
-        val wordHighlightBg = MaterialTheme.colorScheme.primaryContainer
-        val wordHighlightColor = MaterialTheme.colorScheme.onPrimaryContainer
-        val highlightResult =
-          remember(
-            turn.text,
-            activeSpokenText,
-            activeSpokenWordIndex,
-            activeSpokenWordCharRange,
-            activeSpokenOffsetHint,
-            sentenceHighlightBg,
-            sentenceFallbackBg,
-            wordHighlightBg,
-            wordHighlightColor,
-          ) {
-            if (!isUser && activeSpokenText.isNotBlank()) {
-              LiveChatSpokenHighlightMatcher.buildHighlightedTextWithSpan(
-                displayText = turn.text,
-                activeSpokenText = activeSpokenText,
-                activeWordIndex = activeSpokenWordIndex,
-                activeWordCharRange = activeSpokenWordCharRange,
-                searchStartHint = activeSpokenOffsetHint,
-                sentenceHighlightBg = sentenceHighlightBg,
-                sentenceFallbackBg = sentenceFallbackBg,
-                wordHighlightBg = wordHighlightBg,
-                wordHighlightColor = wordHighlightColor,
-              )
-            } else {
-              null
+          val displayAnnotated = highlightResult?.annotatedText ?: AnnotatedString(turn.text)
+          var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+          var textCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+          val activeTargetOffset =
+            highlightResult?.activeSpan?.let { span ->
+              span.wordRange?.last ?: span.sentenceRange.first
             }
-          }
-        val displayAnnotated = highlightResult?.annotatedText ?: AnnotatedString(turn.text)
-        var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-        var textCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        val activeTargetOffset =
-          highlightResult?.activeSpan?.let { span ->
-            span.wordRange?.last ?: span.sentenceRange.first
-          }
-        val activeLine =
-          activeTargetOffset?.let { offset ->
-            textLayoutResult?.let { layout ->
+          val activeLine =
+            activeTargetOffset?.let { offset ->
+              textLayoutResult?.let { layout ->
+                LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+                  textLength = layout.layoutInput.text.length,
+                  lineCount = layout.lineCount,
+                  targetOffset = offset,
+                  lineForOffset = layout::getLineForOffset,
+                )
+              }
+            }
+          val currentTargetOffset by rememberUpdatedState(activeTargetOffset)
+          val currentOnHighlightLineBounds by rememberUpdatedState(onActiveHighlightLineBounds)
+
+          LaunchedEffect(turn.id, activeLine, activeLine != null) {
+            if (activeLine == null) return@LaunchedEffect
+            val targetOffset = currentTargetOffset ?: return@LaunchedEffect
+            val (layout, coords) =
+              snapshotFlow { textLayoutResult to textCoordinates }
+                .mapNotNull { (layout, nodeCoords) ->
+                  if (layout != null && nodeCoords != null && nodeCoords.isAttached) {
+                    layout to nodeCoords
+                  } else {
+                    null
+                  }
+                }
+                .first()
+            val resolvedLine =
               LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
                 textLength = layout.layoutInput.text.length,
                 lineCount = layout.lineCount,
-                targetOffset = offset,
+                targetOffset = targetOffset,
                 lineForOffset = layout::getLineForOffset,
+              ) ?: return@LaunchedEffect
+            val lineTopInRootY = coords.positionInRoot().y + layout.getLineTop(resolvedLine)
+            val lineBottomInRootY = coords.positionInRoot().y + layout.getLineBottom(resolvedLine)
+            currentOnHighlightLineBounds(lineTopInRootY, lineBottomInRootY)
+          }
+
+          val selectionColors =
+            if (isUser && overCamera) {
+              TextSelectionColors(
+                handleColor = Color.White,
+                backgroundColor = Color.White.copy(alpha = 0.35f),
+              )
+            } else {
+              LocalTextSelectionColors.current
+            }
+          CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+            SelectionContainer {
+              Text(
+                text = displayAnnotated,
+                style = MaterialTheme.typography.bodyMedium,
+                color = contentColor,
+                onTextLayout = { textLayoutResult = it },
+                modifier = Modifier.onGloballyPositioned { textCoordinates = it },
               )
             }
           }
-        val currentTargetOffset by rememberUpdatedState(activeTargetOffset)
-        val currentOnHighlightLineBounds by rememberUpdatedState(onActiveHighlightLineBounds)
-
-        LaunchedEffect(turn.id, activeLine, activeLine != null) {
-          if (activeLine == null) return@LaunchedEffect
-          val targetOffset = currentTargetOffset ?: return@LaunchedEffect
-          val (layout, coords) =
-            snapshotFlow { textLayoutResult to textCoordinates }
-              .mapNotNull { (layout, nodeCoords) ->
-                if (layout != null && nodeCoords != null && nodeCoords.isAttached) {
-                  layout to nodeCoords
-                } else {
-                  null
-                }
-              }
-              .first()
-          val resolvedLine =
-            LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
-              textLength = layout.layoutInput.text.length,
-              lineCount = layout.lineCount,
-              targetOffset = targetOffset,
-              lineForOffset = layout::getLineForOffset,
-            ) ?: return@LaunchedEffect
-          val lineTopInRootY = coords.positionInRoot().y + layout.getLineTop(resolvedLine)
-          val lineBottomInRootY = coords.positionInRoot().y + layout.getLineBottom(resolvedLine)
-          currentOnHighlightLineBounds(lineTopInRootY, lineBottomInRootY)
         }
-
-        Text(
-          text = displayAnnotated,
-          style = MaterialTheme.typography.bodyMedium,
-          color = contentColor,
-          onTextLayout = { textLayoutResult = it },
-          modifier = Modifier.onGloballyPositioned { textCoordinates = it },
-        )
       }
     }
   }
@@ -1266,41 +1304,6 @@ private fun LiveChatScreenShareBanner(
         Text(
           text = stringResource(R.string.livechat_screen_share_stop_button),
           style = MaterialTheme.typography.labelSmall,
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun LiveChatAttachmentPreviewDialog(
-  bitmap: Bitmap,
-  onDismiss: () -> Unit,
-) {
-  if (bitmap.isRecycled) {
-    onDismiss()
-    return
-  }
-  Dialog(onDismissRequest = onDismiss) {
-    Surface(
-      shape = RoundedCornerShape(18.dp),
-      color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    ) {
-      Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.End) {
-        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-          Icon(
-            imageVector = Icons.Rounded.Close,
-            contentDescription = stringResource(R.string.close),
-          )
-        }
-        Image(
-          bitmap = bitmap.asImageBitmap(),
-          contentDescription = stringResource(R.string.livechat_screen_share_attachment_label),
-          contentScale = ContentScale.Fit,
-          modifier =
-            Modifier.fillMaxWidth()
-              .heightIn(max = 520.dp)
-              .clip(RoundedCornerShape(12.dp)),
         )
       }
     }

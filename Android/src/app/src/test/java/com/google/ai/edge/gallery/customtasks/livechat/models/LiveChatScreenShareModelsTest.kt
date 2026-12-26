@@ -111,4 +111,25 @@ class LiveChatScreenShareModelsTest {
     assertEquals(400, alreadySmall.width)
     assertEquals(600, alreadySmall.height)
   }
+
+  @Test
+  fun computeScaledDimensionsPreservingAspect_capsTranscriptAttachmentAt200DpLikeAiChat() {
+    val landscapeCamera =
+      LiveChatScreenShareHelper.computeScaledDimensionsPreservingAspect(
+        width = 640,
+        height = 480,
+        maxLongestSide = 200,
+      )
+    assertEquals(200, landscapeCamera.width)
+    assertEquals(150, landscapeCamera.height)
+
+    val portraitCamera =
+      LiveChatScreenShareHelper.computeScaledDimensionsPreservingAspect(
+        width = 480,
+        height = 640,
+        maxLongestSide = 200,
+      )
+    assertEquals(150, portraitCamera.width)
+    assertEquals(200, portraitCamera.height)
+  }
 }
