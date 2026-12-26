@@ -1284,6 +1284,341 @@
       },
       "learnMoreUrl": "https://huggingface.co/litert-community/granite-speech-5.0-2b",
       "taskTypes": []
+    },
+    {
+      "name": "Cohere Transcribe 2.0 Nano (ONNX)",
+      "modelId": "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8",
+      "modelFile": "cohere-encoder.int8.onnx",
+      "description": "Cohere Transcribe 2.0 Nano (450M INT8 ONNX) multilingual speech recognition across 14 languages with punctuation and auto or forced language selection.",
+      "sizeInBytes": 754558826,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "e8087fbfca7657daa7b26e19b91f4c4ce4f366ac",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "it-IT",
+          "pt-PT",
+          "nl-NL",
+          "pl-PL",
+          "el-GR",
+          "ar-SA",
+          "zh-CN",
+          "ja-JP",
+          "ko-KR",
+          "vi-VN"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "Cohere Nano decoder (INT8)",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8/resolve/e8087fbfca7657daa7b26e19b91f4c4ce4f366ac/cohere-decoder.int8.onnx?download=true",
+          "downloadFileName": "cohere-decoder.int8.onnx",
+          "sizeInBytes": 199935724
+        },
+        {
+          "name": "Tokenizer vocabulary",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8/resolve/e8087fbfca7657daa7b26e19b91f4c4ce4f366ac/tokens.txt?download=true",
+          "downloadFileName": "tokens.txt",
+          "sizeInBytes": 207432
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8",
+      "taskTypes": []
+    },
+    {
+      "name": "Cohere Transcribe 2.0 (ONNX)",
+      "modelId": "hpal007/cohere-transcribe-2.0-onnx-int8",
+      "modelFile": "encoder.int8.onnx",
+      "description": "Cohere Transcribe 2.0 (2.1B INT8 ONNX) high-accuracy multilingual speech recognition across 14 languages with punctuation and auto or forced language selection.",
+      "sizeInBytes": 3785103,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "f7d4c2a83f9a3aaaad0afb97e486f2dc74513e5e",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "it-IT",
+          "pt-PT",
+          "nl-NL",
+          "pl-PL",
+          "el-GR",
+          "ar-SA",
+          "zh-CN",
+          "ja-JP",
+          "ko-KR",
+          "vi-VN"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "Encoder external weights (INT8)",
+          "url": "https://huggingface.co/hpal007/cohere-transcribe-2.0-onnx-int8/resolve/f7d4c2a83f9a3aaaad0afb97e486f2dc74513e5e/encoder.int8.weights?download=true",
+          "downloadFileName": "encoder.int8.weights",
+          "sizeInBytes": 2705631232
+        },
+        {
+          "name": "Cohere 2.0 decoder (INT8)",
+          "url": "https://huggingface.co/hpal007/cohere-transcribe-2.0-onnx-int8/resolve/f7d4c2a83f9a3aaaad0afb97e486f2dc74513e5e/decoder.int8.onnx?download=true",
+          "downloadFileName": "decoder.int8.onnx",
+          "sizeInBytes": 202169930
+        },
+        {
+          "name": "Tokenizer vocabulary",
+          "url": "https://huggingface.co/hpal007/cohere-transcribe-2.0-onnx-int8/resolve/f7d4c2a83f9a3aaaad0afb97e486f2dc74513e5e/tokens.txt?download=true",
+          "downloadFileName": "tokens.txt",
+          "sizeInBytes": 207432
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/hpal007/cohere-transcribe-2.0-onnx-int8",
+      "taskTypes": []
+    },
+    {
+      "name": "Parakeet Ultra 0.6B (ONNX)",
+      "modelId": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+      "modelFile": "encoder.int8.onnx",
+      "description": "Moondream Parakeet Ultra 0.6B (INT8 ONNX) post-trained FastConformer-TDT ASR model with improved German, French, and Spanish accuracy across 25 European languages.",
+      "sizeInBytes": 653312951,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "4b0343cafa24552cee726dedd0c36d7aaf97d87d",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "bg-BG",
+          "hr-HR",
+          "cs-CZ",
+          "da-DK",
+          "nl-NL",
+          "en-US",
+          "et-EE",
+          "fi-FI",
+          "fr-FR",
+          "de-DE",
+          "el-GR",
+          "hu-HU",
+          "it-IT",
+          "lv-LV",
+          "lt-LT",
+          "mt-MT",
+          "pl-PL",
+          "pt-PT",
+          "ro-RO",
+          "ru-RU",
+          "sk-SK",
+          "sl-SI",
+          "es-ES",
+          "sv-SE",
+          "uk-UA"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "TDT decoder (INT8)",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d/decoder.int8.onnx?download=true",
+          "downloadFileName": "decoder.int8.onnx",
+          "sizeInBytes": 11845274
+        },
+        {
+          "name": "TDT joiner (INT8)",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d/joiner.int8.onnx?download=true",
+          "downloadFileName": "joiner.int8.onnx",
+          "sizeInBytes": 6355277
+        },
+        {
+          "name": "Tokenizer vocabulary",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d/tokens.txt?download=true",
+          "downloadFileName": "tokens.txt",
+          "sizeInBytes": 93939
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+      "taskTypes": []
+    },
+    {
+      "name": "Parakeet Primeline DE (ONNX)",
+      "modelId": "Buttermilk03/parakeet-primeline-onnx",
+      "modelFile": "encoder-model-int8.onnx",
+      "description": "primeLine Parakeet-Primeline (0.6B INT8 ONNX) German-specialized FastConformer-TDT ASR model with punctuation and capitalization.",
+      "sizeInBytes": 879746906,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "2e2f9169c7030984cf0e9e35c0a68eadfac376e4",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "de-DE"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "Fused TDT decoder & joiner (INT8)",
+          "url": "https://huggingface.co/Buttermilk03/parakeet-primeline-onnx/resolve/2e2f9169c7030984cf0e9e35c0a68eadfac376e4/decoder_joint-model-int8.onnx?download=true",
+          "downloadFileName": "decoder_joint-model-int8.onnx",
+          "sizeInBytes": 53592358
+        },
+        {
+          "name": "Tokenizer vocabulary",
+          "url": "https://huggingface.co/Buttermilk03/parakeet-primeline-onnx/resolve/2e2f9169c7030984cf0e9e35c0a68eadfac376e4/vocab.txt?download=true",
+          "downloadFileName": "vocab.txt",
+          "sizeInBytes": 93939
+        },
+        {
+          "name": "Model config",
+          "url": "https://huggingface.co/Buttermilk03/parakeet-primeline-onnx/resolve/2e2f9169c7030984cf0e9e35c0a68eadfac376e4/config.json?download=true",
+          "downloadFileName": "config.json",
+          "sizeInBytes": 127
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/Buttermilk03/parakeet-primeline-onnx",
+      "taskTypes": []
+    },
+    {
+      "name": "Canary 1B v2 (ONNX)",
+      "modelId": "istupakov/canary-1b-v2-onnx",
+      "modelFile": "encoder-model.int8.onnx",
+      "description": "NVIDIA Canary 1B v2 (INT8 ONNX) high-accuracy speech recognition model supporting forced single-language transcription across 25 European languages.",
+      "sizeInBytes": 859612949,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "0398abf37d0cdcd77e9cefcbfe5f5f5e946bf68c",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "bg-BG",
+          "hr-HR",
+          "cs-CZ",
+          "da-DK",
+          "nl-NL",
+          "en-US",
+          "et-EE",
+          "fi-FI",
+          "fr-FR",
+          "de-DE",
+          "el-GR",
+          "hu-HU",
+          "it-IT",
+          "lv-LV",
+          "lt-LT",
+          "mt-MT",
+          "pl-PL",
+          "pt-PT",
+          "ro-RO",
+          "ru-RU",
+          "sk-SK",
+          "sl-SI",
+          "es-ES",
+          "sv-SE",
+          "uk-UA"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "Canary 1B v2 decoder (INT8)",
+          "url": "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/0398abf37d0cdcd77e9cefcbfe5f5f5e946bf68c/decoder-model.int8.onnx?download=true",
+          "downloadFileName": "decoder-model.int8.onnx",
+          "sizeInBytes": 190306760
+        },
+        {
+          "name": "Tokenizer vocabulary",
+          "url": "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/0398abf37d0cdcd77e9cefcbfe5f5f5e946bf68c/vocab.txt?download=true",
+          "downloadFileName": "vocab.txt",
+          "sizeInBytes": 208022
+        },
+        {
+          "name": "Model config",
+          "url": "https://huggingface.co/istupakov/canary-1b-v2-onnx/resolve/0398abf37d0cdcd77e9cefcbfe5f5f5e946bf68c/config.json?download=true",
+          "downloadFileName": "config.json",
+          "sizeInBytes": 193
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/istupakov/canary-1b-v2-onnx",
+      "taskTypes": []
+    },
+    {
+      "name": "Canary 180M Flash (ONNX)",
+      "modelId": "istupakov/canary-180m-flash-onnx",
+      "modelFile": "encoder-model.int8.onnx",
+      "description": "NVIDIA Canary 180M Flash (INT8 ONNX) compact, fast speech recognition model supporting forced single-language transcription in English, German, Spanish, and French.",
+      "sizeInBytes": 133449056,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "ff367fd5fdee8c217714dbbdae89122874aab97a",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "de-DE",
+          "es-ES",
+          "fr-FR"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "Canary 180M Flash decoder (INT8)",
+          "url": "https://huggingface.co/istupakov/canary-180m-flash-onnx/resolve/ff367fd5fdee8c217714dbbdae89122874aab97a/decoder-model.int8.onnx?download=true",
+          "downloadFileName": "decoder-model.int8.onnx",
+          "sizeInBytes": 85230868
+        },
+        {
+          "name": "Tokenizer vocabulary",
+          "url": "https://huggingface.co/istupakov/canary-180m-flash-onnx/resolve/ff367fd5fdee8c217714dbbdae89122874aab97a/vocab.txt?download=true",
+          "downloadFileName": "vocab.txt",
+          "sizeInBytes": 53555
+        },
+        {
+          "name": "Model config",
+          "url": "https://huggingface.co/istupakov/canary-180m-flash-onnx/resolve/ff367fd5fdee8c217714dbbdae89122874aab97a/config.json?download=true",
+          "downloadFileName": "config.json",
+          "sizeInBytes": 193
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/istupakov/canary-180m-flash-onnx",
+      "taskTypes": []
     }
   ],
   "deviceRequirements": {

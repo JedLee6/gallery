@@ -24,6 +24,7 @@ import com.google.ai.edge.gallery.data.IMPORTS_DIR
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.RuntimeType
+import com.google.ai.edge.gallery.data.TMP_FILE_EXT
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -109,17 +110,13 @@ object AsrModelRegistry {
   fun resolveModelFile(context: Context? = null, modelId: String? = null): File? {
     if (!modelId.isNullOrEmpty() && modelId != AsrModelIdentifier.SPEECH_PROCESSOR) {
       if (context == null) return null
-      val path = model(modelId)?.getPath(context)?.takeIf { it.isNotEmpty() } ?: return null
-      return File(path).takeIf { it.isFile && it.length() > 0L }
+      val allowlistModel = model(modelId) ?: return null
+      return resolveCompleteAllowlistModelFile(context, allowlistModel)
     }
     if (context != null) {
       for (allowlistModel in registeredAllowlistModels) {
-        val path = allowlistModel.getPath(context)
-        if (path.isNotEmpty()) {
-          val candidate = File(path)
-          if (candidate.isFile && candidate.length() > 0L) {
-            return candidate
-          }
+        resolveCompleteAllowlistModelFile(context, allowlistModel)?.let {
+          return it
         }
       }
     }
@@ -199,6 +196,27 @@ object AsrModelRegistry {
       }
     }
     return null
+  }
+
+  private fun resolveCompleteAllowlistModelFile(context: Context, model: Model): File? {
+    val path = model.getPath(context).takeIf { it.isNotEmpty() } ?: return null
+    val mainFile = File(path)
+    val mainReady =
+      mainFile.isFile &&
+        mainFile.length() > 0L &&
+        (mainFile.parentFile == null ||
+          !File(mainFile.parentFile, "${mainFile.name}.$TMP_FILE_EXT").exists())
+    if (!mainReady) return null
+
+    val extrasReady =
+      model.downloadInfo.extraDataFiles.all { extra ->
+        val extraFile = File(model.getPath(context, extra.downloadFileName))
+        extraFile.isFile &&
+          extraFile.length() > 0L &&
+          (extraFile.parentFile == null ||
+            !File(extraFile.parentFile, "${extra.downloadFileName}.$TMP_FILE_EXT").exists())
+      }
+    return if (extrasReady) mainFile else null
   }
 
   /** Checks whether a SpeechProcessor / AudioTranscriber model has been sideloaded on device. */
@@ -371,6 +389,29 @@ object AsrModelRegistry {
       "uk-UA",
     )
 
+  /** Official BCP-47 locales supported by Cohere Transcribe 2.0 / 2.0 Nano (14 languages). */
+  val COHERE_2_SUPPORTED_LOCALES: List<String> =
+    listOf(
+      "en-US",
+      "de-DE",
+      "fr-FR",
+      "es-ES",
+      "it-IT",
+      "pt-PT",
+      "nl-NL",
+      "pl-PL",
+      "el-GR",
+      "ar-SA",
+      "zh-CN",
+      "ja-JP",
+      "ko-KR",
+      "vi-VN",
+    )
+
+  /** Official BCP-47 locales supported by Canary 180M Flash (4 languages). */
+  val CANARY_180M_SUPPORTED_LOCALES: List<String> =
+    listOf("en-US", "de-DE", "es-ES", "fr-FR")
+
   /** Official BCP-47 locales supported by the multilingual Gemma ASR model. */
   val MULTILINGUAL_ASR_SUPPORTED_LOCALES: List<String> =
     listOf(
@@ -495,6 +536,11 @@ object AsrModelRegistry {
   fun supportedLanguagesForModelName(modelName: String): List<String> =
     allowlistLanguages(modelName).ifEmpty {
       when {
+        isCohereOnnxModel(modelName) -> COHERE_2_SUPPORTED_LOCALES
+        isCanaryOnnxModel(modelName) ->
+          if (modelName.contains("180m", ignoreCase = true)) CANARY_180M_SUPPORTED_LOCALES
+          else PARAKEET_TDT_06B_SUPPORTED_LOCALES
+        modelName.contains("primeline", ignoreCase = true) -> listOf("de-DE")
         modelName.contains("parakeet", ignoreCase = true) -> PARAKEET_TDT_06B_SUPPORTED_LOCALES
         modelName.contains("cohere", ignoreCase = true) -> listOf("en-US")
         modelName.contains("fun-asr", ignoreCase = true) ||
@@ -558,6 +604,24 @@ object AsrModelRegistry {
         it.contains("Whisper Large v3 Turbo", ignoreCase = true)
     } == true
 
+  /** Returns `true` if [nameOrId] refers to a Cohere Transcribe 2.0 / 2.0 Nano ONNX model. */
+  fun isCohereOnnxModel(nameOrId: String?): Boolean =
+    nameOrId?.let {
+      it.contains("cohere", ignoreCase = true) &&
+        (it.contains("onnx", ignoreCase = true) || it.endsWith(".onnx", ignoreCase = true))
+    } == true
+
+  /** Returns `true` if [nameOrId] refers to a Parakeet / NeMo TDT ONNX model. */
+  fun isParakeetOnnxModel(nameOrId: String?): Boolean =
+    nameOrId?.let {
+      it.contains("parakeet", ignoreCase = true) &&
+        (it.contains("onnx", ignoreCase = true) || it.endsWith(".onnx", ignoreCase = true))
+    } == true
+
+  /** Returns `true` if [nameOrId] refers to a NVIDIA Canary ONNX model. */
+  fun isCanaryOnnxModel(nameOrId: String?): Boolean =
+    nameOrId?.contains("canary", ignoreCase = true) == true
+
   /**
    * Returns `true` if the model supports both automatic language detection and explicit language
    * steering ([AsrLanguageControlMode.AUTO_OR_FORCED]).
@@ -566,18 +630,19 @@ object AsrModelRegistry {
     isGraniteSpeechModel(nameOrId) ||
       isQwen3Asr17bModel(nameOrId) ||
       isFunAsrNanoModel(nameOrId) ||
-      isWhisperTfliteModel(nameOrId)
+      isWhisperTfliteModel(nameOrId) ||
+      isCohereOnnxModel(nameOrId)
 
   /**
    * Resolves how language selection works for an ASR [model] or identifier ([modelIdOrName]).
    *
-   * - Granite Speech 5.0 2B, Qwen3-ASR 1.7B, Fun-ASR-Nano-2512, Whisper Large v3 Turbo (`AUTO_OR_FORCED`):
-   *   can auto-detect or force a specific spoken language.
-   * - Qwen3-ASR 0.6B & Parakeet TDT 0.6B v3 (`AUTO_DETECT_ONLY`): executed via MediaPipe
-   *   `AudioTranscriber` (`OmniSpeechProcessor`), which has no language-forcing option in
-   *   `tasks-audio:1.2.0` and always auto-detects spoken language.
-   * - ML Kit Basic, System Default, Cohere Transcribe, and single-language models (`FORCED_SINGLE`):
-   *   operate in a selected single language.
+   * - Granite Speech 5.0 2B, Qwen3-ASR 1.7B, Fun-ASR-Nano-2512, Whisper Large v3 Turbo, and Cohere
+   *   Transcribe 2.0 / 2.0 Nano ONNX (`AUTO_OR_FORCED`): can auto-detect or force a specific spoken
+   *   language.
+   * - Qwen3-ASR 0.6B, Parakeet TDT 0.6B v3, and Parakeet Ultra 0.6B ONNX (`AUTO_DETECT_ONLY`):
+   *   always auto-detect spoken language without a language-forcing prompt.
+   * - ML Kit Basic, System Default, Canary 1B v2 / 180M Flash, English-only Cohere `.litertlm`,
+   *   and Parakeet Primeline DE (`FORCED_SINGLE`): operate in a selected single language.
    */
   fun languageControlMode(modelIdOrName: String?, model: Model? = null): AsrLanguageControlMode {
     val resolvedId = model?.modelId.orEmpty().ifEmpty { modelIdOrName.orEmpty() }
@@ -588,6 +653,8 @@ object AsrModelRegistry {
       resolvedId == AsrModelIdentifier.MLKIT_ADVANCED -> AsrLanguageControlMode.AUTO_DETECT_ONLY
       isLanguageSteerableModel(resolvedId) || isLanguageSteerableModel(resolvedName) ->
         AsrLanguageControlMode.AUTO_OR_FORCED
+      isCanaryOnnxModel(resolvedId) || isCanaryOnnxModel(resolvedName) ->
+        AsrLanguageControlMode.FORCED_SINGLE
       else -> {
         val langs =
           when {

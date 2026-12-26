@@ -139,4 +139,102 @@ class AsrLanguageControlModeTest {
     assertTrue(AsrModelRegistry.isFunAsrNanoModel("Fun-ASR-Nano-2512.litertlm"))
     assertTrue(AsrModelRegistry.isWhisperTfliteModel("whisper_large_v3_turbo_30s_i4.tflite"))
   }
+
+  @Test
+  fun resolvesLanguageControlAndClassificationForOnnxAsrModels() {
+    val cohereNanoOnnx =
+      Model(
+        name = "Cohere Transcribe 2.0 Nano (ONNX)",
+        modelId = "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = AsrModelRegistry.COHERE_2_SUPPORTED_LOCALES),
+      )
+    val cohere20Onnx =
+      Model(
+        name = "Cohere Transcribe 2.0 (ONNX)",
+        modelId = "hpal007/cohere-transcribe-2.0-onnx-int8",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = AsrModelRegistry.COHERE_2_SUPPORTED_LOCALES),
+      )
+    val cohereNanoLitert =
+      Model(
+        name = "Cohere Transcribe 2 Nano ASR",
+        modelId = "litert-community/cohere-transcribe-2.0-nano",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = listOf("en-US")),
+      )
+    val parakeetUltraOnnx =
+      Model(
+        name = "Parakeet Ultra 0.6B (ONNX)",
+        modelId = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = listOf("en-US", "de-DE", "fr-FR")),
+      )
+    val parakeetPrimelineDe =
+      Model(
+        name = "Parakeet Primeline DE (ONNX)",
+        modelId = "Buttermilk03/parakeet-primeline-onnx",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = listOf("de-DE")),
+      )
+    val canary1BOnnx =
+      Model(
+        name = "Canary 1B v2 (ONNX)",
+        modelId = "istupakov/canary-1b-v2-onnx",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = listOf("en-US", "de-DE", "fr-FR")),
+      )
+    val canary180mOnnx =
+      Model(
+        name = "Canary 180M Flash (ONNX)",
+        modelId = "istupakov/canary-180m-flash-onnx",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = AsrModelRegistry.CANARY_180M_SUPPORTED_LOCALES),
+      )
+
+    assertEquals(
+      AsrLanguageControlMode.AUTO_OR_FORCED,
+      AsrModelRegistry.languageControlMode(cohereNanoOnnx.modelId, cohereNanoOnnx),
+    )
+    assertEquals(
+      AsrLanguageControlMode.AUTO_OR_FORCED,
+      AsrModelRegistry.languageControlMode(cohere20Onnx.modelId, cohere20Onnx),
+    )
+    assertEquals(
+      AsrLanguageControlMode.FORCED_SINGLE,
+      AsrModelRegistry.languageControlMode(cohereNanoLitert.modelId, cohereNanoLitert),
+    )
+    assertEquals(
+      AsrLanguageControlMode.AUTO_DETECT_ONLY,
+      AsrModelRegistry.languageControlMode(parakeetUltraOnnx.modelId, parakeetUltraOnnx),
+    )
+    assertEquals(
+      AsrLanguageControlMode.FORCED_SINGLE,
+      AsrModelRegistry.languageControlMode(parakeetPrimelineDe.modelId, parakeetPrimelineDe),
+    )
+    assertEquals(
+      AsrLanguageControlMode.FORCED_SINGLE,
+      AsrModelRegistry.languageControlMode(canary1BOnnx.modelId, canary1BOnnx),
+    )
+    assertEquals(
+      AsrLanguageControlMode.FORCED_SINGLE,
+      AsrModelRegistry.languageControlMode(canary180mOnnx.modelId, canary180mOnnx),
+    )
+
+    assertTrue(AsrModelRegistry.isCohereOnnxModel("cohere-encoder.int8.onnx"))
+    assertTrue(AsrModelRegistry.isCohereOnnxModel("hpal007/cohere-transcribe-2.0-onnx-int8"))
+    assertTrue(AsrModelRegistry.isCohereOnnxModel("Cohere Transcribe 2.0 (ONNX)"))
+    assertTrue(AsrModelRegistry.isParakeetOnnxModel("Parakeet Primeline DE (ONNX)"))
+    assertTrue(AsrModelRegistry.isParakeetOnnxModel("parakeet-primeline-onnx"))
+    assertFalse(AsrModelRegistry.isParakeetOnnxModel("litert-community/parakeet-tdt-0.6b-v3"))
+    assertTrue(
+      AsrModelRegistry.isParakeetOnnxModel(
+        "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8"
+      )
+    )
+    assertTrue(AsrModelRegistry.isCanaryOnnxModel("istupakov/canary-1b-v2-onnx"))
+    assertTrue(AsrModelRegistry.isCanaryOnnxModel("Canary 180M Flash (ONNX)"))
+    assertTrue(AsrModelRegistry.isCanaryOnnxModel("istupakov/canary-180m-flash-onnx"))
+    assertFalse(AsrModelRegistry.isCanaryOnnxModel("Buttermilk03/parakeet-primeline-onnx"))
+  }
 }

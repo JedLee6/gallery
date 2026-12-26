@@ -21,6 +21,9 @@ import android.media.AudioRecord
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import com.google.ai.edge.gallery.services.asr.onnx.CanaryOnnxAudioTranscriber
+import com.google.ai.edge.gallery.services.asr.onnx.CohereOnnxAudioTranscriber
+import com.google.ai.edge.gallery.services.asr.onnx.NemoTdtOnnxAudioTranscriber
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriber
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult
 import com.google.mediapipe.tasks.core.BaseOptions
@@ -101,6 +104,12 @@ internal constructor(
     { file, cacheDir, delegate, style -> LiteRtLmAudioTranscriber.open(file, cacheDir, delegate, style) },
   private val whisperTranscriberFactory: suspend (Context, File) -> AudioTranscribing =
     { ctx, file -> WhisperTfliteAudioTranscriber.open(ctx, file) },
+  private val cohereOnnxTranscriberFactory: suspend (File) -> AudioTranscribing =
+    { file -> CohereOnnxAudioTranscriber.open(file) },
+  private val nemoTdtOnnxTranscriberFactory: suspend (File) -> AudioTranscribing =
+    { file -> NemoTdtOnnxAudioTranscriber.open(file) },
+  private val canaryOnnxTranscriberFactory: suspend (File) -> AudioTranscribing =
+    { file -> CanaryOnnxAudioTranscriber.open(file) },
   audioRecordFactory: ((sampleRate: Int, bufferBytes: Int) -> AudioRecord)? = null,
   audioChunkSource: (() -> Flow<FloatArray>)? = null,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -297,11 +306,40 @@ internal constructor(
     val candidateBackends = resolveCandidateBackends(config, modelMetadata)
     val cacheDir = File(context.cacheDir, CACHE_DIRECTORY_NAME).apply { mkdirs() }
     if (isWhisperTfliteModel(modelFile, modelMetadata)) {
-      return instantiateWhisperTfliteTranscriber(
-        modelFile = modelFile,
+      return instantiateSingleBackendTranscriber(
+        engineLabel = "Whisper TFLite",
         languageCode = config.languageCode,
         currentGeneration = currentGeneration,
-      )
+      ) {
+        whisperTranscriberFactory(context, modelFile)
+      }
+    }
+    if (isCohereOnnxModel(modelFile, modelMetadata)) {
+      return instantiateSingleBackendTranscriber(
+        engineLabel = "Cohere ONNX",
+        languageCode = config.languageCode,
+        currentGeneration = currentGeneration,
+      ) {
+        cohereOnnxTranscriberFactory(modelFile)
+      }
+    }
+    if (isParakeetOnnxModel(modelFile, modelMetadata)) {
+      return instantiateSingleBackendTranscriber(
+        engineLabel = "NeMo TDT ONNX",
+        languageCode = config.languageCode,
+        currentGeneration = currentGeneration,
+      ) {
+        nemoTdtOnnxTranscriberFactory(modelFile)
+      }
+    }
+    if (isCanaryOnnxModel(modelFile, modelMetadata)) {
+      return instantiateSingleBackendTranscriber(
+        engineLabel = "Canary ONNX",
+        languageCode = config.languageCode,
+        currentGeneration = currentGeneration,
+      ) {
+        canaryOnnxTranscriberFactory(modelFile)
+      }
     }
     val promptStyle =
       LiteRtLmAudioTranscriber.resolvePromptStyle(modelFile.name, modelMetadata.name, modelMetadata.modelId)
@@ -378,10 +416,11 @@ internal constructor(
     throw AsrServiceError.ModelInitializationFailed()
   }
 
-  private suspend fun instantiateWhisperTfliteTranscriber(
-    modelFile: File,
+  private suspend fun instantiateSingleBackendTranscriber(
+    engineLabel: String,
     languageCode: String,
     currentGeneration: Long,
+    factory: suspend () -> AudioTranscribing,
   ): AudioTranscribing {
     currentCoroutineContext().ensureActive()
     if (engineState.get().prepareGeneration != currentGeneration) {
@@ -389,7 +428,7 @@ internal constructor(
     }
     try {
       return withContext(engineDispatcher) {
-        val instance = whisperTranscriberFactory(context, modelFile)
+        val instance = factory()
         instance.setLanguageCode(languageCode)
         if (
           !currentCoroutineContext().isActive ||
@@ -409,7 +448,7 @@ internal constructor(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.w(TAG, "Failed to initialize Whisper TFLite engine", e)
+      Log.w(TAG, "Failed to initialize $engineLabel engine", e)
       throw AsrServiceError.ModelInitializationFailed(e)
     }
   }
@@ -461,6 +500,32 @@ internal constructor(
     AsrModelRegistry.isWhisperTfliteModel(modelFile.name) ||
       AsrModelRegistry.isWhisperTfliteModel(modelMetadata.name) ||
       AsrModelRegistry.isWhisperTfliteModel(modelMetadata.modelId)
+
+  private fun isCohereOnnxModel(modelFile: File, modelMetadata: AsrModelMetadata): Boolean =
+    AsrModelRegistry.isCohereOnnxModel(modelMetadata.name) ||
+      AsrModelRegistry.isCohereOnnxModel(modelMetadata.modelId) ||
+      (modelFile.name.endsWith(".onnx", ignoreCase = true) &&
+        (modelFile.name.contains("cohere", ignoreCase = true) ||
+          modelFile.parentFile?.let { dir ->
+            File(dir, "cohere-decoder.int8.onnx").isFile ||
+              File(dir, "encoder.int8.weights").isFile
+          } == true))
+
+  private fun isParakeetOnnxModel(modelFile: File, modelMetadata: AsrModelMetadata): Boolean =
+    AsrModelRegistry.isParakeetOnnxModel(modelMetadata.name) ||
+      AsrModelRegistry.isParakeetOnnxModel(modelMetadata.modelId) ||
+      (modelFile.name.endsWith(".onnx", ignoreCase = true) &&
+        (modelFile.name.contains("parakeet", ignoreCase = true) ||
+          modelFile.parentFile?.let { dir ->
+            File(dir, "joiner.int8.onnx").isFile ||
+              File(dir, "decoder_joint-model-int8.onnx").isFile
+          } == true))
+
+  private fun isCanaryOnnxModel(modelFile: File, modelMetadata: AsrModelMetadata): Boolean =
+    AsrModelRegistry.isCanaryOnnxModel(modelMetadata.name) ||
+      AsrModelRegistry.isCanaryOnnxModel(modelMetadata.modelId) ||
+      (modelFile.name.endsWith(".onnx", ignoreCase = true) &&
+        modelFile.name.contains("canary", ignoreCase = true))
 
   private fun isGenericAudioLlmModel(modelFile: File, modelMetadata: AsrModelMetadata): Boolean =
     AsrModelRegistry.isGraniteSpeechModel(modelMetadata.name) ||

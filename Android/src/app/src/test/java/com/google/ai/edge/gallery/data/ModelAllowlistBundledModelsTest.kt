@@ -207,6 +207,111 @@ class ModelAllowlistBundledModelsTest {
       assertEquals(listOf("det.onnx", "det.yml", "rec.yml"), extraNames)
       assertEquals(detBytes, m.downloadInfo.extraDataFiles.first().sizeInBytes)
     }
+
+    data class ExpectedOnnxAsr(
+      val name: String,
+      val modelId: String,
+      val mainFile: String,
+      val mainBytes: Long,
+      val extraFiles: List<Pair<String, Long>>,
+      val languageCount: Int,
+      val expectedSingleLang: String? = null,
+    )
+    listOf(
+      ExpectedOnnxAsr(
+        name = "Cohere Transcribe 2.0 Nano (ONNX)",
+        modelId = "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8",
+        mainFile = "cohere-encoder.int8.onnx",
+        mainBytes = 754_558_826L,
+        extraFiles = listOf("cohere-decoder.int8.onnx" to 199_935_724L, "tokens.txt" to 207_432L),
+        languageCount = 14,
+      ),
+      ExpectedOnnxAsr(
+        name = "Cohere Transcribe 2.0 (ONNX)",
+        modelId = "hpal007/cohere-transcribe-2.0-onnx-int8",
+        mainFile = "encoder.int8.onnx",
+        mainBytes = 3_785_103L,
+        extraFiles =
+          listOf(
+            "encoder.int8.weights" to 2_705_631_232L,
+            "decoder.int8.onnx" to 202_169_930L,
+            "tokens.txt" to 207_432L,
+          ),
+        languageCount = 14,
+      ),
+      ExpectedOnnxAsr(
+        name = "Parakeet Ultra 0.6B (ONNX)",
+        modelId = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+        mainFile = "encoder.int8.onnx",
+        mainBytes = 653_312_951L,
+        extraFiles =
+          listOf(
+            "decoder.int8.onnx" to 11_845_274L,
+            "joiner.int8.onnx" to 6_355_277L,
+            "tokens.txt" to 93_939L,
+          ),
+        languageCount = 25,
+      ),
+      ExpectedOnnxAsr(
+        name = "Parakeet Primeline DE (ONNX)",
+        modelId = "Buttermilk03/parakeet-primeline-onnx",
+        mainFile = "encoder-model-int8.onnx",
+        mainBytes = 879_746_906L,
+        extraFiles =
+          listOf(
+            "decoder_joint-model-int8.onnx" to 53_592_358L,
+            "vocab.txt" to 93_939L,
+            "config.json" to 127L,
+          ),
+        languageCount = 1,
+        expectedSingleLang = "de-DE",
+      ),
+      ExpectedOnnxAsr(
+        name = "Canary 1B v2 (ONNX)",
+        modelId = "istupakov/canary-1b-v2-onnx",
+        mainFile = "encoder-model.int8.onnx",
+        mainBytes = 859_612_949L,
+        extraFiles =
+          listOf(
+            "decoder-model.int8.onnx" to 190_306_760L,
+            "vocab.txt" to 208_022L,
+            "config.json" to 193L,
+          ),
+        languageCount = 25,
+      ),
+      ExpectedOnnxAsr(
+        name = "Canary 180M Flash (ONNX)",
+        modelId = "istupakov/canary-180m-flash-onnx",
+        mainFile = "encoder-model.int8.onnx",
+        mainBytes = 133_449_056L,
+        extraFiles =
+          listOf(
+            "decoder-model.int8.onnx" to 85_230_868L,
+            "vocab.txt" to 53_555L,
+            "config.json" to 193L,
+          ),
+        languageCount = 4,
+      ),
+    ).forEach { spec ->
+      val entry = byName[spec.name]
+      assertNotNull("Missing bundled entry ${spec.name}", entry)
+      assertEquals(spec.modelId, entry!!.modelId)
+      assertTrue(entry.taskTypes.orEmpty().isEmpty())
+      val m = entry.toModel(soc = "")!!
+      assertEquals(ModelType.ASR, m.modelType)
+      assertEquals(spec.languageCount, m.asrProfile?.languages?.size)
+      if (spec.expectedSingleLang != null) {
+        assertEquals(listOf(spec.expectedSingleLang), m.asrProfile?.languages)
+      }
+      assertEquals(spec.mainFile, m.downloadInfo.downloadFileName)
+      assertEquals(spec.mainBytes, m.downloadInfo.sizeInBytes)
+      assertEquals(listOf(Accelerator.CPU), m.backendSpec.accelerators)
+      val extras = m.downloadInfo.extraDataFiles
+      assertEquals(
+        spec.extraFiles,
+        extras.map { it.downloadFileName to it.sizeInBytes },
+      )
+    }
   }
 
   @Test
@@ -249,5 +354,11 @@ class ModelAllowlistBundledModelsTest {
     assertTrue(names.contains("PP-OCRv6_tiny"))
     assertTrue(names.contains("PP-OCRv6_small"))
     assertTrue(names.contains("PP-OCRv6_medium"))
+    assertTrue(names.contains("Cohere Transcribe 2.0 Nano (ONNX)"))
+    assertTrue(names.contains("Cohere Transcribe 2.0 (ONNX)"))
+    assertTrue(names.contains("Parakeet Ultra 0.6B (ONNX)"))
+    assertTrue(names.contains("Parakeet Primeline DE (ONNX)"))
+    assertTrue(names.contains("Canary 1B v2 (ONNX)"))
+    assertTrue(names.contains("Canary 180M Flash (ONNX)"))
   }
 }
