@@ -91,6 +91,8 @@ import com.google.ai.edge.gallery.ui.common.ModelPageAppBar
 import com.google.ai.edge.gallery.ui.common.OnAppBackgroundedEffect
 import com.google.ai.edge.gallery.ui.common.chat.ModelDownloadStatusInfoPanel
 import com.google.ai.edge.gallery.ui.common.tos.TosViewModel
+import com.google.ai.edge.gallery.ui.modelmanager.ModelSelectionHistoryHost
+import com.google.ai.edge.gallery.ui.modelmanager.supportsModelSelectionHistory
 import com.google.ai.edge.gallery.ui.home.HomeScreen
 import com.google.ai.edge.gallery.ui.modelmanager.GlobalModelManager
 import com.google.ai.edge.gallery.ui.modelmanager.MODEL_ALLOWLIST_TEST_FILE_PATH
@@ -750,7 +752,9 @@ private fun CustomTaskScreen(
   val context = LocalContext.current
   var navigatingUp by remember { mutableStateOf(false) }
   var showErrorDialog by remember { mutableStateOf(false) }
+  var showFallbackHistorySheet by remember(task.id) { mutableStateOf(false) }
   var appBarHeight by remember { mutableIntStateOf(0) }
+  val supportsTaskHistory = remember(task.id) { supportsModelSelectionHistory(task.id) }
 
   val handleNavigateUp = {
     navigatingUp = true
@@ -793,8 +797,15 @@ private fun CustomTaskScreen(
           inProgress = disableAppBarControls,
           modelPreparing = disableAppBarControls,
           actionsDisabled = disableAppBarActions,
-          shouldShowHistoryButton = onHistoryClicked != null,
-          onHistoryClicked = { onHistoryClicked?.invoke() },
+          shouldShowHistoryButton = onHistoryClicked != null || supportsTaskHistory,
+          onHistoryClicked = {
+            val handler = onHistoryClicked
+            if (handler != null) {
+              handler.invoke()
+            } else if (supportsTaskHistory) {
+              showFallbackHistorySheet = true
+            }
+          },
           useThemeColor = useThemeColor,
           modifier =
             Modifier.onGloballyPositioned { coordinates -> appBarHeight = coordinates.size.height },
@@ -870,6 +881,14 @@ private fun CustomTaskScreen(
         }
       }
     }
+  }
+
+  if (supportsTaskHistory) {
+    ModelSelectionHistoryHost(
+      taskId = task.id,
+      isOpen = showFallbackHistorySheet,
+      onDismiss = { showFallbackHistorySheet = false },
+    )
   }
 
   if (showErrorDialog) {

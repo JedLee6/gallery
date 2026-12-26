@@ -2485,6 +2485,9 @@
   <string name="audiotranscribe_save_srt" translatable="true" description="Action label to save exported transcript file. [CHAR_LIMIT=25]">Save file</string>
   <string name="audiotranscribe_copy_srt" translatable="true" description="Action label to copy exported content to clipboard. [CHAR_LIMIT=25]">Copy</string>
   <string name="audiotranscribe_share_srt" translatable="true" description="Action label to share exported transcript file. [CHAR_LIMIT=25]">Share</string>
+  <string name="audiotranscribe_no_export_content" translatable="true" description="Toast shown when sharing is tapped before any exportable transcript content exists. [CHAR_LIMIT=55]">No transcript content to share yet</string>
+  <string name="audiotranscribe_share_failed" translatable="true" description="Toast shown when no app on the device can handle sharing the exported transcript. [CHAR_LIMIT=55]">Unable to open share sheet</string>
+  <string name="history_tts_replay_open_task_hint" translatable="true" description="Toast shown when tapping TTS replay in history preview on the model selection screen where the speech synthesizer is not loaded yet. [CHAR_LIMIT=90]">Open this feature with a loaded model to synthesize speech replay</string>
   <string name="audiotranscribe_search_placeholder" translatable="true" description="Search box placeholder in transcript view. [CHAR_LIMIT=40]">Search transcript &amp; translations…</string>
   <string name="audiotranscribe_view_bilingual" translatable="true" description="Option for showing both original and translated text. [CHAR_LIMIT=20]">Bilingual</string>
   <string name="audiotranscribe_view_original" translatable="true" description="Option for showing only original transcribed text. [CHAR_LIMIT=20]">Original</string>

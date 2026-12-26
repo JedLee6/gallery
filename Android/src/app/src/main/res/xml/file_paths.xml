@@ -22,4 +22,7 @@
     <cache-path
         name="tts_exports"
         path="tts_exports/" />
+    <cache-path
+        name="srt_exports"
+        path="srt_exports/" />
 </paths>

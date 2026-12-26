@@ -256,11 +256,14 @@ internal fun LiveTranslateViewModel.deleteHistorySessionById(sessionId: String) 
     val newId = UUID.randomUUID().toString()
     currentSessionIdInternal = newId
     currentSessionStartTimestampMs = 0L
+    dispatchedUtteranceWordCount = 0
     pendingUserAudioByTurnId.clear()
     pendingTranslatedAudioByTurnId.clear()
+    val nextGroup = allocateNextUtteranceGroup()
     _uiState.update {
       it.copy(
         turns = emptyList(),
+        activeUtteranceGroupId = nextGroup,
         liveTranscript = "",
         liveConfirmedTranscript = "",
         liveInterimTranscript = "",
@@ -281,11 +284,14 @@ internal fun LiveTranslateViewModel.deleteAllLiveTranslateHistory() {
   deletedSessionIds.addAll(idsToDelete)
   currentSessionIdInternal = UUID.randomUUID().toString()
   currentSessionStartTimestampMs = 0L
+  dispatchedUtteranceWordCount = 0
   pendingUserAudioByTurnId.clear()
   pendingTranslatedAudioByTurnId.clear()
+  val nextGroup = allocateNextUtteranceGroup()
   _uiState.update {
     it.copy(
       turns = emptyList(),
+      activeUtteranceGroupId = nextGroup,
       liveTranscript = "",
       liveConfirmedTranscript = "",
       liveInterimTranscript = "",

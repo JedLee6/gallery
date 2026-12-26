@@ -200,4 +200,25 @@ class LiveChatSilenceEndpointDetectorTest {
       detector.status(hasPendingTranscript = true, isFinalizingAsr = true, nowMs = 2_250L)
     assertEquals(LiveSpeechEndpointUiPhase.RECOGNIZING, finalizing.phase)
   }
+
+  @Test
+  fun dispatchedSentenceFollowedByNextSentence_keepsFullSilenceWindowAlive() {
+    val detector = LiveChatSilenceEndpointDetector(silenceThresholdMs = 1_250L)
+
+    // Confirmed first sentence emitted directly and dispatched; remaining draft becomes empty.
+    assertTrue(detector.onUserTranscriptUpdated("First sentence.", nowMs = 1_000L))
+    assertEquals(1_250L, detector.remainingDelayMs(nowMs = 1_000L))
+    // No draft countdown should be shown while remaining draft is empty.
+    assertEquals(
+      LiveSpeechEndpointUiPhase.NONE,
+      detector.status(hasPendingTranscript = false, isFinalizingAsr = false, nowMs = 1_200L).phase,
+    )
+    // Timer must still wait the full 1.25s instead of collapsing to 0ms.
+    assertEquals(750L, detector.remainingDelayMs(nowMs = 1_500L))
+
+    // Second sentence starts before 1.25s elapses, resetting the window cleanly.
+    assertTrue(detector.onUserTranscriptUpdated("Second sentence", nowMs = 1_500L))
+    assertEquals(1_250L, detector.remainingDelayMs(nowMs = 1_500L))
+    assertEquals(0L, detector.remainingDelayMs(nowMs = 2_750L))
+  }
 }

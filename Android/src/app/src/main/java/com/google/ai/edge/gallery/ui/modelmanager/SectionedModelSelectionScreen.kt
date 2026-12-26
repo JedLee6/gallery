@@ -294,12 +294,24 @@ fun SectionedModelSelectionContent(
     translationY = (CONTENT_ANIMATION_OFFSET * (1 - listProgress)).toPx()
   }
 
+  val supportsHistory = remember(task.id) { supportsModelSelectionHistory(task.id) }
+  var showHistorySheet by remember(task.id) { mutableStateOf(false) }
+
   Scaffold(
     modifier = modifier,
     topBar = {
       GalleryTopAppBar(
         title = task.label,
         leftAction = AppBarAction(actionType = AppBarActionType.NAVIGATE_UP, actionFn = navigateUp),
+        rightAction =
+          if (supportsHistory) {
+            AppBarAction(
+              actionType = AppBarActionType.HISTORY,
+              actionFn = { showHistorySheet = true },
+            )
+          } else {
+            null
+          },
       )
     },
     bottomBar = {
@@ -384,6 +396,14 @@ fun SectionedModelSelectionContent(
         }
       }
     }
+  }
+
+  if (supportsHistory) {
+    ModelSelectionHistoryHost(
+      taskId = task.id,
+      isOpen = showHistorySheet,
+      onDismiss = { showHistorySheet = false },
+    )
   }
 
   if (showMemoryNotAvailableDialog) {

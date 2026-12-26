@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
@@ -1331,7 +1332,7 @@ constructor(
         val content = buildExportContent()
         if (content.isBlank()) return@runCatching null
         val fileName = suggestedExportFileName()
-        val mime = currentExportMimeType()
+        val mime = _uiState.value.exportFormat.shareMimeType
         val dir = File(context.cacheDir, "srt_exports").apply { mkdirs() }
         val file = File(dir, fileName)
         file.writeText(content, Charsets.UTF_8)
@@ -1340,8 +1341,11 @@ constructor(
           type = mime
           putExtra(Intent.EXTRA_STREAM, uri)
           putExtra(Intent.EXTRA_SUBJECT, fileName)
+          clipData = ClipData.newUri(context.contentResolver, fileName, uri)
           addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+      }.onFailure { error ->
+        Log.w(TAG, "Failed creating share export intent", error)
       }.getOrNull()
     }
 

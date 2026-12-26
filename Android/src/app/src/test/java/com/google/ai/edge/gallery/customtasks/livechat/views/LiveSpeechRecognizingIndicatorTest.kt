@@ -16,9 +16,15 @@
 
 package com.google.ai.edge.gallery.customtasks.livechat.views
 
+import androidx.compose.ui.graphics.Color
+import com.google.ai.edge.gallery.customtasks.livecaption.views.buildLiveCaptionSourceAnnotatedText
+import com.google.ai.edge.gallery.customtasks.livecaption.views.buildLiveCaptionTranslationAnnotatedText
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
+import com.google.ai.edge.gallery.customtasks.livetranslate.views.buildLiveTranslateSourceAnnotatedText
+import com.google.ai.edge.gallery.customtasks.livetranslate.views.buildLiveTranslateTranslationAnnotatedText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -79,5 +85,139 @@ class LiveSpeechRecognizingIndicatorTest {
       )
     assertEquals("Completed turn", completedText.text)
     assertTrue(completedText.getStringAnnotations(0, completedText.length).isEmpty())
+    assertFalse(completedText.hasLiveSpeechInlineContent())
+  }
+
+  @Test
+  fun liveTranslateSourceAndTranslationBuilders_useNonEmptyAlternateTextAcrossAllPhases() {
+    val recognizingSource =
+      buildLiveTranslateSourceAnnotatedText(
+        finishedSourceText = "Hallo",
+        interimSourceText = "wie geht es",
+        endpointPhase = LiveSpeechEndpointUiPhase.RECOGNIZING,
+        remainingMs = 1_250L,
+        waitingLabel = "Listening…",
+      )
+    assertTrue(recognizingSource.hasLiveSpeechInlineContent())
+    assertTrue(recognizingSource.text.endsWith("…"))
+
+    val emptyRecognizingSource =
+      buildLiveTranslateSourceAnnotatedText(
+        finishedSourceText = "",
+        interimSourceText = "",
+        endpointPhase = LiveSpeechEndpointUiPhase.RECOGNIZING,
+        remainingMs = 1_250L,
+        waitingLabel = "Listening…",
+      )
+    assertTrue(emptyRecognizingSource.hasLiveSpeechInlineContent())
+    assertTrue(emptyRecognizingSource.text.startsWith("Listening…"))
+
+    val countdownSource =
+      buildLiveTranslateSourceAnnotatedText(
+        finishedSourceText = "Hallo",
+        interimSourceText = "",
+        endpointPhase = LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN,
+        remainingMs = 800L,
+        waitingLabel = "Listening…",
+      )
+    assertTrue(countdownSource.hasLiveSpeechInlineContent())
+    assertTrue(countdownSource.text.endsWith("(0.8s)"))
+
+    val idleSource =
+      buildLiveTranslateSourceAnnotatedText(
+        finishedSourceText = "Hallo Welt.",
+        interimSourceText = "",
+        endpointPhase = LiveSpeechEndpointUiPhase.NONE,
+        remainingMs = 0L,
+        waitingLabel = "Listening…",
+      )
+    assertFalse(idleSource.hasLiveSpeechInlineContent())
+    assertEquals("Hallo Welt.", idleSource.text)
+
+    val loadingPlaceholderTx =
+      buildLiveTranslateTranslationAnnotatedText(
+        combinedTranslation = "",
+        showTranslationLoading = true,
+        translatingPlaceholder = "Translating…",
+      )
+    assertTrue(loadingPlaceholderTx.hasLiveSpeechInlineContent())
+    assertEquals("Translating… …", loadingPlaceholderTx.text)
+
+    val streamingPartialTx =
+      buildLiveTranslateTranslationAnnotatedText(
+        combinedTranslation = "Hello",
+        showTranslationLoading = true,
+        translatingPlaceholder = "Translating…",
+      )
+    assertTrue(streamingPartialTx.hasLiveSpeechInlineContent())
+    assertEquals("Hello …", streamingPartialTx.text)
+
+    val finishedTx =
+      buildLiveTranslateTranslationAnnotatedText(
+        combinedTranslation = "Hello world.",
+        showTranslationLoading = false,
+        translatingPlaceholder = "Translating…",
+      )
+    assertFalse(finishedTx.hasLiveSpeechInlineContent())
+    assertEquals("Hello world.", finishedTx.text)
+  }
+
+  @Test
+  fun liveCaptionSourceAndTranslationBuilders_useNonEmptyAlternateTextAcrossAllPhases() {
+    val recognizingSource =
+      buildLiveCaptionSourceAnnotatedText(
+        confirmedText = "Sentence one.",
+        interimText = "Sentence two",
+        endpointPhase = LiveSpeechEndpointUiPhase.RECOGNIZING,
+        remainingMs = 1_250L,
+        sourceTextColor = Color.White,
+        interimColor = Color.Gray,
+        waitingLabel = "Listening…",
+      )
+    assertTrue(recognizingSource.hasLiveSpeechInlineContent())
+    assertTrue(recognizingSource.text.endsWith("…"))
+
+    val countdownSource =
+      buildLiveCaptionSourceAnnotatedText(
+        confirmedText = "Sentence one.",
+        interimText = "",
+        endpointPhase = LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN,
+        remainingMs = 450L,
+        sourceTextColor = Color.White,
+        interimColor = Color.Gray,
+        waitingLabel = "Listening…",
+      )
+    assertTrue(countdownSource.hasLiveSpeechInlineContent())
+    assertTrue(countdownSource.text.endsWith("(0.4s)"))
+
+    val loadingPlaceholderTx =
+      buildLiveCaptionTranslationAnnotatedText(
+        combinedTranslation = "",
+        showTranslationLoading = true,
+        translatingLabel = "Translating…",
+        indicatorColor = Color.Cyan,
+      )
+    assertTrue(loadingPlaceholderTx.hasLiveSpeechInlineContent())
+    assertEquals("Translating… …", loadingPlaceholderTx.text)
+
+    val streamingPartialTx =
+      buildLiveCaptionTranslationAnnotatedText(
+        combinedTranslation = "Erster Satz.",
+        showTranslationLoading = true,
+        translatingLabel = "Translating…",
+        indicatorColor = Color.Cyan,
+      )
+    assertTrue(streamingPartialTx.hasLiveSpeechInlineContent())
+    assertEquals("Erster Satz. …", streamingPartialTx.text)
+
+    val finishedTx =
+      buildLiveCaptionTranslationAnnotatedText(
+        combinedTranslation = "Erster Satz.",
+        showTranslationLoading = false,
+        translatingLabel = "Translating…",
+        indicatorColor = Color.Cyan,
+      )
+    assertFalse(finishedTx.hasLiveSpeechInlineContent())
+    assertEquals("Erster Satz.", finishedTx.text)
   }
 }

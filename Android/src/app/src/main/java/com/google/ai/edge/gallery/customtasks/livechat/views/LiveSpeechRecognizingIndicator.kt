@@ -26,7 +26,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,8 +43,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.google.ai.edge.gallery.R
@@ -51,6 +56,8 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointSta
 
 internal const val LIVE_ASR_LOADING_INLINE_ID = "live_asr_loading"
 internal const val LIVE_ASR_COUNTDOWN_INLINE_ID = "live_asr_countdown"
+private const val COMPOSE_INLINE_CONTENT_ANNOTATION_TAG =
+  "androidx.compose.foundation.text.inlineContent"
 
 /**
  * Formats [remainingMs] into a compact tenths-of-a-second countdown string (e.g. `1.2s` .. `0.1s`),
@@ -86,15 +93,34 @@ internal fun buildLiveRecognizingAnnotatedText(
   status: SilenceEndpointStatus,
 ): AnnotatedString = buildAnnotatedString {
   append(text)
-  when (resolveStreamingEndpointPhase(isStreaming = isStreaming, status = status)) {
-    LiveSpeechEndpointUiPhase.NONE -> {}
-    LiveSpeechEndpointUiPhase.RECOGNIZING -> {
-      append(" ")
-      appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "…")
-    }
+  appendLiveSpeechEndpointIndicator(
+    phase = resolveStreamingEndpointPhase(isStreaming = isStreaming, status = status),
+    remainingMs = status.remainingMs,
+  )
+}
+
+/**
+ * Appends the compact circular ASR loading spinner inline placeholder to this [AnnotatedString.Builder].
+ */
+internal fun AnnotatedString.Builder.appendLiveLoadingSpinner() {
+  append(" ")
+  appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "…")
+}
+
+/**
+ * Appends the active endpoint indicator ([LIVE_ASR_LOADING_INLINE_ID] or [LIVE_ASR_COUNTDOWN_INLINE_ID])
+ * to this [AnnotatedString.Builder].
+ */
+internal fun AnnotatedString.Builder.appendLiveSpeechEndpointIndicator(
+  phase: LiveSpeechEndpointUiPhase,
+  remainingMs: Long,
+) {
+  when (phase) {
+    LiveSpeechEndpointUiPhase.NONE -> Unit
+    LiveSpeechEndpointUiPhase.RECOGNIZING -> appendLiveLoadingSpinner()
     LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN -> {
       append(" ")
-      val countdown = formatSilenceCountdownSeconds(status.remainingMs)
+      val countdown = formatSilenceCountdownSeconds(remainingMs)
       appendInlineContent(id = LIVE_ASR_COUNTDOWN_INLINE_ID, alternateText = "($countdown)")
     }
   }
@@ -195,5 +221,64 @@ internal fun rememberLiveSpeechInlineContent(
           }
         },
     )
+  }
+}
+
+/**
+ * Returns `true` when [this] [AnnotatedString] carries an `appendInlineContent` placeholder tag.
+ */
+internal fun AnnotatedString.hasLiveSpeechInlineContent(): Boolean =
+  length > 0 &&
+    getStringAnnotations(
+      tag = COMPOSE_INLINE_CONTENT_ANNOTATION_TAG,
+      start = 0,
+      end = length,
+    ).isNotEmpty()
+
+/**
+ * Renders [text] with [inlineContent] when streaming/recognizing indicators are present (Compose's
+ * [SelectionContainer] strips [InlineTextContent] boxes), and wraps idle text in [SelectionContainer]
+ * so long-pressing opens Android's Copy / Select All system popup.
+ */
+@Composable
+internal fun SelectableOrStreamingText(
+  text: AnnotatedString,
+  inlineContent: Map<String, InlineTextContent>,
+  disableSelection: Boolean,
+  modifier: Modifier = Modifier,
+  color: Color = Color.Unspecified,
+  fontSize: TextUnit = TextUnit.Unspecified,
+  lineHeight: TextUnit = TextUnit.Unspecified,
+  maxLines: Int = Int.MAX_VALUE,
+  overflow: TextOverflow = TextOverflow.Clip,
+  style: TextStyle = LocalTextStyle.current,
+) {
+  val keepInlineVisible =
+    disableSelection || (inlineContent.isNotEmpty() && text.hasLiveSpeechInlineContent())
+  if (keepInlineVisible) {
+    Text(
+      text = text,
+      inlineContent = inlineContent,
+      modifier = modifier,
+      color = color,
+      fontSize = fontSize,
+      lineHeight = lineHeight,
+      maxLines = maxLines,
+      overflow = overflow,
+      style = style,
+    )
+  } else {
+    SelectionContainer {
+      Text(
+        text = text,
+        modifier = modifier,
+        color = color,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        maxLines = maxLines,
+        overflow = overflow,
+        style = style,
+      )
+    }
   }
 }

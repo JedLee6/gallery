@@ -250,17 +250,10 @@ fun ModelPageAppBar(
             )
           }
         }
-        if (downloadSucceeded && shouldShowHistoryButton) {
-          val enableHistoryButton =
-            !isModelInitializing &&
-              !modelPreparing &&
-              !inProgress &&
-              !actionsDisabled &&
-              isModelInitialized
+        if (shouldShowHistoryButton) {
           IconButton(
             onClick = { onHistoryClicked(model) },
-            enabled = enableHistoryButton,
-            modifier = Modifier.alpha(if (!enableHistoryButton) 0.5f else 1f),
+            enabled = true,
           ) {
             Icon(
               imageVector = Icons.Rounded.History,

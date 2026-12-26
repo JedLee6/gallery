@@ -24,6 +24,7 @@ enum class AppBarActionType {
   NAVIGATE_UP,
   MENU,
   IMPORT_FROM_URL,
+  HISTORY,
 }
 
 class AppBarAction(val actionType: AppBarActionType, val actionFn: () -> Unit)

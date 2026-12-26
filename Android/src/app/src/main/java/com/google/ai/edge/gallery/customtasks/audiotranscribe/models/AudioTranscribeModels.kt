@@ -64,7 +64,11 @@ enum class TranscriptExportFormat(
   TXT(label = "TXT", extension = "txt", mimeType = "text/plain"),
   SRT(label = "SRT", extension = "srt", mimeType = "application/x-subrip"),
   CSV(label = "CSV", extension = "csv", mimeType = "text/csv"),
-  JSON(label = "JSON", extension = "json", mimeType = "application/json"),
+  JSON(label = "JSON", extension = "json", mimeType = "application/json");
+
+  /** Share-sheet MIME type compatible with Android `ACTION_SEND` handlers. */
+  val shareMimeType: String
+    get() = if (this == SRT) "text/plain" else mimeType
 }
 
 /** Persisted auto-saved Audio/Video Translate & Transcribe conversation record. */

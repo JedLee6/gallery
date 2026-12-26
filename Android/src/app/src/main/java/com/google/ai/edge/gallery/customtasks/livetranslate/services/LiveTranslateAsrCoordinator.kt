@@ -471,6 +471,7 @@ private fun LiveTranslateViewModel.applyNewUserTranscript(
       dispatchedWordCount = dispatchedUtteranceWordCount,
     )
 
+  var dispatchedAnySentence = false
   if (uiState.value.isTranslationEnabled && latestKnownModel != null) {
     val readySentences =
       LiveTranslateSentenceStreamer.extractCompletedSentences(
@@ -478,6 +479,7 @@ private fun LiveTranslateViewModel.applyNewUserTranscript(
         remainingFullText = stripped.remainingFullText,
       )
     if (readySentences.isNotEmpty()) {
+      dispatchedAnySentence = true
       for (sentence in readySentences) {
         val sentenceAudio = voiceClipRecorder.consumeUtterance()
         dispatchedUtteranceWordCount += LiveTranslateSentenceStreamer.countWords(sentence)
@@ -497,13 +499,17 @@ private fun LiveTranslateViewModel.applyNewUserTranscript(
   }
 
   val remainingUserText = stripped.remainingFullText
+  // Keep the 1.25s silence endpoint timer alive even when completed sentences consumed the full
+  // current emission, so multi-sentence utterances still wait 1.25s before closing and arming TTS.
   val transcriptChanged =
-    if (remainingUserText.isNotBlank()) {
-      silenceEndpointDetector.onUserTranscriptUpdated(remainingUserText, nowMs)
-    } else {
-      false
+    when {
+      remainingUserText.isNotBlank() ->
+        silenceEndpointDetector.onUserTranscriptUpdated(remainingUserText, nowMs)
+      dispatchedAnySentence ->
+        silenceEndpointDetector.onUserTranscriptUpdated(userText, nowMs)
+      else -> false
     }
-  if (transcriptChanged && remainingUserText.isNotBlank()) {
+  if (transcriptChanged && (remainingUserText.isNotBlank() || dispatchedAnySentence)) {
     voiceClipRecorder.markSpeechActivity()
   }
   val hasLiveRemainingOrStreaming =

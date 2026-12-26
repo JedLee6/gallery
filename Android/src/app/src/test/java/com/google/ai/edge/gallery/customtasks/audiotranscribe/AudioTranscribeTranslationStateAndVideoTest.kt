@@ -123,4 +123,24 @@ class AudioTranscribeTranslationStateAndVideoTest {
     AsrModelRegistry.registerAllowlistModels(listOf(nonAsr, granite))
     assertEquals(listOf(granite), AsrModelRegistry.allowlistModelsFlow.value)
   }
+
+  @Test
+  fun exportFormatShareMimeType_usesBroadlySupportedMimeTypes() {
+    assertEquals("text/plain", TranscriptExportFormat.TXT.shareMimeType)
+    assertEquals("text/plain", TranscriptExportFormat.SRT.shareMimeType)
+    assertEquals("text/csv", TranscriptExportFormat.CSV.shareMimeType)
+    assertEquals("application/json", TranscriptExportFormat.JSON.shareMimeType)
+  }
+
+  @Test
+  fun filePathsConfig_exposesSrtExportsCacheDirectory() {
+    val pathsFile =
+      listOf(
+        java.io.File("src/main/res/xml/file_paths.xml"),
+        java.io.File("app/src/main/res/xml/file_paths.xml"),
+        java.io.File("Android/src/app/src/main/res/xml/file_paths.xml"),
+      ).first { it.isFile }
+    val xml = pathsFile.readText(Charsets.UTF_8)
+    assertTrue("file_paths.xml must declare srt_exports/ for FileProvider sharing", xml.contains("srt_exports/"))
+  }
 }

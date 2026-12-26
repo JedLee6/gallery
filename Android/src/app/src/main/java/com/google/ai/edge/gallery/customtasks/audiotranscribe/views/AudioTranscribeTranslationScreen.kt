@@ -50,6 +50,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
@@ -520,10 +521,24 @@ fun AudioTranscribeTranslationScreen(
       onShare = {
         scope.launch {
           val intent = viewModel.createShareExportIntent()
-          if (intent != null) {
-            context.startActivity(
+          if (intent == null) {
+            Toast.makeText(
+              context,
+              context.getString(R.string.audiotranscribe_no_export_content),
+              Toast.LENGTH_SHORT,
+            ).show()
+          } else {
+            val chooser =
               Intent.createChooser(intent, context.getString(R.string.audiotranscribe_share_srt))
-            )
+                .apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            runCatching { context.startActivity(chooser) }
+              .onFailure {
+                Toast.makeText(
+                  context,
+                  context.getString(R.string.audiotranscribe_share_failed),
+                  Toast.LENGTH_SHORT,
+                ).show()
+              }
           }
         }
       },
@@ -1519,17 +1534,21 @@ private fun OtterTranscriptBlockCard(
     color = containerColor,
     shape = RoundedCornerShape(16.dp),
     border = BorderStroke(if (isActive) 1.5.dp else 1.dp, borderColor),
-    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick),
+    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)),
   ) {
     Column(
       modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      // Otter-style timestamp + block badge row
+      // Otter-style timestamp + block badge row (tap header to jump playback to this segment)
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+          Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -1565,12 +1584,14 @@ private fun OtterTranscriptBlockCard(
       }
 
       if (viewMode != TranscriptViewMode.TRANSLATED_ONLY || segment.translatedText.isBlank()) {
-        HighlightedTranscriptText(
-          text = segment.originalText,
-          query = searchQuery,
-          style = MaterialTheme.typography.bodyLarge,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
+        SelectionContainer {
+          HighlightedTranscriptText(
+            text = segment.originalText,
+            query = searchQuery,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
       }
 
       if (showTranslationSection && viewMode != TranscriptViewMode.ORIGINAL_ONLY) {
@@ -1592,12 +1613,14 @@ private fun OtterTranscriptBlockCard(
           Spacer(Modifier.width(8.dp))
           when {
             segment.translatedText.isNotBlank() ->
-              HighlightedTranscriptText(
-                text = segment.translatedText,
-                query = searchQuery,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-              )
+              SelectionContainer {
+                HighlightedTranscriptText(
+                  text = segment.translatedText,
+                  query = searchQuery,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
             segment.isTranslating ->
               Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1918,11 +1941,13 @@ private fun SrtExportBottomSheet(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 260.dp),
       ) {
-        Text(
-          text = exportContent.ifBlank { "(No transcript content yet)" },
-          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-          modifier = Modifier.verticalScroll(rememberScrollState()).padding(12.dp),
-        )
+        SelectionContainer {
+          Text(
+            text = exportContent.ifBlank { "(No transcript content yet)" },
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            modifier = Modifier.verticalScroll(rememberScrollState()).padding(12.dp),
+          )
+        }
       }
 
       Row(

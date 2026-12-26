@@ -56,8 +56,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -108,6 +106,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -128,9 +127,9 @@ import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiSt
 import com.google.ai.edge.gallery.customtasks.livecaption.services.LiveCaptionForegroundService
 import com.google.ai.edge.gallery.customtasks.livecaption.viewmodels.LiveCaptionViewModel
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
-import com.google.ai.edge.gallery.customtasks.livechat.views.LIVE_ASR_COUNTDOWN_INLINE_ID
-import com.google.ai.edge.gallery.customtasks.livechat.views.LIVE_ASR_LOADING_INLINE_ID
-import com.google.ai.edge.gallery.customtasks.livechat.views.formatSilenceCountdownSeconds
+import com.google.ai.edge.gallery.customtasks.livechat.views.SelectableOrStreamingText
+import com.google.ai.edge.gallery.customtasks.livechat.views.appendLiveLoadingSpinner
+import com.google.ai.edge.gallery.customtasks.livechat.views.appendLiveSpeechEndpointIndicator
 import com.google.ai.edge.gallery.customtasks.livechat.views.rememberLiveSpeechInlineContent
 import com.google.ai.edge.gallery.customtasks.livechat.views.resolveStreamingEndpointPhase
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPORTED_LANGUAGES
@@ -272,8 +271,16 @@ fun LiveCaptionScreen(
     }
   }
 
-  val lastCardTxKey = cards.lastOrNull()?.entries?.joinToString("|") { "${it.translatedText}:${it.isTranslating}" }.orEmpty()
-  LaunchedEffect(cards.size, lastCardTxKey, uiState.liveOriginalText, hasActiveLiveAudio) {
+  val lastCardTxKey =
+    cards.lastOrNull()?.entries?.joinToString("|") { "${it.sourceText}:${it.translatedText}:${it.isTranslating}" }.orEmpty()
+  LaunchedEffect(
+    cards.size,
+    lastCardTxKey,
+    uiState.liveOriginalText,
+    uiState.liveConfirmedText,
+    uiState.liveInterimText,
+    hasActiveLiveAudio,
+  ) {
     if (cards.isNotEmpty() && isAtBottom) {
       listState.animateScrollToItem(cards.size - 1)
     }
@@ -1172,37 +1179,15 @@ private fun LiveCaptionUtteranceCard(
       interimColor,
       waitingLabel,
     ) {
-      buildAnnotatedString {
-        if (confirmedText.isNotEmpty()) {
-          withStyle(SpanStyle(color = sourceTextColor)) {
-            append(confirmedText)
-          }
-        }
-        if (interimText.isNotEmpty()) {
-          if (confirmedText.isNotEmpty()) append(" ")
-          withStyle(SpanStyle(color = interimColor, fontStyle = FontStyle.Italic)) {
-            append(interimText)
-          }
-        }
-        when (endpointPhase) {
-          LiveSpeechEndpointUiPhase.NONE -> Unit
-          LiveSpeechEndpointUiPhase.RECOGNIZING -> {
-            if (length == 0) {
-              withStyle(SpanStyle(color = interimColor, fontStyle = FontStyle.Italic)) {
-                append(waitingLabel)
-              }
-            }
-            append(" ")
-            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
-          }
-          LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN -> {
-            append(" ")
-            val countdown =
-              formatSilenceCountdownSeconds(uiState.silenceEndpointStatus.remainingMs)
-            appendInlineContent(id = LIVE_ASR_COUNTDOWN_INLINE_ID, alternateText = "($countdown)")
-          }
-        }
-      }
+      buildLiveCaptionSourceAnnotatedText(
+        confirmedText = confirmedText,
+        interimText = interimText,
+        endpointPhase = endpointPhase,
+        remainingMs = uiState.silenceEndpointStatus.remainingMs,
+        sourceTextColor = sourceTextColor,
+        interimColor = interimColor,
+        waitingLabel = waitingLabel,
+      )
     }
 
   val combinedTranslation =
@@ -1225,26 +1210,12 @@ private fun LiveCaptionUtteranceCard(
       translatingLabel,
       indicatorColor,
     ) {
-      buildAnnotatedString {
-        when {
-          combinedTranslation.isNotBlank() -> {
-            withStyle(SpanStyle(color = indicatorColor, fontWeight = FontWeight.Medium)) {
-              append(combinedTranslation)
-            }
-            if (showTranslationLoading) {
-              append(" ")
-              appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
-            }
-          }
-          showTranslationLoading -> {
-            withStyle(SpanStyle(color = indicatorColor.copy(alpha = 0.72f), fontStyle = FontStyle.Italic)) {
-              append(translatingLabel)
-            }
-            append(" ")
-            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
-          }
-        }
-      }
+      buildLiveCaptionTranslationAnnotatedText(
+        combinedTranslation = combinedTranslation,
+        showTranslationLoading = showTranslationLoading,
+        translatingLabel = translatingLabel,
+        indicatorColor = indicatorColor,
+      )
     }
 
   Surface(
@@ -1263,14 +1234,13 @@ private fun LiveCaptionUtteranceCard(
   ) {
     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       if (renderOriginal && annotatedOriginal.isNotEmpty()) {
-        SelectionContainer {
-          Text(
-            text = annotatedOriginal,
-            inlineContent = inlineContent,
-            style = MaterialTheme.typography.bodyMedium,
-            color = sourceTextColor,
-          )
-        }
+        SelectableOrStreamingText(
+          text = annotatedOriginal,
+          inlineContent = inlineContent,
+          disableSelection = endpointPhase != LiveSpeechEndpointUiPhase.NONE,
+          style = MaterialTheme.typography.bodyMedium,
+          color = sourceTextColor,
+        )
       }
       if (
         uiState.displayMode == LiveCaptionDisplayMode.BILINGUAL &&
@@ -1284,14 +1254,13 @@ private fun LiveCaptionUtteranceCard(
       if (renderTranslated) {
         when {
           annotatedTranslation.isNotEmpty() -> {
-            SelectionContainer {
-              Text(
-                text = annotatedTranslation,
-                inlineContent = inlineContent,
-                style = MaterialTheme.typography.bodyMedium,
-                color = indicatorColor,
-              )
-            }
+            SelectableOrStreamingText(
+              text = annotatedTranslation,
+              inlineContent = inlineContent,
+              disableSelection = showTranslationLoading,
+              style = MaterialTheme.typography.bodyMedium,
+              color = indicatorColor,
+            )
           }
           uiState.displayMode == LiveCaptionDisplayMode.TRANSLATED_ONLY && !showTranslation -> {
             Text(
@@ -1302,6 +1271,60 @@ private fun LiveCaptionUtteranceCard(
           }
         }
       }
+    }
+  }
+}
+
+internal fun buildLiveCaptionSourceAnnotatedText(
+  confirmedText: String,
+  interimText: String,
+  endpointPhase: LiveSpeechEndpointUiPhase,
+  remainingMs: Long,
+  sourceTextColor: androidx.compose.ui.graphics.Color,
+  interimColor: androidx.compose.ui.graphics.Color,
+  waitingLabel: String,
+): AnnotatedString = buildAnnotatedString {
+  if (confirmedText.isNotEmpty()) {
+    withStyle(SpanStyle(color = sourceTextColor)) {
+      append(confirmedText)
+    }
+  }
+  if (interimText.isNotEmpty()) {
+    if (confirmedText.isNotEmpty()) append(" ")
+    withStyle(SpanStyle(color = interimColor, fontStyle = FontStyle.Italic)) {
+      append(interimText)
+    }
+  }
+  if (endpointPhase != LiveSpeechEndpointUiPhase.NONE) {
+    if (length == 0 && waitingLabel.isNotBlank()) {
+      withStyle(SpanStyle(color = interimColor, fontStyle = FontStyle.Italic)) {
+        append(waitingLabel)
+      }
+    }
+    appendLiveSpeechEndpointIndicator(phase = endpointPhase, remainingMs = remainingMs)
+  }
+}
+
+internal fun buildLiveCaptionTranslationAnnotatedText(
+  combinedTranslation: String,
+  showTranslationLoading: Boolean,
+  translatingLabel: String,
+  indicatorColor: androidx.compose.ui.graphics.Color,
+): AnnotatedString = buildAnnotatedString {
+  when {
+    combinedTranslation.isNotBlank() -> {
+      withStyle(SpanStyle(color = indicatorColor, fontWeight = FontWeight.Medium)) {
+        append(combinedTranslation)
+      }
+      if (showTranslationLoading) {
+        appendLiveLoadingSpinner()
+      }
+    }
+    showTranslationLoading -> {
+      withStyle(SpanStyle(color = indicatorColor.copy(alpha = 0.72f), fontStyle = FontStyle.Italic)) {
+        append(translatingLabel)
+      }
+      appendLiveLoadingSpinner()
     }
   }
 }

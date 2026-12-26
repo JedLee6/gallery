@@ -164,7 +164,8 @@ constructor(
   internal var activeAsrService: AsrService? = null
   internal var historyObserverJob: Job? = null
   internal val sessionSaveMutex = kotlinx.coroutines.sync.Mutex()
-  internal val deletedSessionIds = mutableSetOf<String>()
+  internal val deletedSessionIds: MutableSet<String> =
+    java.util.concurrent.ConcurrentHashMap.newKeySet()
   internal var currentSessionIdInternal: String = java.util.UUID.randomUUID().toString()
   internal var currentSessionStartTimestampMs: Long = 0L
   internal var currentModelName: String = ""
@@ -413,7 +414,7 @@ constructor(
     }
   }
 
-  private fun allocateNextUtteranceGroup(): Long {
+  internal fun allocateNextUtteranceGroup(): Long {
     val next = utteranceGroupCounter.incrementAndGet()
     currentActiveUtteranceGroupId = next
     return next
@@ -503,6 +504,9 @@ constructor(
     cancelActiveInferenceAndTts(markInterrupted = true)
     val nowMs = SystemClock.elapsedRealtime()
     val changed = silenceEndpointDetector.onUserTranscriptUpdated(newlySpokenText, nowMs)
+    if (changed && newlySpokenText.isNotBlank()) {
+      voiceClipRecorder.markSpeechActivity()
+    }
     val endpointStatus =
       silenceEndpointDetector.status(
         hasPendingTranscript = newlySpokenText.isNotBlank(),

@@ -55,6 +55,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -109,12 +110,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -137,9 +134,9 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
-import com.google.ai.edge.gallery.customtasks.livechat.views.LIVE_ASR_COUNTDOWN_INLINE_ID
-import com.google.ai.edge.gallery.customtasks.livechat.views.LIVE_ASR_LOADING_INLINE_ID
-import com.google.ai.edge.gallery.customtasks.livechat.views.formatSilenceCountdownSeconds
+import com.google.ai.edge.gallery.customtasks.livechat.views.SelectableOrStreamingText
+import com.google.ai.edge.gallery.customtasks.livechat.views.appendLiveLoadingSpinner
+import com.google.ai.edge.gallery.customtasks.livechat.views.appendLiveSpeechEndpointIndicator
 import com.google.ai.edge.gallery.customtasks.livechat.views.rememberLiveSpeechInlineContent
 import com.google.ai.edge.gallery.customtasks.livechat.views.resolveStreamingEndpointPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepStatus
@@ -715,7 +712,11 @@ private fun LiveTranslateConversationContent(
       uiState.mode,
       uiState.isSingleLocaleAsr,
       uiState.activeListeningSide,
+      uiState.isSessionListening,
+      uiState.isRecordingAsr,
       uiState.liveTranscript,
+      uiState.liveConfirmedTranscript,
+      uiState.liveInterimTranscript,
       hasLiveSpeech,
     ) {
       buildUtteranceCards(
@@ -734,8 +735,16 @@ private fun LiveTranslateConversationContent(
   }
 
   val lastCard = cards.lastOrNull()
-  val lastTranslationKey = lastCard?.turns?.joinToString("|") { "${it.translatedText}:${it.isTranslating}" }.orEmpty()
-  LaunchedEffect(totalItems, lastTranslationKey, uiState.liveTranscript, hasLiveSpeech) {
+  val lastTurnKey =
+    lastCard?.turns?.joinToString("|") { "${it.sourceText}:${it.translatedText}:${it.isTranslating}" }.orEmpty()
+  LaunchedEffect(
+    totalItems,
+    lastTurnKey,
+    uiState.liveTranscript,
+    uiState.liveConfirmedTranscript,
+    uiState.liveInterimTranscript,
+    hasLiveSpeech,
+  ) {
     if (totalItems > 0 && isAtBottom) {
       listState.animateScrollToItem(totalItems - 1)
     }
@@ -966,7 +975,9 @@ private fun buildUtteranceCards(
         turns = groupTurns,
         sourceLanguage = first.sourceLanguage,
         targetLanguage = first.targetLanguage,
-        isLiveActive = hasLiveSpeech && key == activeKey,
+        isLiveActive =
+          key == activeKey &&
+            (hasLiveSpeech || (uiState.isSessionListening && uiState.isRecordingAsr)),
       )
     }.toMutableList()
 
@@ -1046,6 +1057,7 @@ private fun LiveTranslateUtteranceCard(
       hasLiveSpeech &&
       uiState.isSessionListening &&
       (uiState.phase == LiveTranslatePhase.LISTENING ||
+        uiState.isRecordingAsr ||
         uiState.silenceEndpointStatus.phase != LiveSpeechEndpointUiPhase.NONE)
 
   val inlineContent =
@@ -1061,41 +1073,22 @@ private fun LiveTranslateUtteranceCard(
       status = uiState.silenceEndpointStatus,
     )
 
+  val waitingLabel = stringResource(R.string.livetranslate_status_listening)
   val annotatedSourceText =
     remember(
       finishedSourceText,
       interimSourceText,
       endpointPhase,
       uiState.silenceEndpointStatus.remainingMs,
+      waitingLabel,
     ) {
-      buildAnnotatedString {
-        if (finishedSourceText.isNotEmpty()) {
-          withStyle(SpanStyle(color = LIVE_TRANSLATE_WHITE)) {
-            append(finishedSourceText)
-          }
-        }
-        if (interimSourceText.isNotEmpty()) {
-          if (finishedSourceText.isNotEmpty()) {
-            append(" ")
-          }
-          withStyle(SpanStyle(color = LIVE_TRANSLATE_GREY)) {
-            append(interimSourceText)
-          }
-        }
-        when (endpointPhase) {
-          LiveSpeechEndpointUiPhase.NONE -> Unit
-          LiveSpeechEndpointUiPhase.RECOGNIZING -> {
-            append(" ")
-            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
-          }
-          LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN -> {
-            append(" ")
-            val countdown =
-              formatSilenceCountdownSeconds(uiState.silenceEndpointStatus.remainingMs)
-            appendInlineContent(id = LIVE_ASR_COUNTDOWN_INLINE_ID, alternateText = "($countdown)")
-          }
-        }
-      }
+      buildLiveTranslateSourceAnnotatedText(
+        finishedSourceText = finishedSourceText,
+        interimSourceText = interimSourceText,
+        endpointPhase = endpointPhase,
+        remainingMs = uiState.silenceEndpointStatus.remainingMs,
+        waitingLabel = waitingLabel,
+      )
     }
 
   val speakableTurns = remember(card.turns) { card.turns.filter { it.translatedText.isNotBlank() } }
@@ -1115,35 +1108,23 @@ private fun LiveTranslateUtteranceCard(
         .mapNotNull { it.translatedText.trim().takeIf { txt -> txt.isNotEmpty() } }
         .joinToString(" ")
     }
+  val hasAnyTranslationOrTranslating =
+    card.turns.any { it.translatedText.isNotBlank() || it.isTranslating }
   val showTranslationSection =
-    uiState.isTranslationEnabled &&
-      (card.isLiveActive || !card.turns.all { it.isTranscriptionOnly && it.translatedText.isBlank() })
+    hasAnyTranslationOrTranslating ||
+      (uiState.isTranslationEnabled &&
+        (card.isLiveActive || card.turns.any { !it.isTranscriptionOnly }))
   val showTranslationLoading =
     showTranslationSection &&
       (showAsrIndicator || card.turns.any { it.isTranslating })
   val translatingPlaceholder = stringResource(R.string.livetranslate_status_translating)
   val annotatedTranslationText =
     remember(combinedTranslation, showTranslationLoading, translatingPlaceholder) {
-      buildAnnotatedString {
-        when {
-          combinedTranslation.isNotBlank() -> {
-            withStyle(SpanStyle(color = LIVE_TRANSLATE_WHITE)) {
-              append(combinedTranslation)
-            }
-            if (showTranslationLoading) {
-              append(" ")
-              appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
-            }
-          }
-          showTranslationLoading -> {
-            withStyle(SpanStyle(color = LIVE_TRANSLATE_GREY, fontStyle = FontStyle.Italic)) {
-              append(translatingPlaceholder)
-            }
-            append(" ")
-            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
-          }
-        }
-      }
+      buildLiveTranslateTranslationAnnotatedText(
+        combinedTranslation = combinedTranslation,
+        showTranslationLoading = showTranslationLoading,
+        translatingPlaceholder = translatingPlaceholder,
+      )
     }
 
   Surface(
@@ -1223,12 +1204,13 @@ private fun LiveTranslateUtteranceCard(
         }
       }
 
-      Spacer(modifier = Modifier.height(8.dp))
+      if (annotatedSourceText.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(8.dp))
 
-      SelectionContainer {
-        Text(
+        SelectableOrStreamingText(
           text = annotatedSourceText,
           inlineContent = inlineContent,
+          disableSelection = showAsrIndicator,
           fontSize = if (showTranslationSection) 18.sp else 21.sp,
           lineHeight = if (showTranslationSection) 25.sp else 29.sp,
           color = LIVE_TRANSLATE_WHITE,
@@ -1242,18 +1224,70 @@ private fun LiveTranslateUtteranceCard(
         HorizontalDivider(color = LIVE_TRANSLATE_DIVIDER, thickness = 1.dp)
         Spacer(modifier = Modifier.height(10.dp))
 
-        SelectionContainer {
-          Text(
-            text = annotatedTranslationText,
-            inlineContent = inlineContent,
-            fontSize = 22.sp,
-            lineHeight = 30.sp,
-            color = LIVE_TRANSLATE_WHITE,
-            maxLines = if (isExpanded) Int.MAX_VALUE else 4,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
+        SelectableOrStreamingText(
+          text = annotatedTranslationText,
+          inlineContent = inlineContent,
+          disableSelection = showTranslationLoading,
+          fontSize = 22.sp,
+          lineHeight = 30.sp,
+          color = LIVE_TRANSLATE_WHITE,
+          maxLines = if (isExpanded) Int.MAX_VALUE else 4,
+          overflow = TextOverflow.Ellipsis,
+        )
       }
+    }
+  }
+}
+
+internal fun buildLiveTranslateSourceAnnotatedText(
+  finishedSourceText: String,
+  interimSourceText: String,
+  endpointPhase: LiveSpeechEndpointUiPhase,
+  remainingMs: Long,
+  waitingLabel: String,
+): AnnotatedString = buildAnnotatedString {
+  if (finishedSourceText.isNotEmpty()) {
+    withStyle(SpanStyle(color = LIVE_TRANSLATE_WHITE)) {
+      append(finishedSourceText)
+    }
+  }
+  if (interimSourceText.isNotEmpty()) {
+    if (finishedSourceText.isNotEmpty()) {
+      append(" ")
+    }
+    withStyle(SpanStyle(color = LIVE_TRANSLATE_GREY)) {
+      append(interimSourceText)
+    }
+  }
+  if (endpointPhase != LiveSpeechEndpointUiPhase.NONE) {
+    if (length == 0 && waitingLabel.isNotBlank()) {
+      withStyle(SpanStyle(color = LIVE_TRANSLATE_GREY, fontStyle = FontStyle.Italic)) {
+        append(waitingLabel)
+      }
+    }
+    appendLiveSpeechEndpointIndicator(phase = endpointPhase, remainingMs = remainingMs)
+  }
+}
+
+internal fun buildLiveTranslateTranslationAnnotatedText(
+  combinedTranslation: String,
+  showTranslationLoading: Boolean,
+  translatingPlaceholder: String,
+): AnnotatedString = buildAnnotatedString {
+  when {
+    combinedTranslation.isNotBlank() -> {
+      withStyle(SpanStyle(color = LIVE_TRANSLATE_WHITE)) {
+        append(combinedTranslation)
+      }
+      if (showTranslationLoading) {
+        appendLiveLoadingSpinner()
+      }
+    }
+    showTranslationLoading -> {
+      withStyle(SpanStyle(color = LIVE_TRANSLATE_GREY, fontStyle = FontStyle.Italic)) {
+        append(translatingPlaceholder)
+      }
+      appendLiveLoadingSpinner()
     }
   }
 }
