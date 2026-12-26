@@ -135,4 +135,17 @@ class SpeechActivityVadTest {
     assertTrue(vad.processChunk(voicedSpeechChunk(amplitude = 0.06f)) is SpeechVadDecision.Feed)
     assertTrue(vad.isActive)
   }
+
+  @Test
+  fun softVoiceAttenuatedByAec_opensResponsiveVadWhileQuietNoiseRemainsFiltered() {
+    val vad = SpeechActivityVad()
+    // ~0.0057 RMS (~ -45 dBFS): attenuated soft voice should still open reliably within 2 chunks.
+    val softVoice1 = voicedSpeechChunk(amplitude = 0.008f)
+    val softVoice2 = voicedSpeechChunk(amplitude = 0.008f)
+
+    assertEquals(SpeechVadDecision.Skip, vad.processChunk(quietNoiseChunk(amplitude = 0.003f)))
+    assertEquals(SpeechVadDecision.Skip, vad.processChunk(softVoice1))
+    assertTrue(vad.processChunk(softVoice2) is SpeechVadDecision.Feed)
+    assertTrue(vad.isActive)
+  }
 }

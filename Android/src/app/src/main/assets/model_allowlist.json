@@ -354,6 +354,74 @@
       "taskTypes": []
     },
     {
+      "name": "Parakeet Ultra 0.6B (ONNX)",
+      "modelId": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+      "modelFile": "encoder.int8.onnx",
+      "description": "Moondream Parakeet Ultra 0.6B (INT8 ONNX) post-trained FastConformer-TDT ASR model with improved German, French, and Spanish accuracy across 25 European languages.",
+      "sizeInBytes": 653312951,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "4b0343cafa24552cee726dedd0c36d7aaf97d87d",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "bg-BG",
+          "hr-HR",
+          "cs-CZ",
+          "da-DK",
+          "nl-NL",
+          "en-US",
+          "et-EE",
+          "fi-FI",
+          "fr-FR",
+          "de-DE",
+          "el-GR",
+          "hu-HU",
+          "it-IT",
+          "lv-LV",
+          "lt-LT",
+          "mt-MT",
+          "pl-PL",
+          "pt-PT",
+          "ro-RO",
+          "ru-RU",
+          "sk-SK",
+          "sl-SI",
+          "es-ES",
+          "sv-SE",
+          "uk-UA"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "TDT decoder (INT8)",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d/decoder.int8.onnx?download=true",
+          "downloadFileName": "decoder.int8.onnx",
+          "sizeInBytes": 11845274
+        },
+        {
+          "name": "TDT joiner (INT8)",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d/joiner.int8.onnx?download=true",
+          "downloadFileName": "joiner.int8.onnx",
+          "sizeInBytes": 6355277
+        },
+        {
+          "name": "Tokenizer vocabulary",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d/tokens.txt?download=true",
+          "downloadFileName": "tokens.txt",
+          "sizeInBytes": 93939
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8",
+      "taskTypes": []
+    },
+    {
       "name": "Cohere Transcribe 2.0 Nano (ONNX)",
       "modelId": "csukuangfj/sherpa-onnx-cohere-transcribe-2.0-nano-int8",
       "modelFile": "cohere-encoder.int8.onnx",

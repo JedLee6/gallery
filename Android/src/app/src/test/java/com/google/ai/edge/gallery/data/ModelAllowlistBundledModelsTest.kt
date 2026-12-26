@@ -72,6 +72,7 @@ class ModelAllowlistBundledModelsTest {
         // ASR
         "ML Kit ASR (Basic)",
         "Parakeet TDT 0.6B ASR",
+        "Parakeet Ultra 0.6B (ONNX)",
         "Cohere Transcribe 2.0 Nano (ONNX)",
         "Cohere Transcribe 2.0 (ONNX)",
         "Fun-ASR-Nano-2512",
@@ -114,7 +115,6 @@ class ModelAllowlistBundledModelsTest {
         "Magic touch",
         "Cohere Transcribe 2 Nano ASR",
         "Cohere Transcribe 2.0 ASR",
-        "Parakeet Ultra 0.6B (ONNX)",
         "Parakeet Primeline DE (ONNX)",
         "Chatterbox Multilingual (ONNX)",
         "Sopro v2 Turbo (LiteRT)",
@@ -164,6 +164,22 @@ class ModelAllowlistBundledModelsTest {
         model!!.visibleInLiveFeatures,
       )
     }
+
+    val parakeetUltra = byName["Parakeet Ultra 0.6B (ONNX)"]!!
+    val parakeetUltraModel = parakeetUltra.toModel(soc = "")!!
+    assertEquals(ModelType.ASR, parakeetUltraModel.modelType)
+    assertTrue(parakeetUltraModel.visibleInLiveFeatures)
+    assertEquals(25, parakeetUltraModel.asrProfile?.languages?.size)
+    assertEquals("encoder.int8.onnx", parakeetUltraModel.downloadInfo.downloadFileName)
+    assertEquals(653_312_951L, parakeetUltraModel.downloadInfo.sizeInBytes)
+    assertEquals(
+      listOf(
+        "decoder.int8.onnx" to 11_845_274L,
+        "joiner.int8.onnx" to 6_355_277L,
+        "tokens.txt" to 93_939L,
+      ),
+      parakeetUltraModel.downloadInfo.extraDataFiles.map { it.downloadFileName to it.sizeInBytes },
+    )
 
     val mlkitAdvanced = byName["ML Kit ASR (Advanced)"]!!
     assertEquals("mlkit_asr_advanced", mlkitAdvanced.requiredDeviceRequirementSet)

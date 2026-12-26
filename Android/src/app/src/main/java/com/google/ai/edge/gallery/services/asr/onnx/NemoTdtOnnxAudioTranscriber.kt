@@ -348,8 +348,16 @@ internal class NemoTdtOnnxAudioTranscriber(
   private val melExtractor: NemoMelExtractor = NemoMelExtractor(),
   private val maxTokensPerFrame: Int = DEFAULT_MAX_TOKENS_PER_FRAME,
   initialLanguageCode: String = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE,
+  interimConfig: OnnxInterimStreamingConfig = OnnxInterimStreamingConfig.ADAPTIVE_DEFAULT,
   private val clockMs: () -> Long = { System.currentTimeMillis() },
-) : OnnxBufferedAudioTranscriber(initialLanguageCode = initialLanguageCode, clockMs = clockMs) {
+  monotonicClockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) :
+  OnnxBufferedAudioTranscriber(
+    initialLanguageCode = initialLanguageCode,
+    interimConfig = interimConfig,
+    clockMs = clockMs,
+    monotonicClockMs = monotonicClockMs,
+  ) {
 
   override fun transcribeSegment(samples: FloatArray, languageCode: String): String {
     val features = melExtractor.extract(samples, includeTrailingFrame = false)

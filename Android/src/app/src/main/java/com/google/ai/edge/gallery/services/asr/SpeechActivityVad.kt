@@ -188,9 +188,10 @@ internal class SpeechActivityVad(
   }
 
   companion object {
-    // -43 dBFS baseline: excludes quiet room/breathing noise while catching softer double-talk.
-    const val DEFAULT_MIN_SPEECH_RMS = 0.007f
-    const val DEFAULT_SNR_FACTOR = 1.8f
+    // -47 dBFS baseline: catches soft/far-field conversational voice attenuated by hardware AEC/NS
+    // while remaining safely above quiet room noise (~0.002 RMS).
+    const val DEFAULT_MIN_SPEECH_RMS = 0.0045f
+    const val DEFAULT_SNR_FACTOR = 1.6f
     // Require 2 speech-like chunks within the last 3 chunks (300 ms window) so isolated gulps/clicks
     // never open ASR while brief stop-consonant dips do not block real words.
     const val DEFAULT_REQUIRED_ONSET_CHUNKS = 2
@@ -201,8 +202,8 @@ internal class SpeechActivityVad(
     const val DEFAULT_HANGOVER_CHUNKS = 15
     const val DEFAULT_PRE_ROLL_CHUNKS = 3
 
-    private const val ACTIVE_CONTINUE_RMS_FACTOR = 0.70f
-    private const val ACTIVE_CONTINUE_SNR_FACTOR = 1.40f
+    private const val ACTIVE_CONTINUE_RMS_FACTOR = 0.60f
+    private const val ACTIVE_CONTINUE_SNR_FACTOR = 1.25f
     private const val MAX_ACTIVE_CREST_FACTOR = 8.5f
 
     private const val INITIAL_NOISE_FLOOR_RMS = 0.003f
@@ -216,7 +217,7 @@ internal class SpeechActivityVad(
     // Vocal formants / voiced speech characteristics at 16 kHz.
     private const val MIN_SPEECH_ZCR = 0.015f
     private const val MAX_SPEECH_ZCR = 0.42f
-    private const val MIN_DIFF_RATIO = 0.08f
+    private const val MIN_DIFF_RATIO = 0.04f
     private const val MAX_DIFF_RATIO = 1.32f
     private const val MAX_SPEECH_CREST_FACTOR = 6.8f
   }

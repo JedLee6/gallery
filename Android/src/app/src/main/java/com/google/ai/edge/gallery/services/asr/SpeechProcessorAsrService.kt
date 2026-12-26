@@ -679,19 +679,54 @@ internal constructor(
     var lastEmittedFinalText = ""
     val speechVad = if (enableEchoCancellation) SpeechActivityVad() else null
     var pendingStreamPrewarm = false
+
+    suspend fun feedMergedChunks(chunks: List<FloatArray>) {
+      if (chunks.isEmpty() || session.isCancelled) return
+      val merged = mergeAudioChunks(chunks)
+      if (merged.isEmpty()) return
+      currentCoroutineContext().ensureActive()
+      val result =
+        withContext(engineDispatcher) { transcriber.transcribe(merged, endOfStream = false) }
+      val text = handleTranscriptionResult(result, includeInterim = showInterim)
+      if (
+        text.isNotEmpty() &&
+          !session.isStopRequested &&
+          (showInterim || text != lastEmittedFinalText)
+      ) {
+        if (!showInterim) lastEmittedFinalText = text
+        val unused = session.scope.trySend(text)
+      }
+    }
+
     try {
-      for (samples in audioChannel) {
+      for (firstSamples in audioChannel) {
         if (session.isCancelled) break
         currentCoroutineContext().ensureActive()
-        val chunksToFeed: List<FloatArray> =
-          if (speechVad != null) {
+
+        // Drain any already-queued PCM chunks so slow decode passes coalesce backlog cleanly
+        // into one feed/interim evaluation rather than triggering stale back-to-back passes.
+        val batch = ArrayList<FloatArray>(4)
+        batch.add(firstSamples)
+        while (!session.isCancelled) {
+          val extra = audioChannel.tryReceive().getOrNull() ?: break
+          batch.add(extra)
+        }
+
+        if (speechVad != null) {
+          val pendingFeed = ArrayList<FloatArray>(batch.size + 4)
+          for (samples in batch) {
+            if (session.isCancelled) break
             when (val decision = speechVad.processChunk(samples)) {
-              SpeechVadDecision.Skip -> continue
+              SpeechVadDecision.Skip -> Unit
               is SpeechVadDecision.Feed -> {
                 pendingStreamPrewarm = true
-                decision.chunks
+                pendingFeed.addAll(decision.chunks)
               }
               SpeechVadDecision.EndSegment -> {
+                if (pendingFeed.isNotEmpty()) {
+                  feedMergedChunks(pendingFeed)
+                  pendingFeed.clear()
+                }
                 if (pendingStreamPrewarm) {
                   val endResult = withContext(engineDispatcher) { transcriber.finishStream() }
                   val endText = handleTranscriptionResult(endResult, includeInterim = showInterim)
@@ -706,27 +741,14 @@ internal constructor(
                   withContext(engineDispatcher) { transcriber.prewarm() }
                   pendingStreamPrewarm = false
                 }
-                continue
               }
             }
-          } else {
-            listOf(samples)
           }
-
-        for (chunk in chunksToFeed) {
-          if (session.isCancelled) break
-          currentCoroutineContext().ensureActive()
-          val result =
-            withContext(engineDispatcher) { transcriber.transcribe(chunk, endOfStream = false) }
-          val text = handleTranscriptionResult(result, includeInterim = showInterim)
-          if (
-            text.isNotEmpty() &&
-              !session.isStopRequested &&
-              (showInterim || text != lastEmittedFinalText)
-          ) {
-            if (!showInterim) lastEmittedFinalText = text
-            val unused = session.scope.trySend(text)
+          if (pendingFeed.isNotEmpty()) {
+            feedMergedChunks(pendingFeed)
           }
+        } else {
+          feedMergedChunks(batch)
         }
       }
       audioReaderJob.cancel()
@@ -872,6 +894,20 @@ internal constructor(
      * Callers that own the returned dispatcher must [ExecutorCoroutineDispatcher.close] it when
      * done.
      */
+    @VisibleForTesting
+    internal fun mergeAudioChunks(chunks: List<FloatArray>): FloatArray {
+      if (chunks.isEmpty()) return FloatArray(0)
+      if (chunks.size == 1) return chunks[0]
+      val total = chunks.sumOf { it.size }
+      val merged = FloatArray(total)
+      var offset = 0
+      for (chunk in chunks) {
+        chunk.copyInto(merged, destinationOffset = offset)
+        offset += chunk.size
+      }
+      return merged
+    }
+
     @VisibleForTesting
     internal fun createSingleThreadDispatcher(): ExecutorCoroutineDispatcher =
       Executors.newSingleThreadExecutor { runnable ->

@@ -33,6 +33,7 @@ import kotlin.math.abs
 import kotlin.math.sin
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -461,5 +462,200 @@ class OnnxAsrEnginesTest {
     val out = canary.transcribe(quietWave, endOfStream = true)
     assertEquals(1, calls)
     assertEquals("hello", out.segments().single().transcript())
+  }
+
+  @Test
+  fun nemoTdtOnnxTranscriber_adaptiveInterimAndSlidingSeamCommitWork() {
+    val vocab =
+      OnnxAsrVocab.parse(
+        """
+        ▁one 0
+        ▁two 1
+        ▁three 2
+        ▁four 3
+        ▁five 4
+        ▁six 5
+        ▁seven 6
+        <blk> 7
+        """.trimIndent()
+      )
+    val vocabSize = vocab.size
+    fun logits(tok: Int, skip: Int = 1): FloatArray =
+      FloatArray(vocabSize + 2) { -10f }.also {
+        it[tok] = 10f
+        it[vocabSize + skip] = 10f
+      }
+
+    var fakeMonoMs = 0L
+    var simulatedDecodeDurationMs = 150L
+    val recordedSampleSizes = mutableListOf<Int>()
+    var windowPhase = 0
+    val tokenQueue = ArrayDeque<Int>()
+    val fakeBackend =
+      object : NemoTdtOnnxBackend {
+        override val stateDim = 2
+        override val stateLayers = 1
+        override val usesSeparateJoiner = true
+
+        override fun encode(features: NemoMelFeatures): TdtEncodedFrames {
+          recordedSampleSizes.add(features.validFrames * 160)
+          fakeMonoMs += simulatedDecodeDurationMs
+          tokenQueue.clear()
+          when (windowPhase) {
+            0 -> tokenQueue.addAll(listOf(0, 1)) // 0.6s -> "one two"
+            1 -> tokenQueue.addAll(listOf(0, 1, 2, 3)) // +0.8s = 1.4s -> "one two three four"
+            2 -> tokenQueue.addAll(listOf(0, 1, 2, 3, 4)) // heavy +1.4s -> "one two three four five"
+            3 -> tokenQueue.addAll(listOf(0, 1, 2, 3, 4, 5)) // 6.0s slide -> "one two three four five six"
+            else -> tokenQueue.addAll(listOf(4, 5, 6)) // post-slide overlap + final -> "five six seven"
+          }
+          windowPhase++
+          return TdtEncodedFrames(
+            frames = FloatArray(tokenQueue.size.coerceAtLeast(1)),
+            numFrames = tokenQueue.size.coerceAtLeast(1),
+            encDim = 1,
+          )
+        }
+
+        override fun runDecoder(
+          tokenId: Int,
+          states: Pair<FloatArray, FloatArray>,
+        ) = floatArrayOf(1f) to states
+
+        override fun runJoiner(encFrame: FloatArray, decEmbedding: FloatArray): FloatArray =
+          if (tokenQueue.isNotEmpty()) logits(tokenQueue.removeFirst(), skip = 1) else logits(7, skip = 1)
+
+        override fun runDecoderJoint(
+          encFrame: FloatArray,
+          tokenId: Int,
+          states: Pair<FloatArray, FloatArray>,
+        ): TdtJoinerStepResult = error("Unused")
+
+        override fun close() {}
+      }
+
+    val transcriber =
+      NemoTdtOnnxAudioTranscriber(
+        backend = fakeBackend,
+        vocab = vocab,
+        monotonicClockMs = { fakeMonoMs },
+      )
+    val speech = modulatedSpeechLikeWave(160_000)
+
+    // First 500 ms -> no interim yet (< 600 ms floor).
+    assertTrue(transcriber.transcribe(speech.copyOfRange(0, 8_000), endOfStream = false).segments().isEmpty())
+
+    // At 600 ms (9_600 samples): first interim fires immediately! Decode took 150 ms -> next wait is max(800, 2*150)=800 ms.
+    val pass1 = transcriber.transcribe(speech.copyOfRange(8_000, 9_600), endOfStream = false)
+    assertEquals(1, pass1.segments().size)
+    assertEquals("one two", pass1.segments()[0].transcript())
+    assertFalse(pass1.segments()[0].isFinal())
+
+    // +700 ms (11_200 samples < 800 ms) -> does not trigger yet.
+    assertTrue(transcriber.transcribe(speech.copyOfRange(9_600, 20_800), endOfStream = false).segments().isEmpty())
+
+    // +100 ms (total +800 ms since Pass #1) -> triggers Pass #2; simulate heavy 700 ms decode -> next wait becomes 1_400 ms!
+    simulatedDecodeDurationMs = 700L
+    val pass2 = transcriber.transcribe(speech.copyOfRange(20_800, 22_400), endOfStream = false)
+    assertEquals("one two three four", pass2.segments().single().transcript())
+    assertFalse(pass2.segments().single().isFinal())
+
+    // +1_200 ms (< 1_400 ms adaptive backoff) -> skipped cleanly without overloading CPU.
+    assertTrue(transcriber.transcribe(speech.copyOfRange(22_400, 41_600), endOfStream = false).segments().isEmpty())
+
+    // +200 ms (total +1_400 ms) -> Pass #3 fires ("one two three four five").
+    simulatedDecodeDurationMs = 150L
+    val pass3 = transcriber.transcribe(speech.copyOfRange(41_600, 44_800), endOfStream = false)
+    assertEquals("one two three four five", pass3.segments().single().transcript())
+
+    // Fill up to 6.0 s (96_000 samples) -> triggers sliding seam commit!
+    // Prefix agreement with Pass #3 commits "one two three four five" as final and emits "six" as interim.
+    val slideResult = transcriber.transcribe(speech.copyOfRange(44_800, 96_000), endOfStream = false)
+    assertEquals(2, slideResult.segments().size)
+    assertEquals("one two three four five", slideResult.segments()[0].transcript())
+    assertTrue(slideResult.segments()[0].isFinal())
+    assertEquals("six", slideResult.segments()[1].transcript())
+    assertFalse(slideResult.segments()[1].isFinal())
+
+    // Remaining speech + finishStream(): backend outputs "five six seven" on the 1.5s-overlapped window,
+    // seam dedup strips "five" (already committed), emitting final "six seven" cleanly with zero duplication!
+    val finalOut = transcriber.transcribe(speech.copyOfRange(96_000, 112_000), endOfStream = true)
+    assertEquals("six seven", finalOut.segments().single().transcript())
+    assertTrue(finalOut.segments().single().isFinal())
+    // Post-slide decode buffer retained 1.5 s overlap (24_000) + 1.0 s new (16_000) = 40_000 samples, NOT 112_000!
+    assertEquals(40_000, recordedSampleSizes.last())
+  }
+
+  @Test
+  fun cohereOnnxTranscriber_emitsLiveInterimUpdatesWhileTalking() {
+    val vocab =
+      OnnxAsrVocab.parse(
+        """
+        ▁ 0
+        <|startofcontext|> 1
+        <|startoftranscript|> 2
+        <|endoftext|> 3
+        <|pnc|> 4
+        <|verbatim|> 5
+        <|unklang|> 6
+        <|en|> 7
+        <|de|> 8
+        <|nospeech|> 9
+        ▁Guten 10
+        ▁Morgen 11
+        """.trimIndent()
+      )
+    var calls = 0
+    val fakeBackend =
+      object : CohereOnnxBackend {
+        override fun transcribe(
+          features: NemoMelFeatures,
+          promptIds: LongArray,
+          eosTokenId: Int,
+          noSpeechTokenId: Int?,
+        ): List<Int> {
+          calls++
+          return if (calls == 1) listOf(10) else listOf(10, 11)
+        }
+
+        override fun close() {}
+      }
+
+    val transcriber =
+      CohereOnnxAudioTranscriber(
+        backend = fakeBackend,
+        vocab = vocab,
+        initialLanguageCode = "de-DE",
+      )
+    val speech = modulatedSpeechLikeWave(32_000)
+
+    // At 600 ms with endOfStream=false, Cohere emits interim text live instead of waiting until speech finishes.
+    val interim = transcriber.transcribe(speech.copyOfRange(0, 9_600), endOfStream = false)
+    assertEquals("Guten", interim.segments().single().transcript())
+    assertFalse(interim.segments().single().isFinal())
+
+    val finalOut = transcriber.transcribe(speech.copyOfRange(9_600, 16_000), endOfStream = true)
+    assertEquals("Guten Morgen", finalOut.segments().single().transcript())
+    assertTrue(finalOut.segments().single().isFinal())
+    assertEquals(2, calls)
+  }
+
+  @Test
+  fun seamOverlapHelpers_stripBoundaryOverlapIncludingSplitFragment() {
+    val committedTail = listOf("a", "b", "c", "d.")
+    assertEquals(
+      listOf("e", "f"),
+      com.google.ai.edge.gallery.services.asr.onnx.OnnxBufferedAudioTranscriber.stripOverlapWords(
+        committedTail,
+        listOf("d", "e", "f"),
+      ),
+    )
+    // Cut fragment "oo" followed by >= 2 matched tail words ("c", "d.") is stripped too.
+    assertEquals(
+      listOf("e", "f"),
+      com.google.ai.edge.gallery.services.asr.onnx.OnnxBufferedAudioTranscriber.stripOverlapWords(
+        committedTail,
+        listOf("oo", "c", "d", "e", "f"),
+      ),
+    )
   }
 }
