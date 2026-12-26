@@ -21,12 +21,15 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPcmClipBuffer
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVoiceClipRecorder
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSessionController
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
 import com.google.ai.edge.gallery.customtasks.livechat.services.POST_TTS_ECHO_TAIL_MS
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateHistoryEntry
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateMode
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
@@ -34,6 +37,9 @@ import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslate
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSpeakerSide
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTurn
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateUiState
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.ResolvedTranslationDirection
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.LiveTranslateHistoryMediaStore
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.LiveTranslateTtsSegment
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.cancelAsrListening
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.enqueueTranslatedTts
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.finishStreamingTts
@@ -51,6 +57,8 @@ import com.google.ai.edge.gallery.customtasks.livetranslate.services.startContin
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.startStreamingTts
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.stopAsrForTurnSubmission
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.stopTtsPlayback
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.toggleHistoryEntryTtsReplay
+import kotlinx.coroutines.withContext
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.PreparedTtsKeys
 import com.google.ai.edge.gallery.data.Model
@@ -108,6 +116,7 @@ constructor(
   internal val pcmAudioPlayer: LiveChatPcmAudioPlayer,
   internal val audioSessionController: LiveChatAudioSessionController,
   internal val chatSessionRepository: com.google.ai.edge.gallery.data.ChatSessionRepository,
+  internal val historyMediaStore: LiveTranslateHistoryMediaStore,
   @param:DefaultDispatcher internal val inferenceDispatcher: CoroutineDispatcher,
   @param:IoDispatcher internal val ioDispatcher: CoroutineDispatcher,
   @param:ApplicationScope
@@ -157,6 +166,30 @@ constructor(
   internal var currentSessionIdInternal: String = java.util.UUID.randomUUID().toString()
   internal var currentSessionStartTimestampMs: Long = 0L
   internal var currentModelName: String = ""
+  internal val pendingUserAudioByTurnId =
+    java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
+  internal val pendingTranslatedAudioByTurnId =
+    java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
+  internal val voiceClipRecorder = LiveChatVoiceClipRecorder()
+  internal val ttsPcmClipBuffer = LiveChatPcmClipBuffer()
+  @Volatile internal var activeTtsCaptureSessionId: String? = null
+  @Volatile internal var activeTtsCaptureTurnId: String? = null
+  @Volatile internal var dispatchedUtteranceWordCount: Int = 0
+  internal val activeUtteranceTurnIds = mutableListOf<String>()
+  internal var liveTranslationQueue: Channel<LiveTranslateWorkItem>? = null
+  internal var liveTranslationWorkerJob: Job? = null
+  internal val pendingTranslationWorkCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+  internal data class LiveTranslateWorkItem(
+    val turnEpoch: Long,
+    val sessionId: String,
+    val turnId: String,
+    val model: Model,
+    val spokenText: String,
+    val direction: ResolvedTranslationDirection,
+    val isEndOfUtterance: Boolean,
+  )
+
   internal var asrRecordingJob: Job? = null
   internal var asrAmplitudeJob: Job? = null
   internal var silenceSubmitJob: Job? = null
@@ -170,8 +203,7 @@ constructor(
 
   internal var ttsPlaybackJob: Job? = null
   internal var ttsStopJob: Job? = null
-  internal var ttsChannel: Channel<com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment>? =
-    null
+  internal var ttsChannel: Channel<LiveTranslateTtsSegment>? = null
   internal val ttsPlaybackEpoch = AtomicLong(0L)
   internal val preparedTtsKeys = PreparedTtsKeys()
   internal val ttsServiceConnectionLostModelId = AtomicReference<String?>(null)
@@ -399,7 +431,24 @@ constructor(
       turnId = turn.id,
       text = turn.translatedText,
       targetLanguage = turn.targetLanguage,
+      shouldCaptureAudio = turn.translatedAudioFilePath.isNullOrBlank(),
     )
+  }
+
+  suspend fun loadHistoryAudio(path: String?): ByteArray? =
+    withContext(ioDispatcher) { historyMediaStore.loadPcmAudio(path) }
+
+  fun toggleHistoryEntryReplay(entry: LiveTranslateHistoryEntry) {
+    toggleHistoryEntryTtsReplay(entry)
+  }
+
+  fun stopHistoryAudioReplay() {
+    if (_uiState.value.isSpeakingTts && _uiState.value.replayingTurnId != null) {
+      stopTtsPlayback()
+      if (!_uiState.value.isSessionListening && !_uiState.value.isRunningInference) {
+        audioSessionController.deactivate()
+      }
+    }
   }
 
   internal fun onUserBargeInDetected(
@@ -430,11 +479,18 @@ constructor(
     }
   }
 
-  private fun cancelActiveInferenceAndTts(markInterrupted: Boolean) {
+  internal fun cancelActiveInferenceAndTts(markInterrupted: Boolean) {
     sessionEpoch.incrementAndGet()
     val wasRunning = _uiState.value.isRunningInference
+    liveTranslationQueue?.close()
+    liveTranslationQueue = null
+    liveTranslationWorkerJob?.cancel()
+    liveTranslationWorkerJob = null
     activeInferenceJob?.cancel()
     activeInferenceJob = null
+    pendingTranslationWorkCount.set(0)
+    synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.clear() }
+    dispatchedUtteranceWordCount = 0
     if (wasRunning) {
       activeInferenceModel?.let { model -> runCatching { model.runtimeHelper.stopResponse(model) } }
     }
@@ -461,26 +517,71 @@ constructor(
     val model = latestKnownModel
     if (state.isTranslationEnabled && model == null) return
     if (isStoppingAsr) return
-    stopAsrForTurnSubmission { spokenText ->
+    stopAsrForTurnSubmission { spokenText, spokenAudioPcm16 ->
       val trimmed = spokenText.trim()
-      if (trimmed.isNotEmpty()) {
-        val currentState = _uiState.value
-        if (!currentState.isTranslationEnabled) {
-          recordTranscriptionOnlyTurn(spokenText = trimmed)
-        } else {
-          val activeModel = latestKnownModel ?: model
-          if (activeModel != null) {
-            runTranslationTurn(model = activeModel, spokenText = trimmed)
+      val currentDispatched = dispatchedUtteranceWordCount
+      dispatchedUtteranceWordCount = 0
+      val hadStreamingTurns =
+        synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.isNotEmpty() }
+      val tailText =
+        com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+          .stripDispatchedWords(
+            fullText = trimmed,
+            confirmedText = "",
+            interimText = trimmed,
+            dispatchedWordCount = currentDispatched,
+          )
+          .remainingFullText
+          .trim()
+
+      val currentState = _uiState.value
+      when {
+        !currentState.isTranslationEnabled -> {
+          if (tailText.isNotEmpty()) {
+            recordTranscriptionOnlyTurn(spokenText = tailText, spokenAudioPcm16 = spokenAudioPcm16)
+          } else if (spokenAudioPcm16 != null && spokenAudioPcm16.size >= 2) {
+            attachTrailingAudioToLastUtteranceTurn(spokenAudioPcm16)
+          }
+          if (_uiState.value.isSessionListening && !isAsrRecordingOrPending) {
+            _uiState.update { it.copy(phase = LiveTranslatePhase.LISTENING) }
+            startContinuousAsrListening(clearTranscript = true)
           }
         }
-      } else if (_uiState.value.isSessionListening) {
-        _uiState.update { it.copy(phase = LiveTranslatePhase.LISTENING) }
-        startContinuousAsrListening(clearTranscript = true)
+        model != null && (tailText.isNotEmpty() || hadStreamingTurns) -> {
+          enqueueUtteranceTurnForTranslation(
+            model = model,
+            spokenText = tailText,
+            spokenAudioPcm16 = spokenAudioPcm16,
+            isEndOfUtterance = true,
+          )
+        }
+        else -> {
+          if (_uiState.value.isSessionListening) {
+            _uiState.update { it.copy(phase = LiveTranslatePhase.LISTENING) }
+            startContinuousAsrListening(clearTranscript = true)
+          }
+        }
       }
     }
   }
 
-  private fun recordTranscriptionOnlyTurn(spokenText: String) {
+  private fun attachTrailingAudioToLastUtteranceTurn(pcmBytes: ByteArray) {
+    val lastTurnId =
+      synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.lastOrNull() }
+        ?: _uiState.value.turns.lastOrNull()?.id
+        ?: return
+    persistTurnUserAudioAndSave(
+      sessionId = currentSessionIdInternal,
+      turnId = lastTurnId,
+      pcmBytes = pcmBytes,
+      sampleRateHz = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
+    )
+  }
+
+  private fun recordTranscriptionOnlyTurn(
+    spokenText: String,
+    spokenAudioPcm16: ByteArray? = null,
+  ) {
     val state = _uiState.value
     val direction =
       LiveTranslateLanguageHelper.resolveDirection(
@@ -496,9 +597,11 @@ constructor(
     if (currentSessionStartTimestampMs == 0L) {
       currentSessionStartTimestampMs = System.currentTimeMillis()
     }
+    val turnId = UUID.randomUUID().toString()
+    val sessionId = currentSessionIdInternal
     val turn =
       LiveTranslateTurn(
-        id = UUID.randomUUID().toString(),
+        id = turnId,
         sourceLanguage = direction.sourceLanguage,
         targetLanguage = direction.targetLanguage,
         speakerSide = direction.speakerSide,
@@ -512,23 +615,88 @@ constructor(
       current.copy(
         turns = current.turns + turn,
         errorMessage = null,
-        phase = if (current.isSessionListening) LiveTranslatePhase.LISTENING else LiveTranslatePhase.PAUSED,
+        phase =
+          if (current.isSessionListening) LiveTranslatePhase.LISTENING
+          else LiveTranslatePhase.PAUSED,
       )
     }
-    applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+    if (spokenAudioPcm16 != null && spokenAudioPcm16.size >= 2) {
+      persistTurnUserAudioAndSave(
+        sessionId = sessionId,
+        turnId = turnId,
+        pcmBytes = spokenAudioPcm16,
+        sampleRateHz = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
+      )
+    } else {
+      applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+    }
     if (_uiState.value.isSessionListening) {
       startContinuousAsrListening(clearTranscript = true)
     }
   }
 
-  internal fun runTranslationTurn(model: Model, spokenText: String) {
+  internal fun enqueueLiveSentenceTranslation(
+    spokenText: String,
+    spokenAudioPcm16: ByteArray?,
+  ) {
+    val model = latestKnownModel ?: return
+    enqueueUtteranceTurnForTranslation(
+      model = model,
+      spokenText = spokenText,
+      spokenAudioPcm16 = spokenAudioPcm16,
+      isEndOfUtterance = false,
+    )
+  }
+
+  internal fun enqueueUtteranceTurnForTranslation(
+    model: Model,
+    spokenText: String,
+    spokenAudioPcm16: ByteArray? = null,
+    isEndOfUtterance: Boolean = true,
+  ) {
     val state = _uiState.value
     if (currentSessionStartTimestampMs == 0L) {
       currentSessionStartTimestampMs = System.currentTimeMillis()
     }
+    val turnEpoch = sessionEpoch.get()
+    val sessionId = currentSessionIdInternal
+    val cleanSpoken = spokenText.trim()
+
+    if (cleanSpoken.isEmpty()) {
+      // Final pause with zero trailing words after previous live sentences were already queued.
+      if (isEndOfUtterance) {
+        if (spokenAudioPcm16 != null && spokenAudioPcm16.size >= 2) {
+          attachTrailingAudioToLastUtteranceTurn(spokenAudioPcm16)
+        }
+        val flushDirection =
+          ResolvedTranslationDirection(
+            sourceLanguage = state.theirLanguage,
+            targetLanguage = state.yourLanguage,
+            speakerSide = lastSpeakerSide ?: LiveTranslateSpeakerSide.THEIR_LANGUAGE,
+          )
+        val queue = ensureTranslationQueue(turnEpoch)
+        pendingTranslationWorkCount.incrementAndGet()
+        queue.trySend(
+          LiveTranslateWorkItem(
+            turnEpoch = turnEpoch,
+            sessionId = sessionId,
+            turnId = "",
+            model = model,
+            spokenText = "",
+            direction = flushDirection,
+            isEndOfUtterance = true,
+          )
+        )
+        if (_uiState.value.isSessionListening) {
+          startContinuousAsrListening(clearTranscript = true)
+        }
+      }
+      return
+    }
+
     val direction =
       LiveTranslateLanguageHelper.resolveDirection(
-        utterance = spokenText,
+        utterance = cleanSpoken,
         theirLanguage = state.theirLanguage,
         yourLanguage = state.yourLanguage,
         mode = state.mode,
@@ -539,152 +707,97 @@ constructor(
     lastSpeakerSide = direction.speakerSide
 
     val turnId = UUID.randomUUID().toString()
-    val turnEpoch = sessionEpoch.incrementAndGet()
     val initialTurn =
       LiveTranslateTurn(
         id = turnId,
         sourceLanguage = direction.sourceLanguage,
         targetLanguage = direction.targetLanguage,
         speakerSide = direction.speakerSide,
-        sourceText = spokenText,
+        sourceText = cleanSpoken,
         translatedText = "",
         isTranslating = true,
         isExpanded = true,
       )
 
+    synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.add(turnId) }
+
     _uiState.update { current ->
       current.copy(
-        phase = LiveTranslatePhase.TRANSLATING,
+        phase =
+          if (isEndOfUtterance) LiveTranslatePhase.TRANSLATING
+          else if (current.isSessionListening) LiveTranslatePhase.LISTENING
+          else LiveTranslatePhase.TRANSLATING,
         isRunningInference = true,
         turns = current.turns + initialTurn,
         errorMessage = null,
       )
     }
     onRunningStateChangedCallback(true)
-    applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
 
-    val speaksOutLoud = state.mode.speaksOutLoud
-    if (speaksOutLoud) {
-      startStreamingTts(replayingTurnId = turnId)
-    }
-
-    // For two-way single-locale ASR in Conversation mode, alternate next turn's mic language;
-    // for multilingual ASR (Parakeet), restart echo-cancelled listening immediately for barge-in.
-    if (isSingleLocaleAsrEngine() && state.mode.isTwoWay) {
-      val nextSide =
-        if (direction.speakerSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) {
-          LiveTranslateSpeakerSide.YOUR_LANGUAGE
-        } else {
-          LiveTranslateSpeakerSide.THEIR_LANGUAGE
-        }
-      _uiState.update { it.copy(activeListeningSide = nextSide) }
-      prepareAsrEngine()
-    }
-    if (_uiState.value.isSessionListening) {
-      startContinuousAsrListening(clearTranscript = true)
-    }
-
-    val prompt =
-      LiveTranslateLanguageHelper.buildTranslationPrompt(
-        sourceText = spokenText,
-        sourceLanguage = direction.sourceLanguage,
-        targetLanguage = direction.targetLanguage,
+    if (spokenAudioPcm16 != null && spokenAudioPcm16.size >= 2) {
+      persistTurnUserAudioAndSave(
+        sessionId = sessionId,
+        turnId = turnId,
+        pcmBytes = spokenAudioPcm16,
+        sampleRateHz = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
       )
-    activeInferenceModel = model
+    } else {
+      applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+    }
 
-    activeInferenceJob =
+    if (isEndOfUtterance) {
+      if (isSingleLocaleAsrEngine() && state.mode.isTwoWay) {
+        val nextSide =
+          if (direction.speakerSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) {
+            LiveTranslateSpeakerSide.YOUR_LANGUAGE
+          } else {
+            LiveTranslateSpeakerSide.THEIR_LANGUAGE
+          }
+        _uiState.update { it.copy(activeListeningSide = nextSide) }
+        prepareAsrEngine()
+      }
+      if (_uiState.value.isSessionListening) {
+        startContinuousAsrListening(clearTranscript = true)
+      }
+    }
+
+    val queue = ensureTranslationQueue(turnEpoch)
+    pendingTranslationWorkCount.incrementAndGet()
+    queue.trySend(
+      LiveTranslateWorkItem(
+        turnEpoch = turnEpoch,
+        sessionId = sessionId,
+        turnId = turnId,
+        model = model,
+        spokenText = cleanSpoken,
+        direction = direction,
+        isEndOfUtterance = isEndOfUtterance,
+      )
+    )
+  }
+
+  private fun ensureTranslationQueue(epoch: Long): Channel<LiveTranslateWorkItem> {
+    val existing = liveTranslationQueue
+    if (existing != null && liveTranslationWorkerJob?.isActive == true) {
+      return existing
+    }
+    val freshQueue = Channel<LiveTranslateWorkItem>(capacity = Channel.UNLIMITED)
+    liveTranslationQueue = freshQueue
+    liveTranslationWorkerJob =
       viewModelScope.launch(inferenceDispatcher) {
-        ensureActive()
-        model.runtimeHelper.resetConversation(
-          model = model,
-          supportImage = false,
-          supportAudio = false,
-          systemInstruction = Contents.of(DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT),
-        )
-        ensureActive()
-
-        val rawBuilder = StringBuilder()
-        var spokenChars = 0
-
-        try {
-          model.runtimeHelper.runInference(
-            model = model,
-            input = prompt,
-            resultListener = { partialResult, done, _ ->
-              if (sessionEpoch.get() != turnEpoch) return@runInference
-              if (partialResult.isNotEmpty()) {
-                rawBuilder.append(partialResult)
-                val sanitized =
-                  LiveTranslateLanguageHelper.sanitizeTranslationOutput(
-                    rawBuilder.toString(),
-                    spokenText,
-                  )
-                updateTurnText(turnId = turnId, text = sanitized, isTranslating = !done)
-                if (speaksOutLoud && sanitized.length > spokenChars) {
-                  val tail = sanitized.substring(spokenChars)
-                  val chunks =
-                    TtsTextNormalizer.segmentTextForLiveStreaming(
-                      text = tail,
-                      maxUnpunctuatedChars = 160,
-                    )
-                  if (chunks.isNotEmpty()) {
-                    for (chunk in chunks) {
-                      enqueueTranslatedTts(chunk.text, direction.targetLanguage)
-                    }
-                    spokenChars += chunks.last().endIndex
-                  }
-                }
-              }
-              if (done) {
-                activeInferenceModel = null
-                val finalTranslated =
-                  LiveTranslateLanguageHelper.sanitizeTranslationOutput(
-                    rawBuilder.toString(),
-                    spokenText,
-                  )
-                if (speaksOutLoud) {
-                  if (finalTranslated.length > spokenChars) {
-                    val remainder = finalTranslated.substring(spokenChars).trim()
-                    if (remainder.isNotEmpty()) {
-                      enqueueTranslatedTts(remainder, direction.targetLanguage)
-                    }
-                  }
-                  finishStreamingTts()
-                }
-                _uiState.update { current ->
-                  current.copy(
-                    isRunningInference = false,
-                    turns =
-                      current.turns.map { turn ->
-                        if (turn.id == turnId) {
-                          turn.copy(translatedText = finalTranslated, isTranslating = false)
-                        } else {
-                          turn
-                        }
-                      },
-                    phase =
-                      when {
-                        current.isSpeakingTts -> LiveTranslatePhase.SPEAKING
-                        current.isSessionListening -> LiveTranslatePhase.LISTENING
-                        else -> LiveTranslatePhase.PAUSED
-                      },
-                  )
-                }
-                onRunningStateChangedCallback(false)
-                applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
-              }
-            },
-            cleanUpListener = {
-              if (sessionEpoch.get() != turnEpoch) return@runInference
-              activeInferenceModel = null
-              if (speaksOutLoud) finishStreamingTts()
+        for (item in freshQueue) {
+          if (sessionEpoch.get() != item.turnEpoch || sessionEpoch.get() != epoch) {
+            pendingTranslationWorkCount.updateAndGet { c -> (c - 1).coerceAtLeast(0) }
+            continue
+          }
+          try {
+            processLiveTranslationWorkItem(item)
+          } finally {
+            val remaining = pendingTranslationWorkCount.updateAndGet { c -> (c - 1).coerceAtLeast(0) }
+            if (remaining == 0 && sessionEpoch.get() == item.turnEpoch) {
               _uiState.update { current ->
                 current.copy(
                   isRunningInference = false,
-                  turns =
-                    current.turns.map { turn ->
-                      if (turn.id == turnId) turn.copy(isTranslating = false) else turn
-                    },
                   phase =
                     when {
                       current.isSpeakingTts -> LiveTranslatePhase.SPEAKING
@@ -695,58 +808,242 @@ constructor(
               }
               onRunningStateChangedCallback(false)
               applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
-            },
-            onError = { errorMsg ->
-              if (sessionEpoch.get() != turnEpoch) return@runInference
-              activeInferenceModel = null
-              if (speaksOutLoud) stopTtsPlayback()
-              val displayError =
-                errorMsg.trim().ifEmpty { preferencesStore.getString(R.string.livetranslate_error_fallback) }
-              _uiState.update { current ->
-                current.copy(
-                  isRunningInference = false,
-                  errorMessage = displayError,
-                  turns =
-                    current.turns.map { turn ->
-                      if (turn.id == turnId) turn.copy(isTranslating = false) else turn
-                    },
-                  phase =
-                    if (current.isSessionListening) {
-                      LiveTranslatePhase.LISTENING
-                    } else {
-                      LiveTranslatePhase.PAUSED
-                    },
-                )
-              }
-              onRunningStateChangedCallback(false)
-            },
-            coroutineScope = this,
-          )
-        } catch (e: Exception) {
-          if (e is CancellationException && !isActive) throw e
-          activeInferenceModel = null
-          if (speaksOutLoud) stopTtsPlayback()
-          _uiState.update { current ->
-            current.copy(
-              isRunningInference = false,
-              errorMessage =
-                e.message?.takeIf { it.isNotBlank() }
-                  ?: preferencesStore.getString(R.string.livetranslate_error_fallback),
-              turns =
-                current.turns.map { turn ->
-                  if (turn.id == turnId) turn.copy(isTranslating = false) else turn
-                },
-              phase =
-                if (current.isSessionListening) {
-                  LiveTranslatePhase.LISTENING
-                } else {
-                  LiveTranslatePhase.PAUSED
-                },
-            )
+            }
           }
-          onRunningStateChangedCallback(false)
         }
       }
+    return freshQueue
+  }
+
+  private suspend fun processLiveTranslationWorkItem(item: LiveTranslateWorkItem) {
+    if (sessionEpoch.get() != item.turnEpoch) return
+    val state = _uiState.value
+    val speaksOutLoud = state.mode.speaksOutLoud && state.isTranslationEnabled
+
+    if (item.spokenText.isBlank()) {
+      if (item.isEndOfUtterance) {
+        val batchTurnIds =
+          synchronized(activeUtteranceTurnIds) {
+            activeUtteranceTurnIds.toList().also { activeUtteranceTurnIds.clear() }
+          }
+        if (speaksOutLoud && batchTurnIds.isNotEmpty()) {
+          speakBatchTurnsOutLoud(sessionId = item.sessionId, turnIds = batchTurnIds)
+        }
+      }
+      return
+    }
+
+    val batchPriorTurnCount =
+      synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.indexOf(item.turnId) }
+    val streamTtsDirectly =
+      speaksOutLoud && item.isEndOfUtterance && batchPriorTurnCount <= 0
+
+    if (streamTtsDirectly) {
+      startStreamingTts(
+        replayingTurnId = item.turnId,
+        captureSessionId = item.sessionId,
+        captureTurnId = item.turnId,
+      )
+    }
+
+    val prompt =
+      LiveTranslateLanguageHelper.buildTranslationPrompt(
+        sourceText = item.spokenText,
+        sourceLanguage = item.direction.sourceLanguage,
+        targetLanguage = item.direction.targetLanguage,
+      )
+    activeInferenceModel = item.model
+    val itemCompleted = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val completionScope = viewModelScope
+
+    try {
+      kotlinx.coroutines.coroutineScope {
+        ensureActive()
+        item.model.runtimeHelper.resetConversation(
+          model = item.model,
+          supportImage = false,
+          supportAudio = false,
+          systemInstruction = Contents.of(DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT),
+        )
+        ensureActive()
+
+        val rawBuilder = StringBuilder()
+        var spokenChars = 0
+
+        item.model.runtimeHelper.runInference(
+          model = item.model,
+          input = prompt,
+          resultListener = { partialResult, done, _ ->
+            if (sessionEpoch.get() != item.turnEpoch) {
+              itemCompleted.complete(Unit)
+              return@runInference
+            }
+            if (partialResult.isNotEmpty()) {
+              rawBuilder.append(partialResult)
+              val sanitized =
+                LiveTranslateLanguageHelper.sanitizeTranslationOutput(
+                  rawBuilder.toString(),
+                  item.spokenText,
+                )
+              updateTurnText(turnId = item.turnId, text = sanitized, isTranslating = !done)
+              if (streamTtsDirectly && sanitized.length > spokenChars) {
+                val tail = sanitized.substring(spokenChars)
+                val chunks =
+                  TtsTextNormalizer.segmentTextForLiveStreaming(
+                    text = tail,
+                    maxUnpunctuatedChars = 160,
+                  )
+                if (chunks.isNotEmpty()) {
+                  for (chunk in chunks) {
+                    enqueueTranslatedTts(
+                      text = chunk.text,
+                      targetLanguage = item.direction.targetLanguage,
+                      turnId = item.turnId,
+                    )
+                  }
+                  spokenChars += chunks.last().endIndex
+                }
+              }
+            }
+            if (done) {
+              activeInferenceModel = null
+              val finalTranslated =
+                LiveTranslateLanguageHelper.sanitizeTranslationOutput(
+                  rawBuilder.toString(),
+                  item.spokenText,
+                )
+              _uiState.update { current ->
+                current.copy(
+                  turns =
+                    current.turns.map { turn ->
+                      if (turn.id == item.turnId) {
+                        turn.copy(translatedText = finalTranslated, isTranslating = false)
+                      } else {
+                        turn
+                      }
+                    }
+                )
+              }
+              if (streamTtsDirectly) {
+                if (finalTranslated.length > spokenChars) {
+                  val remainder = finalTranslated.substring(spokenChars).trim()
+                  if (remainder.isNotEmpty()) {
+                    enqueueTranslatedTts(
+                      text = remainder,
+                      targetLanguage = item.direction.targetLanguage,
+                      turnId = item.turnId,
+                    )
+                  }
+                }
+                finishStreamingTts()
+              } else if (item.isEndOfUtterance) {
+                val batchTurnIds =
+                  synchronized(activeUtteranceTurnIds) {
+                    activeUtteranceTurnIds.toList().also { activeUtteranceTurnIds.clear() }
+                  }
+                if (speaksOutLoud && batchTurnIds.isNotEmpty()) {
+                  speakBatchTurnsOutLoud(sessionId = item.sessionId, turnIds = batchTurnIds)
+                }
+              }
+              completionScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+              itemCompleted.complete(Unit)
+            }
+          },
+          cleanUpListener = {
+            if (sessionEpoch.get() != item.turnEpoch) {
+              itemCompleted.complete(Unit)
+              return@runInference
+            }
+            activeInferenceModel = null
+            if (streamTtsDirectly) finishStreamingTts()
+            _uiState.update { current ->
+              current.copy(
+                turns =
+                  current.turns.map { turn ->
+                    if (turn.id == item.turnId) turn.copy(isTranslating = false) else turn
+                  }
+              )
+            }
+            completionScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+            itemCompleted.complete(Unit)
+          },
+          onError = { errorMsg ->
+            if (sessionEpoch.get() != item.turnEpoch) {
+              itemCompleted.complete(Unit)
+              return@runInference
+            }
+            activeInferenceModel = null
+            if (streamTtsDirectly) stopTtsPlayback()
+            val displayError =
+              errorMsg.trim().ifEmpty {
+                preferencesStore.getString(R.string.livetranslate_error_fallback)
+              }
+            _uiState.update { current ->
+              current.copy(
+                errorMessage = displayError,
+                turns =
+                  current.turns.map { turn ->
+                    if (turn.id == item.turnId) turn.copy(isTranslating = false) else turn
+                  },
+              )
+            }
+            itemCompleted.complete(Unit)
+          },
+          coroutineScope = this,
+        )
+        itemCompleted.await()
+      }
+    } catch (e: Exception) {
+      if (e is CancellationException) throw e
+      activeInferenceModel = null
+      if (streamTtsDirectly) stopTtsPlayback()
+      _uiState.update { current ->
+        current.copy(
+          errorMessage =
+            e.message?.takeIf { it.isNotBlank() }
+              ?: preferencesStore.getString(R.string.livetranslate_error_fallback),
+          turns =
+            current.turns.map { turn ->
+              if (turn.id == item.turnId) turn.copy(isTranslating = false) else turn
+            },
+        )
+      }
+    }
+  }
+
+  private fun speakBatchTurnsOutLoud(sessionId: String, turnIds: List<String>) {
+    val turnById = _uiState.value.turns.associateBy { it.id }
+    val turnsToSpeak =
+      turnIds.mapNotNull { id -> turnById[id]?.takeIf { it.translatedText.isNotBlank() } }
+    if (turnsToSpeak.isEmpty()) return
+    startStreamingTts(
+      replayingTurnId = turnsToSpeak.last().id,
+      captureSessionId = sessionId,
+      captureTurnId = turnsToSpeak.first().id,
+    )
+    for (turn in turnsToSpeak) {
+      val chunks =
+        TtsTextNormalizer.segmentTextForLiveStreaming(
+          text = turn.translatedText,
+          maxUnpunctuatedChars = 160,
+        )
+      if (chunks.isNotEmpty()) {
+        for (chunk in chunks) {
+          enqueueTranslatedTts(
+            text = chunk.text,
+            targetLanguage = turn.targetLanguage,
+            turnId = turn.id,
+          )
+        }
+      } else {
+        enqueueTranslatedTts(
+          text = turn.translatedText,
+          targetLanguage = turn.targetLanguage,
+          turnId = turn.id,
+        )
+      }
+    }
+    finishStreamingTts()
   }
 
   private fun updateTurnText(turnId: String, text: String, isTranslating: Boolean) {

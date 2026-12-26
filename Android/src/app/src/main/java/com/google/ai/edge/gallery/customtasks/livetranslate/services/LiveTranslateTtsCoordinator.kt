@@ -19,12 +19,14 @@ package com.google.ai.edge.gallery.customtasks.livetranslate.services
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.viewModelScope
-import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
+import com.google.ai.edge.gallery.customtasks.livechat.services.LIVE_TTS_SAMPLE_RATE_HZ
 import com.google.ai.edge.gallery.customtasks.livechat.services.POST_TTS_ECHO_TAIL_MS
 import com.google.ai.edge.gallery.customtasks.livechat.services.resolveSegmentLanguageAndVoice
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateHistoryEntry
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
 import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.LiveTranslateViewModel
 import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.TAG
+import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.persistTurnTranslatedAudioAndSave
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.resolveEngineLocaleTag
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
@@ -63,6 +65,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 private const val DIRECT_PLAYBACK_MIN_TIMEOUT_MS = 15_000L
 private const val DIRECT_PLAYBACK_PER_CHAR_MS = 180L
 private const val MAX_RECENT_TTS_CHARS = 700
+
+internal data class LiveTranslateTtsSegment(
+  val text: String,
+  val languageCode: String? = null,
+  val turnId: String? = null,
+)
 
 internal fun LiveTranslateViewModel.prepareTtsEngine(keepReadyState: Boolean = false) {
   if (!keepReadyState || uiState.value.ttsReadiness != SpeechEngineReadiness.READY) {
@@ -207,15 +215,29 @@ internal fun LiveTranslateViewModel.resolveLiveTranslateTtsConfig(
   )
 }
 
-internal fun LiveTranslateViewModel.startStreamingTts(replayingTurnId: String? = null) {
+internal fun LiveTranslateViewModel.startStreamingTts(
+  replayingTurnId: String? = null,
+  captureSessionId: String? = null,
+  captureTurnId: String? = null,
+) {
   postTtsEchoResetJob?.cancel()
   postTtsEchoResetJob = null
   if (!isTtsSpeakingOrInEchoTail()) {
     synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
   }
-  val channel = Channel<LiveChatTtsSegment>(capacity = 32)
+  val channel = Channel<LiveTranslateTtsSegment>(capacity = 32)
   val previousPlaybackJob = ttsPlaybackJob
   val previousStopJob = ttsStopJob
+  pcmAudioPlayer.setAudioWrittenListener(null)
+  ttsPcmClipBuffer.clear()
+  if (captureSessionId != null) {
+    activeTtsCaptureSessionId = captureSessionId
+    activeTtsCaptureTurnId = captureTurnId
+    pcmAudioPlayer.setAudioWrittenListener { bytes, len -> ttsPcmClipBuffer.append(bytes, len) }
+  } else {
+    activeTtsCaptureSessionId = null
+    activeTtsCaptureTurnId = null
+  }
   pcmAudioPlayer.requestStopAndFlushImmediately()
   runCatching { ttsServiceProvider.stopAll() }
   val playbackEpoch = ttsPlaybackEpoch.incrementAndGet()
@@ -244,6 +266,20 @@ internal fun LiveTranslateViewModel.startStreamingTts(replayingTurnId: String? =
         }
       } finally {
         if (ttsPlaybackEpoch.get() == playbackEpoch) {
+          pcmAudioPlayer.setAudioWrittenListener(null)
+          val capturedPcm = ttsPcmClipBuffer.consume()
+          val sessionIdForCapture = activeTtsCaptureSessionId
+          val turnIdForCapture = activeTtsCaptureTurnId
+          activeTtsCaptureSessionId = null
+          activeTtsCaptureTurnId = null
+          if (capturedPcm != null && sessionIdForCapture != null && turnIdForCapture != null) {
+            persistTurnTranslatedAudioAndSave(
+              sessionId = sessionIdForCapture,
+              turnId = turnIdForCapture,
+              pcmBytes = capturedPcm,
+              sampleRateHz = LIVE_TTS_SAMPLE_RATE_HZ,
+            )
+          }
           withContext(NonCancellable) {
             LiveChatEchoCancellationBridge.onTtsPlaybackStopped()
             pcmAudioPlayer.stopAndFlush()
@@ -256,11 +292,15 @@ internal fun LiveTranslateViewModel.startStreamingTts(replayingTurnId: String? =
     }
 }
 
-internal fun LiveTranslateViewModel.enqueueTranslatedTts(text: String, targetLanguage: Language) {
+internal fun LiveTranslateViewModel.enqueueTranslatedTts(
+  text: String,
+  targetLanguage: Language,
+  turnId: String? = null,
+) {
   val clean = TtsTextNormalizer.cleanMarkdownForSpeech(text, stripEmojis = true)
   if (clean.isBlank() || !TtsTextNormalizer.hasSpeakableContent(clean)) return
   val langTag = targetLanguage.toLocale().toLanguageTag()
-  ttsChannel?.trySend(LiveChatTtsSegment(text = clean, languageCode = langTag))
+  ttsChannel?.trySend(LiveTranslateTtsSegment(text = clean, languageCode = langTag, turnId = turnId))
 }
 
 internal fun LiveTranslateViewModel.finishStreamingTts() {
@@ -271,14 +311,40 @@ internal fun LiveTranslateViewModel.speakSingleTurnOutLoud(
   turnId: String,
   text: String,
   targetLanguage: Language,
+  shouldCaptureAudio: Boolean = false,
 ) {
   audioSessionController.activate()
-  startStreamingTts(replayingTurnId = turnId)
-  enqueueTranslatedTts(text = text, targetLanguage = targetLanguage)
+  startStreamingTts(
+    replayingTurnId = turnId,
+    captureSessionId = if (shouldCaptureAudio) currentSessionIdInternal else null,
+    captureTurnId = if (shouldCaptureAudio) turnId else null,
+  )
+  enqueueTranslatedTts(text = text, targetLanguage = targetLanguage, turnId = turnId)
+  finishStreamingTts()
+}
+
+internal fun LiveTranslateViewModel.toggleHistoryEntryTtsReplay(entry: LiveTranslateHistoryEntry) {
+  val text = entry.translatedText.trim()
+  if (text.isEmpty()) return
+  val current = uiState.value
+  if (current.replayingTurnId == entry.id && current.isSpeakingTts) {
+    stopTtsPlayback()
+    if (!current.isSessionListening && !current.isRunningInference) {
+      audioSessionController.deactivate()
+    }
+    return
+  }
+  audioSessionController.activate()
+  startStreamingTts(replayingTurnId = entry.id)
+  enqueueTranslatedTts(text = text, targetLanguage = entry.targetLanguage)
   finishStreamingTts()
 }
 
 internal fun LiveTranslateViewModel.stopTtsPlayback() {
+  pcmAudioPlayer.setAudioWrittenListener(null)
+  activeTtsCaptureSessionId = null
+  activeTtsCaptureTurnId = null
+  ttsPcmClipBuffer.clear()
   ttsPlaybackEpoch.incrementAndGet()
   ttsChannel?.close()
   ttsChannel = null
@@ -320,7 +386,7 @@ private suspend fun LiveTranslateViewModel.stopTtsEnginesAndFlushAudio() {
 }
 
 private suspend fun LiveTranslateViewModel.playQueuedSegments(
-  segmentChannel: ReceiveChannel<LiveChatTtsSegment>,
+  segmentChannel: ReceiveChannel<LiveTranslateTtsSegment>,
   playbackEpoch: Long,
 ) = coroutineScope {
   val reconnects = TtsServiceReconnects()
@@ -331,6 +397,23 @@ private suspend fun LiveTranslateViewModel.playQueuedSegments(
   while (true) {
     val segment = segmentChannel.receiveCatching().getOrNull() ?: break
     if (ttsPlaybackEpoch.get() != playbackEpoch) break
+    val segmentTurnId = segment.turnId
+    if (segmentTurnId != null && activeTtsCaptureSessionId != null) {
+      val prevTurnId = activeTtsCaptureTurnId
+      if (prevTurnId != null && prevTurnId != segmentTurnId) {
+        val completedClip = ttsPcmClipBuffer.consume()
+        val sessionIdSnap = activeTtsCaptureSessionId
+        if (completedClip != null && sessionIdSnap != null) {
+          persistTurnTranslatedAudioAndSave(
+            sessionId = sessionIdSnap,
+            turnId = prevTurnId,
+            pcmBytes = completedClip,
+            sampleRateHz = LIVE_TTS_SAMPLE_RATE_HZ,
+          )
+        }
+      }
+      activeTtsCaptureTurnId = segmentTurnId
+    }
     val sentence = segment.text.trim()
     if (sentence.isBlank() || !TtsTextNormalizer.hasSpeakableContent(sentence)) continue
 

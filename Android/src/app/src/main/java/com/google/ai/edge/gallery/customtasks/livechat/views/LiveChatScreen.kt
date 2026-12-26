@@ -936,44 +936,12 @@ private fun LiveChatTranscriptBubble(
       horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
     ) {
       turn.attachedImage?.takeUnless { it.isRecycled }?.let { bitmap ->
-        val attachmentContentDescription =
-          when (turn.visionSource) {
-            LiveChatVisionAttachmentSource.SCREEN_SHARE ->
-              stringResource(R.string.livechat_screen_share_attachment_label)
-            LiveChatVisionAttachmentSource.CAMERA ->
-              stringResource(R.string.livechat_camera_attachment_label)
-            LiveChatVisionAttachmentSource.NONE -> stringResource(R.string.cd_user_image)
-          }
-        val imageShape =
-          MessageBubbleShape(
-            radius = dimensionResource(R.dimen.chat_bubble_corner_radius),
-            hardCornerAtLeftOrRight = !isUser,
-          )
-        val displayDims =
-          remember(bitmap) {
-            LiveChatScreenShareHelper.computeScaledDimensionsPreservingAspect(
-              width = bitmap.width,
-              height = bitmap.height,
-              maxLongestSide = 200,
-            )
-          }
-        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
-        Image(
-          bitmap = imageBitmap,
-          contentDescription = attachmentContentDescription,
-          contentScale = ContentScale.Fit,
-          modifier =
-            Modifier.width(displayDims.width.dp)
-              .height(displayDims.height.dp)
-              .clip(imageShape)
-              .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                shape = imageShape,
-              )
-              .clickable { onAttachmentClick(bitmap) },
+        LiveChatTurnImageAttachment(
+          bitmap = bitmap,
+          isUser = isUser,
+          visionSource = turn.visionSource,
+          onClick = onAttachmentClick,
         )
-        Spacer(modifier = Modifier.height(6.dp))
       }
 
       Surface(

@@ -422,6 +422,7 @@ internal object LiveChatEchoCancellationBridge {
 
   private val canceller = SoftwareAcousticEchoCanceller()
   private val routeProbeRef = AtomicReference<(() -> Pair<Boolean, Float>)?>(null)
+  private val processedPcm16ListenerRef = AtomicReference<((ByteArray, Int, Float) -> Unit)?>(null)
 
   @Volatile private var isBuiltInSpeakerActive: Boolean = true
   @Volatile private var speakerVolumeRatio: Float = 0.75f
@@ -435,6 +436,14 @@ internal object LiveChatEchoCancellationBridge {
     if (probe != null) {
       refreshRouteFromProbe(force = true)
     }
+  }
+
+  /**
+   * Registers an optional observer receiving post-AEC 16 kHz mono PCM16 LE mic frames along with
+   * their calibrated normalized amplitude whenever echo suppression did not gate the frame.
+   */
+  fun setProcessedPcm16Listener(listener: ((ByteArray, Int, Float) -> Unit)?) {
+    processedPcm16ListenerRef.set(listener)
   }
 
   fun updateAudioRouteState(isBuiltInSpeaker: Boolean, volumeRatio: Float) {
@@ -496,12 +505,18 @@ internal object LiveChatEchoCancellationBridge {
     if (count <= 0) return 0f
     val state = snapshotState(isHardwareAecEnabled)
     val suppressed = canceller.processMicFrame(samples, count, state)
-    return if (suppressed) {
-      0f
-    } else {
-      val slice = if (count == samples.size) samples else samples.copyOf(count)
-      AsrAmplitudeNormalizer.normalizePcmSamples(slice)
+    if (suppressed) return 0f
+    val slice = if (count == samples.size) samples else samples.copyOf(count)
+    val amplitude = AsrAmplitudeNormalizer.normalizePcmSamples(slice)
+    val listener = processedPcm16ListenerRef.get()
+    if (listener != null) {
+      val pcm16 = ByteArray(count * Short.SIZE_BYTES)
+      for (i in 0 until count) {
+        writeFloatSampleToPcm16(samples[i], pcm16, i * Short.SIZE_BYTES)
+      }
+      listener.invoke(pcm16, pcm16.size, amplitude)
     }
+    return amplitude
   }
 
   /**
@@ -527,11 +542,20 @@ internal object LiveChatEchoCancellationBridge {
       return 0f
     }
     for (i in 0 until sampleCount) {
-      val s = (floats[i].coerceIn(-1f, 1f) * SHORT_SCALE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-      buffer[i * 2] = (s and 0xFF).toByte()
-      buffer[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+      writeFloatSampleToPcm16(floats[i], buffer, i * Short.SIZE_BYTES)
     }
-    return AsrAmplitudeNormalizer.normalizePcmSamples(floats)
+    val amplitude = AsrAmplitudeNormalizer.normalizePcmSamples(floats)
+    processedPcm16ListenerRef.get()?.invoke(buffer, sampleCount * Short.SIZE_BYTES, amplitude)
+    return amplitude
+  }
+
+  private fun writeFloatSampleToPcm16(sample: Float, out: ByteArray, byteOffset: Int) {
+    val s =
+      (sample.coerceIn(-1f, 1f) * SHORT_SCALE)
+        .toInt()
+        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+    out[byteOffset] = (s and 0xFF).toByte()
+    out[byteOffset + 1] = ((s shr 8) and 0xFF).toByte()
   }
 
   internal fun snapshotState(isHardwareAecEnabled: Boolean = false): EchoSuppressionState {

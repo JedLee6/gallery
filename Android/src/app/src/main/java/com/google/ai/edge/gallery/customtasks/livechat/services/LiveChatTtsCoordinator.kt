@@ -26,6 +26,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHigh
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.TAG
+import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.persistTurnAudioAndSave
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.SegmentRetries
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.services.TtsServiceReconnects
@@ -343,7 +344,10 @@ internal suspend fun LiveChatViewModel.prepareTtsServiceForConfig(
 }
 
 /** Starts a streaming TTS session for the current Live Chat AI turn. */
-internal fun LiveChatViewModel.startStreamingTts() {
+internal fun LiveChatViewModel.startStreamingTts(
+  captureSessionId: String? = null,
+  captureTurnId: String? = null,
+) {
   postTtsEchoResetJob?.cancel()
   postTtsEchoResetJob = null
   if (!isTtsSpeakingOrInEchoTail()) {
@@ -354,6 +358,14 @@ internal fun LiveChatViewModel.startStreamingTts() {
   val previousStopJob = ttsStopJob
   acousticBargeInDetector.reset()
   resetTtsPlaybackState()
+  if (captureSessionId != null && captureTurnId != null) {
+    activeTtsCaptureSessionId = captureSessionId
+    activeTtsCaptureTurnId = captureTurnId
+    ttsPcmClipBuffer.clear()
+    pcmAudioPlayer.setAudioWrittenListener { bytes, len -> ttsPcmClipBuffer.append(bytes, len) }
+  } else {
+    pcmAudioPlayer.setAudioWrittenListener(null)
+  }
   pcmAudioPlayer.requestStopAndFlushImmediately()
   try {
     ttsServiceProvider.stopAll()
@@ -393,6 +405,20 @@ internal fun LiveChatViewModel.startStreamingTts() {
         }
       } finally {
         if (ttsPlaybackEpoch.get() == playbackEpoch) {
+          pcmAudioPlayer.setAudioWrittenListener(null)
+          val capturedPcm = ttsPcmClipBuffer.consume()
+          val sessionIdForCapture = activeTtsCaptureSessionId
+          val turnIdForCapture = activeTtsCaptureTurnId
+          activeTtsCaptureSessionId = null
+          activeTtsCaptureTurnId = null
+          if (capturedPcm != null && sessionIdForCapture != null && turnIdForCapture != null) {
+            persistTurnAudioAndSave(
+              sessionId = sessionIdForCapture,
+              turnId = turnIdForCapture,
+              pcmBytes = capturedPcm,
+              sampleRateHz = LIVE_TTS_SAMPLE_RATE_HZ,
+            )
+          }
           withContext(NonCancellable) {
             LiveChatEchoCancellationBridge.onTtsPlaybackStopped()
             pcmAudioPlayer.stopAndFlush()
@@ -404,6 +430,7 @@ internal fun LiveChatViewModel.startStreamingTts() {
                 activeSpokenWordIndex = null,
                 activeSpokenWordCharRange = null,
                 activeSpokenOffsetHint = 0,
+                replayingHistoryTurnId = null,
               )
             }
             onTtsPlaybackFinished(playbackEpoch)
@@ -1298,6 +1325,10 @@ internal fun LiveChatViewModel.releaseTtsAudioAfterStop() {
 }
 
 internal fun LiveChatViewModel.resetTtsPlaybackState() {
+  pcmAudioPlayer.setAudioWrittenListener(null)
+  activeTtsCaptureSessionId = null
+  activeTtsCaptureTurnId = null
+  ttsPcmClipBuffer.clear()
   ttsPlaybackEpoch.incrementAndGet()
   ttsChannel?.close()
   ttsChannel = null
@@ -1310,7 +1341,49 @@ internal fun LiveChatViewModel.resetTtsPlaybackState() {
       activeSpokenWordIndex = null,
       activeSpokenWordCharRange = null,
       activeSpokenOffsetHint = 0,
+      replayingHistoryTurnId = null,
     )
+  }
+}
+
+/**
+ * Replays a saved history message's spoken audio via the configured TTS engine (used when a
+ * message has no pre-recorded PCM file, e.g., Android System TTS / ML Kit TTS replies).
+ */
+internal fun LiveChatViewModel.replayHistoryTurnSpeech(turnId: String, rawText: String) {
+  val text = rawText.trim()
+  if (text.isEmpty()) return
+  if (uiState.value.replayingHistoryTurnId == turnId) {
+    stopHistorySpeechReplay()
+    return
+  }
+  val state = uiState.value
+  if (state.isLiveSessionActive) {
+    pauseLiveSession()
+  } else if (state.isRunningInference || state.isSpeakingTts) {
+    stopTtsPlayback()
+  }
+  val consumed =
+    LiveChatLanguageFormatter.consumeStreamingSegments(
+      unconsumedRaw = text,
+      maxUnpunctuatedChars = Int.MAX_VALUE,
+      isFinal = true,
+    )
+  if (consumed.segments.isEmpty()) return
+  audioSessionController.activate()
+  startStreamingTts(captureSessionId = null, captureTurnId = null)
+  updateUiState { it.copy(replayingHistoryTurnId = turnId) }
+  for (segment in consumed.segments) {
+    enqueueTtsSegment(segment)
+  }
+  finishStreamingTts()
+}
+
+internal fun LiveChatViewModel.stopHistorySpeechReplay() {
+  if (uiState.value.replayingHistoryTurnId == null) return
+  stopTtsPlayback()
+  if (!uiState.value.isLiveSessionActive) {
+    audioSessionController.deactivate()
   }
 }
 

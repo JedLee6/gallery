@@ -164,6 +164,16 @@ class LiveChatTask @Inject constructor(@ApplicationContext private val context: 
         }
       LiveChatHistorySideSheet(
         sessions = displaySessions,
+        replayingTurnId = uiState.replayingHistoryTurnId,
+        loadImage = { path -> viewModel.loadHistoryImage(path) },
+        loadAudio = { path -> viewModel.loadHistoryAudio(path) },
+        onToggleTtsReplay = { turnId, text -> viewModel.toggleHistoryAudioReplay(turnId, text) },
+        onStopTtsReplay = { viewModel.stopHistoryAudioReplay() },
+        onOpenDetailSession = {
+          if (uiState.isLiveSessionActive || uiState.isSpeakingTts || uiState.isRunningInference) {
+            viewModel.pauseLiveSession()
+          }
+        },
         onNewChatClicked = { viewModel.resetLiveSession(selectedModel) },
         onDeleteSession = { sessionId -> viewModel.deleteHistorySession(sessionId) },
         onDeleteAllSessions = { viewModel.deleteAllHistorySessions() },

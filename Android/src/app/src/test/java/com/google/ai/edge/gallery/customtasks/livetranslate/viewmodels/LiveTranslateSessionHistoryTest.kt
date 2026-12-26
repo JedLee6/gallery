@@ -42,6 +42,10 @@ class LiveTranslateSessionHistoryTest {
           sourceText = firstUtterance,
           translatedText = "Hallo, können Sie lange Sätze erkennen, während ich spreche?",
           isTranscriptionOnly = false,
+          userAudioFilePath = "/cache/livetranslate_media/session-1/audio_user_turn-1_16000.pcm",
+          userAudioSampleRateHz = 16_000,
+          translatedAudioFilePath = "/cache/livetranslate_media/session-1/audio_ai_turn-1_24000.pcm",
+          translatedAudioSampleRateHz = 24_000,
         ),
         LiveTranslateTurn(
           id = "turn-2",
@@ -79,6 +83,16 @@ class LiveTranslateSessionHistoryTest {
     assertEquals(Language.LANGUAGE_ENGLISH, history.entries[0].sourceLanguage)
     assertEquals(Language.LANGUAGE_GERMAN, history.entries[0].targetLanguage)
     assertFalse(history.entries[0].isTranscriptionOnly)
+    assertEquals(
+      "/cache/livetranslate_media/session-1/audio_user_turn-1_16000.pcm",
+      history.entries[0].userAudioFilePath,
+    )
+    assertEquals(16_000, history.entries[0].userAudioSampleRateHz)
+    assertEquals(
+      "/cache/livetranslate_media/session-1/audio_ai_turn-1_24000.pcm",
+      history.entries[0].translatedAudioFilePath,
+    )
+    assertEquals(24_000, history.entries[0].translatedAudioSampleRateHz)
 
     assertEquals(
       "Ja, das funktioniert jetzt ohne Übersetzung im Transkribiermodus.",

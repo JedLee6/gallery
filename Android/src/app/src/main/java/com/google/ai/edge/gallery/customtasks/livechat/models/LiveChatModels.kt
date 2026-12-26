@@ -74,6 +74,9 @@ data class LiveChatTurn(
   val wasInterrupted: Boolean = false,
   val attachedImage: Bitmap? = null,
   val visionSource: LiveChatVisionAttachmentSource = LiveChatVisionAttachmentSource.NONE,
+  val imageFilePath: String? = null,
+  val audioFilePath: String? = null,
+  val audioSampleRateHz: Int = 0,
 )
 
 /** Checklist step displayed while Live Chat initializes its subsystems. */
@@ -153,6 +156,7 @@ data class LiveChatUiState(
   val asrLanguageCode: String = AsrDefaults.LANGUAGE_CODE,
   val asrLanguageControlMode: AsrLanguageControlMode = AsrLanguageControlMode.FORCED_SINGLE,
   val availableAsrLanguages: List<Language> = emptyList(),
+  val replayingHistoryTurnId: String? = null,
 ) {
   val hasSpeechEngineError: Boolean
     get() =

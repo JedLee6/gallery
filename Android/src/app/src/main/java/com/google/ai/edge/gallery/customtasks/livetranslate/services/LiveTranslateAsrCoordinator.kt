@@ -23,6 +23,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAsrEvaluat
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatBargeInEvaluator
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
 import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.LiveTranslateViewModel
 import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.TAG
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
@@ -39,6 +40,7 @@ import com.google.ai.edge.gallery.services.asr.AsrServiceError
 import com.google.ai.edge.gallery.services.asr.AsrServiceStatus
 import com.google.ai.edge.gallery.services.asr.AsrSessionSettings
 import com.google.ai.edge.gallery.services.asr.AsrUnavailabilityReason
+import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -191,6 +193,9 @@ internal fun LiveTranslateViewModel.startContinuousAsrListening(clearTranscript:
     ignoredEchoPrefix = ""
     confirmedAsrTranscript = ""
     latestRawAsrTranscript = ""
+    dispatchedUtteranceWordCount = 0
+    synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.clear() }
+    voiceClipRecorder.reset()
     silenceEndpointDetector.reset()
     silenceSubmitJob?.cancel()
     silenceSubmitJob = null
@@ -229,6 +234,9 @@ internal fun LiveTranslateViewModel.startContinuousAsrListening(clearTranscript:
           !uiState.value.isSessionListening
       ) {
         return@launch
+      }
+      LiveChatEchoCancellationBridge.setProcessedPcm16Listener { bytes, lengthBytes, amplitude ->
+        voiceClipRecorder.onAudioChunk(bytes, lengthBytes, amplitude)
       }
 
       updateUiState {
@@ -382,11 +390,16 @@ private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(
           ignoredPrefix = ignoredEchoPrefix,
         )
       val state = uiState.value
+      val isMidUtteranceLiveTranslation =
+        state.isRecordingAsr &&
+          synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.isNotEmpty() } &&
+          !state.isSpeakingTts
       val isBusy =
-        state.phase == LiveTranslatePhase.SPEAKING ||
-          state.phase == LiveTranslatePhase.TRANSLATING ||
-          state.isRunningInference ||
-          state.isSpeakingTts
+        !isMidUtteranceLiveTranslation &&
+          (state.phase == LiveTranslatePhase.SPEAKING ||
+            state.phase == LiveTranslatePhase.TRANSLATING ||
+            state.isRunningInference ||
+            state.isSpeakingTts)
       if (isBusy) {
         onUserBargeInDetected(
           newlySpokenText = evaluation.userText,
@@ -450,31 +463,74 @@ private fun LiveTranslateViewModel.applyNewUserTranscript(
   interimText: String,
 ) {
   val nowMs = SystemClock.elapsedRealtime()
-  val transcriptChanged = silenceEndpointDetector.onUserTranscriptUpdated(userText, nowMs)
+
+  var stripped =
+    LiveTranslateSentenceStreamer.stripDispatchedWords(
+      fullText = userText,
+      confirmedText = confirmedText,
+      interimText = interimText,
+      dispatchedWordCount = dispatchedUtteranceWordCount,
+    )
+
+  if (uiState.value.isTranslationEnabled && latestKnownModel != null) {
+    val readySentences =
+      LiveTranslateSentenceStreamer.extractCompletedSentences(
+        remainingConfirmedText = stripped.remainingConfirmedText,
+        remainingFullText = stripped.remainingFullText,
+      )
+    if (readySentences.isNotEmpty()) {
+      for (sentence in readySentences) {
+        val sentenceAudio = voiceClipRecorder.consumeUtterance()
+        dispatchedUtteranceWordCount += LiveTranslateSentenceStreamer.countWords(sentence)
+        enqueueLiveSentenceTranslation(
+          spokenText = sentence,
+          spokenAudioPcm16 = sentenceAudio,
+        )
+      }
+      stripped =
+        LiveTranslateSentenceStreamer.stripDispatchedWords(
+          fullText = userText,
+          confirmedText = confirmedText,
+          interimText = interimText,
+          dispatchedWordCount = dispatchedUtteranceWordCount,
+        )
+    }
+  }
+
+  val remainingUserText = stripped.remainingFullText
+  val transcriptChanged =
+    if (remainingUserText.isNotBlank()) {
+      silenceEndpointDetector.onUserTranscriptUpdated(remainingUserText, nowMs)
+    } else {
+      false
+    }
+  if (transcriptChanged && remainingUserText.isNotBlank()) {
+    voiceClipRecorder.markSpeechActivity()
+  }
+  val hasLiveRemainingOrStreaming =
+    remainingUserText.isNotBlank() ||
+      synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.isNotEmpty() }
   val endpointStatus =
     silenceEndpointDetector.status(
-      hasPendingTranscript = userText.isNotBlank(),
+      hasPendingTranscript = remainingUserText.isNotBlank(),
       isFinalizingAsr = isStoppingAsr,
       nowMs = nowMs,
     )
   updateUiState {
     it.copy(
       phase =
-        if (it.phase == LiveTranslatePhase.SPEAKING || it.phase == LiveTranslatePhase.TRANSLATING) {
+        if (it.phase == LiveTranslatePhase.SPEAKING) {
           it.phase
         } else {
           LiveTranslatePhase.LISTENING
         },
-      liveTranscript = userText,
-      liveConfirmedTranscript = confirmedText,
-      liveInterimTranscript = interimText,
+      liveTranscript = remainingUserText,
+      liveConfirmedTranscript = stripped.remainingConfirmedText,
+      liveInterimTranscript = stripped.remainingInterimText,
       silenceEndpointStatus = endpointStatus,
     )
   }
-  if (
-    (transcriptChanged || silenceSubmitJob?.isActive != true) &&
-      !uiState.value.isRunningInference
-  ) {
+  if ((transcriptChanged || silenceSubmitJob?.isActive != true) && hasLiveRemainingOrStreaming) {
     scheduleSilenceAutoSubmit()
   }
 }
@@ -486,18 +542,20 @@ internal fun LiveTranslateViewModel.scheduleSilenceAutoSubmit() {
       while (true) {
         val nowMs = SystemClock.elapsedRealtime()
         val state = uiState.value
+        val hasBatchWaiting =
+          synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.isNotEmpty() }
+        val hasPendingWork = state.liveTranscript.isNotBlank() || hasBatchWaiting
         if (
           state.isSessionListening &&
             state.isRecordingAsr &&
             state.phase == LiveTranslatePhase.LISTENING &&
-            state.liveTranscript.isNotBlank() &&
-            !state.isRunningInference &&
+            hasPendingWork &&
             !isStoppingAsr
         ) {
           activeAsrService?.currentAmplitude?.value?.let { level ->
             silenceEndpointDetector.onAudioAmplitude(
               level = level,
-              hasPendingTranscript = true,
+              hasPendingTranscript = hasPendingWork,
               nowMs = nowMs,
             )
           }
@@ -520,11 +578,12 @@ internal fun LiveTranslateViewModel.scheduleSilenceAutoSubmit() {
         delay(remainingMs.coerceAtMost(SILENCE_AMPLITUDE_POLL_INTERVAL_MS))
       }
       val state = uiState.value
+      val hasBatchWaiting =
+        synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.isNotEmpty() }
       if (
         state.isSessionListening &&
           state.isRecordingAsr &&
-          state.liveTranscript.isNotBlank() &&
-          !state.isRunningInference &&
+          (state.liveTranscript.isNotBlank() || hasBatchWaiting) &&
           !isStoppingAsr
       ) {
         submitCurrentSpokenUtterance()
@@ -532,7 +591,9 @@ internal fun LiveTranslateViewModel.scheduleSilenceAutoSubmit() {
     }
 }
 
-internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(onFinalized: (String) -> Unit) {
+internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(
+  onFinalized: (String, ByteArray?) -> Unit
+) {
   if (isStoppingAsr) return
   isStoppingAsr = true
   val epoch = asrSessionEpoch.incrementAndGet()
@@ -568,6 +629,8 @@ internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(onFinalized: (Strin
     } catch (e: Exception) {
       Log.w(TAG, "Error stopping Live Translate ASR for turn submission", e)
     } finally {
+      LiveChatEchoCancellationBridge.setProcessedPcm16Listener(null)
+      val spokenAudio = voiceClipRecorder.consumeUtterance()
       isStoppingAsr = false
       if (asrSessionEpoch.get() == epoch) {
         val finalClean = computeCleanPendingTranscript().ifBlank { fallbackTranscript }
@@ -583,7 +646,7 @@ internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(onFinalized: (Strin
             silenceEndpointStatus = SilenceEndpointStatus(),
           )
         }
-        onFinalized(finalClean)
+        onFinalized(finalClean, spokenAudio)
       }
     }
   }
@@ -592,6 +655,8 @@ internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(onFinalized: (Strin
 internal fun LiveTranslateViewModel.cancelAsrListening() {
   asrSessionEpoch.incrementAndGet()
   isStoppingAsr = false
+  LiveChatEchoCancellationBridge.setProcessedPcm16Listener(null)
+  voiceClipRecorder.reset()
   silenceSubmitJob?.cancel()
   silenceSubmitJob = null
   postTtsEchoResetJob?.cancel()

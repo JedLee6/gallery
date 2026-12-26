@@ -40,6 +40,7 @@ import com.google.ai.edge.gallery.services.asr.AsrServiceError
 import com.google.ai.edge.gallery.services.asr.AsrServiceStatus
 import com.google.ai.edge.gallery.services.asr.AsrSessionSettings
 import com.google.ai.edge.gallery.services.asr.AsrUnavailabilityReason
+import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -193,6 +194,7 @@ internal fun LiveChatViewModel.startContinuousAsrListening(clearTranscript: Bool
     ignoredEchoPrefix = ""
     confirmedAsrTranscript = ""
     latestRawAsrTranscript = ""
+    voiceClipRecorder.reset()
     silenceEndpointDetector.reset()
     acousticBargeInDetector.reset()
     silenceSubmitJob?.cancel()
@@ -226,6 +228,9 @@ internal fun LiveChatViewModel.startContinuousAsrListening(clearTranscript: Bool
       activeAsrService = service
       if (asrSessionEpoch.get() != epoch || isStoppingAsr || !uiState.value.isLiveSessionActive) {
         return@launch
+      }
+      LiveChatEchoCancellationBridge.setProcessedPcm16Listener { bytes, lengthBytes, amplitude ->
+        voiceClipRecorder.onAudioChunk(bytes, lengthBytes, amplitude)
       }
 
       updateUiState {
@@ -385,6 +390,9 @@ private fun LiveChatViewModel.handleAsrTranscriptUpdate(rawCumulativeText: Strin
           state.isSpeakingTts ||
           state.isRunningInference
       if (isAssistantActive) {
+        if (evaluation.userText.isNotBlank()) {
+          voiceClipRecorder.markSpeechActivity()
+        }
         Log.i(TAG, "User barge-in detected: '${evaluation.userText}'")
         onUserBargeInDetected(evaluation.userText)
       } else if (state.phase == LiveChatPhase.LISTENING) {
@@ -394,6 +402,9 @@ private fun LiveChatViewModel.handleAsrTranscriptUpdate(rawCumulativeText: Strin
             transcript = evaluation.userText,
             nowMs = nowMs,
           )
+        if (transcriptChanged && evaluation.userText.isNotBlank()) {
+          voiceClipRecorder.markSpeechActivity()
+        }
         val endpointStatus =
           silenceEndpointDetector.status(
             hasPendingTranscript = evaluation.userText.isNotBlank(),
@@ -415,6 +426,9 @@ private fun LiveChatViewModel.handleAsrTranscriptUpdate(rawCumulativeText: Strin
     is LiveChatAsrEvaluation.UserSpeech -> {
       val currentPhase = uiState.value.phase
       if (currentPhase == LiveChatPhase.THINKING) {
+        if (evaluation.userText.isNotBlank()) {
+          voiceClipRecorder.markSpeechActivity()
+        }
         onUserBargeInDetected(evaluation.userText)
       } else if (currentPhase == LiveChatPhase.LISTENING || currentPhase == LiveChatPhase.SPEAKING) {
         val nowMs = SystemClock.elapsedRealtime()
@@ -423,6 +437,9 @@ private fun LiveChatViewModel.handleAsrTranscriptUpdate(rawCumulativeText: Strin
             transcript = evaluation.userText,
             nowMs = nowMs,
           )
+        if (transcriptChanged && evaluation.userText.isNotBlank()) {
+          voiceClipRecorder.markSpeechActivity()
+        }
         val endpointStatus =
           silenceEndpointDetector.status(
             hasPendingTranscript = evaluation.userText.isNotBlank(),
@@ -520,15 +537,19 @@ internal fun LiveChatViewModel.scheduleNextRecognitionSegmentIfNeeded(epoch: Lon
   }
 }
 
-internal fun LiveChatViewModel.stopAsrForTurnSubmission(onFinalTranscript: (String) -> Unit) {
+internal fun LiveChatViewModel.stopAsrForTurnSubmission(
+  onFinalTranscript: (String, ByteArray?) -> Unit
+) {
   if (!isAsrRecordingOrPending) {
+    LiveChatEchoCancellationBridge.setProcessedPcm16Listener(null)
     val fallback =
       LiveChatBargeInEvaluator.stripIgnoredPrefix(
           uiState.value.liveTranscript,
           ignoredEchoPrefix,
         )
         .trim()
-    onFinalTranscript(fallback)
+    val audio = voiceClipRecorder.consumeUtterance()
+    onFinalTranscript(fallback, audio)
     return
   }
   silenceSubmitJob?.cancel()
@@ -551,6 +572,8 @@ internal fun LiveChatViewModel.stopAsrForTurnSubmission(onFinalTranscript: (Stri
       if (e is CancellationException) throw e
       Log.w(TAG, "Error stopping Live Chat ASR for turn submission", e)
     }
+    LiveChatEchoCancellationBridge.setProcessedPcm16Listener(null)
+    val spokenAudio = voiceClipRecorder.consumeUtterance()
     asrSessionEpoch.incrementAndGet()
     asrRecordingJob?.cancel()
     asrRecordingJob = null
@@ -574,7 +597,7 @@ internal fun LiveChatViewModel.stopAsrForTurnSubmission(onFinalTranscript: (Stri
         audioLevel = 0f,
       )
     }
-    onFinalTranscript(cleanFinal)
+    onFinalTranscript(cleanFinal, spokenAudio)
   }
 }
 
@@ -582,6 +605,8 @@ internal fun LiveChatViewModel.cancelAsrListening() {
   silenceSubmitJob?.cancel()
   silenceSubmitJob = null
   isStoppingAsr = true
+  LiveChatEchoCancellationBridge.setProcessedPcm16Listener(null)
+  voiceClipRecorder.reset()
   asrSessionEpoch.incrementAndGet()
   asrRecordingJob?.cancel()
   asrRecordingJob = null
@@ -625,6 +650,8 @@ internal fun LiveChatViewModel.resetAsrSegmentAfterEchoIfIdle() {
   }
   val epoch = asrSessionEpoch.incrementAndGet()
   isStoppingAsr = true
+  LiveChatEchoCancellationBridge.setProcessedPcm16Listener(null)
+  voiceClipRecorder.reset()
   asrRecordingJob?.cancel()
   asrRecordingJob = null
   asrAmplitudeJob?.cancel()

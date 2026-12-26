@@ -135,8 +135,11 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
-import com.google.ai.edge.gallery.customtasks.livechat.views.buildLiveRecognizingAnnotatedText
+import com.google.ai.edge.gallery.customtasks.livechat.views.LIVE_ASR_COUNTDOWN_INLINE_ID
+import com.google.ai.edge.gallery.customtasks.livechat.views.LIVE_ASR_LOADING_INLINE_ID
+import com.google.ai.edge.gallery.customtasks.livechat.views.formatSilenceCountdownSeconds
 import com.google.ai.edge.gallery.customtasks.livechat.views.rememberLiveSpeechInlineContent
+import com.google.ai.edge.gallery.customtasks.livechat.views.resolveStreamingEndpointPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepStatus
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateMode
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
@@ -264,6 +267,11 @@ fun LiveTranslateScreen(
   if (uiState.isHistorySheetOpen) {
     LiveTranslateHistorySheet(
       sessions = uiState.historySessions,
+      replayingTurnId = uiState.replayingTurnId,
+      isSpeakingTts = uiState.isSpeakingTts,
+      loadAudio = viewModel::loadHistoryAudio,
+      onToggleTtsReplay = viewModel::toggleHistoryEntryReplay,
+      onStopTtsReplay = viewModel::stopHistoryAudioReplay,
       onNewSession = { viewModel.startNewSession() },
       onDeleteSession = viewModel::deleteHistorySession,
       onClearAll = viewModel::clearAllHistorySessions,
@@ -1042,10 +1050,19 @@ private fun LiveTranslateActiveFocalStage(
       pillBackgroundColor = LIVE_TRANSLATE_CHIP_BG,
       pillBorderColor = LIVE_TRANSLATE_ACCENT.copy(alpha = 0.45f),
     )
-  val inlineIndicatorId = remember(inlineContent) { inlineContent.keys.firstOrNull() }
+  val endpointPhase =
+    resolveStreamingEndpointPhase(
+      isStreaming = showIndicator,
+      status = uiState.silenceEndpointStatus,
+    )
 
   val annotatedSourceText =
-    remember(finishedSourceText, interimSourceText, showIndicator, inlineIndicatorId) {
+    remember(
+      finishedSourceText,
+      interimSourceText,
+      endpointPhase,
+      uiState.silenceEndpointStatus.remainingMs,
+    ) {
       buildAnnotatedString {
         if (finishedSourceText.isNotEmpty()) {
           withStyle(SpanStyle(color = LIVE_TRANSLATE_WHITE)) {
@@ -1060,9 +1077,18 @@ private fun LiveTranslateActiveFocalStage(
             append(interimSourceText)
           }
         }
-        if (showIndicator && inlineIndicatorId != null) {
-          append(" ")
-          appendInlineContent(inlineIndicatorId, "\uFFFC")
+        when (endpointPhase) {
+          LiveSpeechEndpointUiPhase.NONE -> Unit
+          LiveSpeechEndpointUiPhase.RECOGNIZING -> {
+            append(" ")
+            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "…")
+          }
+          LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN -> {
+            append(" ")
+            val countdown =
+              formatSilenceCountdownSeconds(uiState.silenceEndpointStatus.remainingMs)
+            appendInlineContent(id = LIVE_ASR_COUNTDOWN_INLINE_ID, alternateText = "($countdown)")
+          }
         }
       }
     }

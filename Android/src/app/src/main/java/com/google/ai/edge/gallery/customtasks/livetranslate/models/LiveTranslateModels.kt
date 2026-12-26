@@ -104,6 +104,10 @@ data class LiveTranslateTurn(
   val isExpanded: Boolean = true,
   val wasInterrupted: Boolean = false,
   val isTranscriptionOnly: Boolean = false,
+  val userAudioFilePath: String? = null,
+  val userAudioSampleRateHz: Int = 0,
+  val translatedAudioFilePath: String? = null,
+  val translatedAudioSampleRateHz: Int = 0,
 )
 
 /** One saved spoken utterance and optional translation persisted inside a session history entry. */
@@ -115,6 +119,10 @@ data class LiveTranslateHistoryEntry(
   val sourceText: String,
   val translatedText: String = "",
   val isTranscriptionOnly: Boolean = false,
+  val userAudioFilePath: String? = null,
+  val userAudioSampleRateHz: Int = 0,
+  val translatedAudioFilePath: String? = null,
+  val translatedAudioSampleRateHz: Int = 0,
 )
 
 /** Auto-saved Live Translate / Live Transcribe conversation entry displayed in the History sheet. */

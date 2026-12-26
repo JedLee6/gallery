@@ -2396,6 +2396,11 @@
   <string name="livechat_history_delete_all" translatable="true" description="Button to delete all Live Chat history sessions. [CHAR_LIMIT=30]">Clear all</string>
   <string name="livechat_history_active_badge" translatable="true" description="Badge on the current active session in Live Chat history. [CHAR_LIMIT=20]">Current</string>
   <string name="livechat_history_turns_count" translatable="true" description="Format showing number of turns in a saved Live Chat session. [CHAR_LIMIT=25]">%1$d messages</string>
+  <string name="livechat_history_back_cd" translatable="true" description="Content description for returning from full-page Live Chat history detail view. [CHAR_LIMIT=20]">Back</string>
+  <string name="livechat_history_replay_audio" translatable="true" description="Button label to replay an assistant message audio in Live Chat history. [CHAR_LIMIT=25]">Replay audio</string>
+  <string name="livechat_history_stop_audio" translatable="true" description="Button label to stop replaying an assistant message audio in Live Chat history. [CHAR_LIMIT=25]">Stop audio</string>
+  <string name="livechat_history_delete_confirm" translatable="true" description="Confirmation body text when deleting a single Live Chat conversation. [CHAR_LIMIT=80]">Delete this conversation and its saved media?</string>
+  <string name="livechat_history_delete_all_confirm" translatable="true" description="Confirmation body text when clearing all Live Chat history. [CHAR_LIMIT=80]">Clear all saved Live Chat conversations?</string>
 
   <!-- Live Translate -->
   <string name="livetranslate_task_title" translatable="true" description="Title of the Live Translate custom task shown in the task list. [CHAR_LIMIT=30]">Live Translate</string>

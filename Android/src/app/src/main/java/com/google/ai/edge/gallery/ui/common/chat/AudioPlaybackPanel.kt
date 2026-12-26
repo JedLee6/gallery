@@ -21,10 +21,12 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
@@ -38,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +54,8 @@ import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.google.ai.edge.gallery.R
@@ -58,7 +63,9 @@ import com.google.ai.edge.gallery.data.MAX_AUDIO_CLIP_DURATION_SEC
 import com.google.ai.edge.gallery.ui.theme.customColors
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,8 +77,8 @@ private const val MIN_BAR_COUNT = 16
 private const val MAX_BAR_COUNT = 48
 
 /**
- * A Composable that displays an audio playback panel, including play/stop controls, a waveform
- * visualization, and the duration of the audio clip.
+ * A Composable that displays an interactive audio playback panel, including play/stop controls, a
+ * draggable & tappable waveform seek bar, and current/total playback timestamps.
  */
 @Composable
 fun AudioPlaybackPanel(
@@ -84,39 +91,78 @@ fun AudioPlaybackPanel(
   val coroutineScope = rememberCoroutineScope()
   var isPlaying by remember { mutableStateOf(false) }
   val audioTrackState = remember { mutableStateOf<AudioTrack?>(null) }
+  val playbackJobState = remember { mutableStateOf<Job?>(null) }
   val durationInSeconds =
-    remember(audioData) {
-      // PCM 16-bit
+    remember(audioData, sampleRate) {
       val bytesPerSample = 2
       val bytesPerFrame = bytesPerSample * 1 // mono
       val totalFrames = audioData.size.toDouble() / bytesPerFrame
-      totalFrames / sampleRate
+      if (sampleRate > 0) totalFrames / sampleRate else 0.0
     }
   val barCount =
     remember(durationInSeconds) {
-      val f = durationInSeconds / MAX_AUDIO_CLIP_DURATION_SEC
+      val f = (durationInSeconds / MAX_AUDIO_CLIP_DURATION_SEC).coerceIn(0.0, 1.0)
       ((MAX_BAR_COUNT - MIN_BAR_COUNT) * f + MIN_BAR_COUNT).toInt()
     }
   val amplitudeLevels =
-    remember(audioData) { generateAmplitudeLevels(audioData = audioData, barCount = barCount) }
-  var playbackProgress by remember { mutableFloatStateOf(0f) }
+    remember(audioData, barCount) { generateAmplitudeLevels(audioData = audioData, barCount = barCount) }
+  var playbackProgress by remember(audioData) { mutableFloatStateOf(0f) }
+  var isDragging by remember { mutableStateOf(false) }
+  var playGeneration by remember { mutableIntStateOf(0) }
 
-  // Reset when a new recording is started.
-  LaunchedEffect(isRecording) {
-    if (isRecording) {
-      val audioTrack = audioTrackState.value
-      audioTrack?.stop()
-      isPlaying = false
+  fun stopPlaybackAndReset(resetProgress: Boolean) {
+    playGeneration++
+    playbackJobState.value?.cancel()
+    playbackJobState.value = null
+    stopPlayAudio(audioTrackState = audioTrackState)
+    isPlaying = false
+    if (resetProgress) {
       playbackProgress = 0f
     }
   }
 
+  fun startPlaybackFrom(fraction: Float) {
+    val clamped = fraction.coerceIn(0f, 0.995f)
+    playGeneration++
+    val myGen = playGeneration
+    playbackJobState.value?.cancel()
+    stopPlayAudio(audioTrackState = audioTrackState)
+    isPlaying = true
+    playbackProgress = clamped
+    playbackJobState.value =
+      coroutineScope.launch {
+        playAudio(
+          audioTrackState = audioTrackState,
+          audioData = audioData,
+          sampleRate = sampleRate,
+          startFraction = clamped,
+          onProgress = { p ->
+            if (!isDragging && playGeneration == myGen) {
+              playbackProgress = p
+            }
+          },
+          onCompletion = {
+            if (playGeneration == myGen) {
+              playbackProgress = 0f
+              isPlaying = false
+              playbackJobState.value = null
+            }
+          },
+        )
+      }
+  }
+
+  // Reset when a new recording is started.
+  LaunchedEffect(isRecording) {
+    if (isRecording) {
+      stopPlaybackAndReset(resetProgress = true)
+    }
+  }
+
   // Cleanup on Composable Disposal.
-  DisposableEffect(Unit) {
+  DisposableEffect(audioData) {
     onDispose {
-      val audioTrack = audioTrackState.value
-      audioTrack?.stop()
-      audioTrack?.release()
+      stopPlaybackAndReset(resetProgress = true)
     }
   }
 
@@ -124,24 +170,10 @@ fun AudioPlaybackPanel(
     // Button to play/stop the clip.
     IconButton(
       onClick = {
-        coroutineScope.launch {
-          if (!isPlaying) {
-            isPlaying = true
-            playAudio(
-              audioTrackState = audioTrackState,
-              audioData = audioData,
-              sampleRate = sampleRate,
-              onProgress = { playbackProgress = it },
-              onCompletion = {
-                playbackProgress = 0f
-                isPlaying = false
-              },
-            )
-          } else {
-            stopPlayAudio(audioTrackState = audioTrackState)
-            playbackProgress = 0f
-            isPlaying = false
-          }
+        if (!isPlaying) {
+          startPlaybackFrom(playbackProgress)
+        } else {
+          stopPlaybackAndReset(resetProgress = false)
         }
       }
     ) {
@@ -155,21 +187,71 @@ fun AudioPlaybackPanel(
       )
     }
 
-    // Visualization
+    // Draggable / tappable amplitude waveform scrubber.
+    var graphWidthPx by remember { mutableIntStateOf(1) }
+    var wasPlayingBeforeDrag by remember { mutableStateOf(false) }
+
     AmplitudeBarGraph(
       amplitudeLevels = amplitudeLevels,
       progress = playbackProgress,
+      showThumb = playbackProgress > 0f || isPlaying || isDragging,
       modifier =
-        Modifier.width((barCount * BAR_WIDTH + (barCount - 1) * BAR_SPACE).dp).height(24.dp),
+        Modifier.weight(1f, fill = false)
+          .widthIn(min = 96.dp, max = maxOf((barCount * BAR_WIDTH + (barCount - 1) * BAR_SPACE).dp, 180.dp))
+          .height(30.dp)
+          .onSizeChanged { size -> graphWidthPx = size.width.coerceAtLeast(1) }
+          .pointerInput(audioData) {
+            detectTapGestures { offset ->
+              val fraction = (offset.x / graphWidthPx.toFloat()).coerceIn(0f, 1f)
+              playbackProgress = fraction
+              startPlaybackFrom(fraction)
+            }
+          }
+          .pointerInput(audioData) {
+            detectHorizontalDragGestures(
+              onDragStart = { offset ->
+                isDragging = true
+                wasPlayingBeforeDrag = isPlaying
+                if (isPlaying) {
+                  playGeneration++
+                  playbackJobState.value?.cancel()
+                  playbackJobState.value = null
+                  stopPlayAudio(audioTrackState = audioTrackState)
+                  isPlaying = false
+                }
+                playbackProgress = (offset.x / graphWidthPx.toFloat()).coerceIn(0f, 1f)
+              },
+              onHorizontalDrag = { change, _ ->
+                change.consume()
+                playbackProgress = (change.position.x / graphWidthPx.toFloat()).coerceIn(0f, 1f)
+              },
+              onDragEnd = {
+                isDragging = false
+                if (wasPlayingBeforeDrag) {
+                  startPlaybackFrom(playbackProgress)
+                }
+              },
+              onDragCancel = {
+                isDragging = false
+              },
+            )
+          },
       onDarkBg = onDarkBg,
     )
 
-    // Duration
+    // Current / total timestamp.
+    val currentSeconds = durationInSeconds * playbackProgress.coerceIn(0f, 1f)
+    val timeText =
+      if (playbackProgress > 0.005f || isPlaying || isDragging) {
+        "${"%.1f".format(currentSeconds)}s / ${"%.1f".format(durationInSeconds)}s"
+      } else {
+        "${"%.1f".format(durationInSeconds)}s"
+      }
     Text(
-      "${"%.1f".format(durationInSeconds)}s",
+      text = timeText,
       style = MaterialTheme.typography.labelLarge,
       color = if (onDarkBg) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-      modifier = Modifier.padding(start = 12.dp),
+      modifier = Modifier.padding(start = 10.dp),
     )
   }
 }
@@ -178,6 +260,7 @@ fun AudioPlaybackPanel(
 private fun AmplitudeBarGraph(
   amplitudeLevels: List<Float>,
   progress: Float,
+  showThumb: Boolean,
   modifier: Modifier = Modifier,
   onDarkBg: Boolean = false,
 ) {
@@ -188,16 +271,13 @@ private fun AmplitudeBarGraph(
     val barCount = amplitudeLevels.size
     val barWidth = (size.width - BAR_SPACE.dp.toPx() * (barCount - 1)) / barCount
     val cornerRadius = CornerRadius(x = barWidth, y = barWidth)
+    val maxBarHeight = size.height * 0.78f
 
-    // Use drawIntoCanvas for advanced blend mode operations
     drawIntoCanvas { canvas ->
-
-      // 1. Save the current state of the canvas onto a temporary, offscreen layer
       canvas.saveLayer(size.toRect(), androidx.compose.ui.graphics.Paint())
 
-      // 2. Draw the bars in grey.
       amplitudeLevels.forEachIndexed { index, level ->
-        val barHeight = (level * size.height).coerceAtLeast(1.5f)
+        val barHeight = (level * maxBarHeight).coerceAtLeast(2f)
         val left = index * (barWidth + BAR_SPACE.dp.toPx())
         drawRoundRect(
           color = barColor,
@@ -207,9 +287,7 @@ private fun AmplitudeBarGraph(
         )
       }
 
-      // 3. Draw the progress rectangle using BlendMode.SrcIn to only draw where the bars already
-      // exists.
-      val progressWidth = size.width * progress
+      val progressWidth = size.width * progress.coerceIn(0f, 1f)
       drawRect(
         color = progressColor,
         topLeft = Offset.Zero,
@@ -217,8 +295,16 @@ private fun AmplitudeBarGraph(
         blendMode = BlendMode.SrcIn,
       )
 
-      // 4. Restore the layer, merging it onto the main canvas
       canvas.restore()
+    }
+
+    if (showThumb) {
+      val thumbX = (size.width * progress.coerceIn(0f, 1f)).coerceIn(4.dp.toPx(), size.width - 4.dp.toPx())
+      drawCircle(
+        color = progressColor,
+        radius = 4.5.dp.toPx(),
+        center = Offset(thumbX, size.height / 2f),
+      )
     }
   }
 }
@@ -227,13 +313,27 @@ private suspend fun playAudio(
   audioTrackState: MutableState<AudioTrack?>,
   audioData: ByteArray,
   sampleRate: Int,
+  startFraction: Float,
   onProgress: (Float) -> Unit,
   onCompletion: () -> Unit,
 ) {
-  Log.d(TAG, "Start playing audio...")
+  Log.d(TAG, "Start playing audio from fraction=$startFraction...")
+  var cancelled = false
 
   try {
     withContext(Dispatchers.IO) {
+      val evenTotalBytes = audioData.size and 1.inv()
+      if (evenTotalBytes < 2 || sampleRate <= 0) return@withContext
+      val bytesPerFrame = 2 // PCM 16-bit Mono
+      val rawStartByte = ((startFraction.coerceIn(0f, 0.995f) * evenTotalBytes).toInt()) and 1.inv()
+      val startByte = rawStartByte.coerceIn(0, (evenTotalBytes - 2).coerceAtLeast(0))
+      val remainingBytes = evenTotalBytes - startByte
+      if (remainingBytes < 2) return@withContext
+
+      val totalFrames = evenTotalBytes / bytesPerFrame
+      val startFrame = startByte / bytesPerFrame
+      val remainingFrames = remainingBytes / bytesPerFrame
+
       var lastProgressUpdateMs = 0L
       audioTrackState.value?.release()
       val audioTrack =
@@ -252,23 +352,20 @@ private suspend fun playAudio(
               .build()
           )
           .setTransferMode(AudioTrack.MODE_STATIC)
-          .setBufferSizeInBytes(audioData.size)
+          .setBufferSizeInBytes(remainingBytes)
           .build()
 
-      val bytesPerFrame = 2 // For PCM 16-bit Mono
-      val totalFrames = audioData.size / bytesPerFrame
-
       audioTrackState.value = audioTrack
-      audioTrack.write(audioData, 0, audioData.size)
+      audioTrack.write(audioData, startByte, remainingBytes)
       audioTrack.play()
 
-      // Coroutine to monitor progress
       while (isActive && audioTrack.playState == AudioTrack.PLAYSTATE_PLAYING) {
         val currentFrames = audioTrack.playbackHeadPosition
-        if (currentFrames >= totalFrames) {
-          break // Exit loop when playback is done
+        if (currentFrames >= remainingFrames) {
+          break
         }
-        val progress = currentFrames.toFloat() / totalFrames
+        val overallFrames = startFrame + currentFrames
+        val progress = (overallFrames.toFloat() / totalFrames.toFloat()).coerceIn(0f, 1f)
         val curMs = System.currentTimeMillis()
         if (curMs - lastProgressUpdateMs > 30) {
           onProgress(progress)
@@ -277,14 +374,19 @@ private suspend fun playAudio(
       }
 
       if (isActive) {
-        audioTrackState.value?.stop()
+        runCatching { audioTrackState.value?.stop() }
       }
     }
+  } catch (e: CancellationException) {
+    cancelled = true
+    throw e
   } catch (e: Exception) {
     // Ignore
   } finally {
-    onProgress(1f)
-    onCompletion()
+    if (!cancelled) {
+      onProgress(1f)
+      onCompletion()
+    }
   }
 }
 
@@ -292,8 +394,8 @@ private fun stopPlayAudio(audioTrackState: MutableState<AudioTrack?>) {
   Log.d(TAG, "Stopping playing audio...")
 
   val audioTrack = audioTrackState.value
-  audioTrack?.stop()
-  audioTrack?.release()
+  runCatching { audioTrack?.stop() }
+  runCatching { audioTrack?.release() }
   audioTrackState.value = null
 }
 
@@ -302,11 +404,10 @@ private fun stopPlayAudio(audioTrackState: MutableState<AudioTrack?>) {
  * visualization.
  */
 private fun generateAmplitudeLevels(audioData: ByteArray, barCount: Int): List<Float> {
-  if (audioData.isEmpty()) {
-    return List(barCount) { 0f }
+  if (audioData.isEmpty() || barCount <= 0) {
+    return List(barCount.coerceAtLeast(1)) { 0f }
   }
 
-  // 1. Parse bytes into 16-bit short samples (PCM 16-bit)
   val shortBuffer = ByteBuffer.wrap(audioData).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
   val samples = ShortArray(shortBuffer.remaining())
   shortBuffer.get(samples)
@@ -315,13 +416,15 @@ private fun generateAmplitudeLevels(audioData: ByteArray, barCount: Int): List<F
     return List(barCount) { 0f }
   }
 
-  // 2. Determine the size of each chunk
-  val chunkSize = samples.size / barCount
+  val chunkSize = (samples.size / barCount).coerceAtLeast(1)
   val amplitudeLevels = mutableListOf<Float>()
 
-  // 3. Get the max value for each chunk
   for (i in 0 until barCount) {
     val chunkStart = i * chunkSize
+    if (chunkStart >= samples.size) {
+      amplitudeLevels.add(0f)
+      continue
+    }
     val chunkEnd = (chunkStart + chunkSize).coerceAtMost(samples.size)
 
     var maxAmplitudeInChunk = 0.0
@@ -333,13 +436,10 @@ private fun generateAmplitudeLevels(audioData: ByteArray, barCount: Int): List<F
       }
     }
 
-    // 4. Normalize the value (0 to 1)
-    // Short.MAX_VALUE is 32767.0, a good reference for max amplitude
     val normalizedRms = (maxAmplitudeInChunk / Short.MAX_VALUE).toFloat().coerceIn(0f, 1f)
     amplitudeLevels.add(normalizedRms)
   }
 
-  // Normalize the resulting levels so that the max value becomes 0.9.
   val maxVal = amplitudeLevels.max()
   if (maxVal == 0f) {
     return amplitudeLevels

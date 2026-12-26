@@ -28,6 +28,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LIVE_CHAT_GREETING
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAcousticBargeInDetector
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatGreetingPicker
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatLanguageFormatter
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPcmClipBuffer
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPreferencesStore
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatScreenShareHelper
@@ -37,9 +38,12 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVisionAttachmentSource
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVoiceClipRecorder
 import com.google.ai.edge.gallery.customtasks.livechat.models.withMicMuted
 import com.google.ai.edge.gallery.customtasks.livechat.models.withMicUnmuted
+import com.google.ai.edge.gallery.customtasks.livechat.services.LIVE_TTS_SAMPLE_RATE_HZ
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSessionController
+import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatHistoryMediaStore
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatScreenShareController
 import com.google.ai.edge.gallery.customtasks.livechat.services.POST_TTS_ECHO_TAIL_MS
@@ -51,11 +55,13 @@ import com.google.ai.edge.gallery.customtasks.livechat.services.prepareAsrEngine
 import com.google.ai.edge.gallery.customtasks.livechat.services.prepareTtsEngine
 import com.google.ai.edge.gallery.customtasks.livechat.services.prepareTtsEngineIfEvicted
 import com.google.ai.edge.gallery.customtasks.livechat.services.releaseTtsAudioAfterStop
+import com.google.ai.edge.gallery.customtasks.livechat.services.replayHistoryTurnSpeech
 import com.google.ai.edge.gallery.customtasks.livechat.services.resetAsrSegmentAfterEchoIfIdle
 import com.google.ai.edge.gallery.customtasks.livechat.services.scheduleSilenceAutoSubmit
 import com.google.ai.edge.gallery.customtasks.livechat.services.startContinuousAsrListening
 import com.google.ai.edge.gallery.customtasks.livechat.services.startStreamingTts
 import com.google.ai.edge.gallery.customtasks.livechat.services.stopAsrForTurnSubmission
+import com.google.ai.edge.gallery.customtasks.livechat.services.stopHistorySpeechReplay
 import com.google.ai.edge.gallery.customtasks.livechat.services.stopTtsPlayback
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.mapEngineLocalesToLanguages
@@ -115,6 +121,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TAG = "AGLiveChatViewModel"
@@ -132,6 +139,7 @@ constructor(
   internal val ttsSettingsRepository: TtsSettingsRepository,
   internal val speechSelectionUseCase: SpeechSelectionUseCase,
   internal val chatSessionRepository: ChatSessionRepository,
+  internal val historyMediaStore: LiveChatHistoryMediaStore,
   internal val pcmAudioPlayer: LiveChatPcmAudioPlayer,
   internal val audioSessionController: LiveChatAudioSessionController,
   internal val screenShareController: LiveChatScreenShareController,
@@ -198,6 +206,12 @@ constructor(
   internal var postTtsEchoResetJob: Job? = null
   internal val silenceEndpointDetector = LiveChatSilenceEndpointDetector()
   internal val acousticBargeInDetector = LiveChatAcousticBargeInDetector()
+  internal val voiceClipRecorder = LiveChatVoiceClipRecorder()
+  internal val ttsPcmClipBuffer = LiveChatPcmClipBuffer()
+  internal val pendingTurnAudioById = ConcurrentHashMap<String, Pair<String, Int>>()
+  @Volatile internal var activeRunAssistantTurnId: String? = null
+  @Volatile internal var activeTtsCaptureSessionId: String? = null
+  @Volatile internal var activeTtsCaptureTurnId: String? = null
   internal val asrSessionEpoch = AtomicLong(0L)
   @Volatile internal var isStoppingAsr: Boolean = false
   @Volatile internal var confirmedAsrTranscript: String = ""
@@ -585,18 +599,22 @@ constructor(
         ?: return
     entryGreetingPlayed = true
     preferencesStore.saveLastEntryGreeting(greeting)
+    if (currentSessionStartTimestampMs == 0L) {
+      currentSessionStartTimestampMs = System.currentTimeMillis()
+    }
+    val greetingTurnId = UUID.randomUUID().toString()
 
     _uiState.update {
       it.copy(
         turns =
           it.turns +
-            LiveChatTurn(id = UUID.randomUUID().toString(), isUser = false, text = greeting)
+            LiveChatTurn(id = greetingTurnId, isUser = false, text = greeting)
       )
     }
     // Establish the communication audio route before playback so speaker routing and the AEC
     // reference are ready even when microphone permission has not been granted yet.
     audioSessionController.activate()
-    startStreamingTts()
+    startStreamingTts(captureSessionId = currentSessionIdInternal, captureTurnId = greetingTurnId)
     enqueueTtsSegment(LiveChatTtsSegment(text = greeting))
     finishStreamingTts()
   }
@@ -736,18 +754,26 @@ constructor(
       }
     }
     activeInferenceModel = null
+    val capturedTtsSessionId = activeTtsCaptureSessionId
+    val capturedTtsTurnId = activeTtsCaptureTurnId
+    val capturedTtsPcm =
+      if (capturedTtsSessionId != null && capturedTtsTurnId != null) ttsPcmClipBuffer.consume()
+      else null
+    val partialAssistantTurnId = activeRunAssistantTurnId
+    activeRunAssistantTurnId = null
     stopTtsPlayback()
     onRunningStateChangedCallback(false)
 
     val partialDialogue = _uiState.value.assistantDialogue.trim()
     val shouldRecordPartialTurn =
       markInterrupted && wasRunningInference && partialDialogue.isNotEmpty()
+    val interruptedTurnId = partialAssistantTurnId ?: UUID.randomUUID().toString()
     _uiState.update { current ->
       val updatedTurns =
         if (shouldRecordPartialTurn) {
           current.turns +
             LiveChatTurn(
-              id = UUID.randomUUID().toString(),
+              id = interruptedTurnId,
               isUser = false,
               text = partialDialogue,
               wasInterrupted = true,
@@ -762,7 +788,28 @@ constructor(
       )
     }
     if (shouldRecordPartialTurn) {
-      saveCurrentLiveSession()
+      if (capturedTtsPcm != null && capturedTtsSessionId != null) {
+        persistTurnAudioAndSave(
+          sessionId = capturedTtsSessionId,
+          turnId = interruptedTurnId,
+          pcmBytes = capturedTtsPcm,
+          sampleRateHz = LIVE_TTS_SAMPLE_RATE_HZ,
+        )
+      } else {
+        saveCurrentLiveSession()
+      }
+    } else if (
+      capturedTtsPcm != null &&
+        capturedTtsSessionId != null &&
+        capturedTtsTurnId != null &&
+        _uiState.value.turns.any { it.id == capturedTtsTurnId }
+    ) {
+      persistTurnAudioAndSave(
+        sessionId = capturedTtsSessionId,
+        turnId = capturedTtsTurnId,
+        pcmBytes = capturedTtsPcm,
+        sampleRateHz = LIVE_TTS_SAMPLE_RATE_HZ,
+      )
     }
   }
 
@@ -770,7 +817,7 @@ constructor(
     val model = latestKnownModel ?: return
     if (isStoppingAsr) return
     val preStopAttachment = captureVisualAttachment()
-    stopAsrForTurnSubmission { spokenText ->
+    stopAsrForTurnSubmission { spokenText, spokenAudioPcm16 ->
       val trimmed = spokenText.trim()
       if (trimmed.isNotEmpty()) {
         val finalAttachment =
@@ -786,6 +833,8 @@ constructor(
           userText = trimmed,
           capturedBitmap = finalAttachment?.first,
           visionSource = finalAttachment?.second ?: LiveChatVisionAttachmentSource.NONE,
+          userAudioPcm16 = spokenAudioPcm16,
+          userAudioSampleRateHz = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
         )
       } else if (_uiState.value.isLiveSessionActive) {
         _uiState.update { it.copy(phase = LiveChatPhase.LISTENING) }
@@ -819,12 +868,15 @@ constructor(
     userText: String,
     capturedBitmap: Bitmap? = null,
     visionSource: LiveChatVisionAttachmentSource = LiveChatVisionAttachmentSource.NONE,
+    userAudioPcm16: ByteArray? = null,
+    userAudioSampleRateHz: Int = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
   ) {
     latestKnownModel = model
     val turnEpoch = sessionEpoch.incrementAndGet()
     if (currentSessionStartTimestampMs == 0L) {
       currentSessionStartTimestampMs = System.currentTimeMillis()
     }
+    val turnSessionId = currentSessionIdInternal
     val initialSource =
       if (visionSource != LiveChatVisionAttachmentSource.NONE) {
         visionSource
@@ -844,6 +896,8 @@ constructor(
     val turnThumbnail =
       initialCapturedFrame?.let { createTurnThumbnail(it) }
     val userTurnId = UUID.randomUUID().toString()
+    val assistantTurnId = UUID.randomUUID().toString()
+    activeRunAssistantTurnId = assistantTurnId
     val userTurn =
       LiveChatTurn(
         id = userTurnId,
@@ -867,7 +921,26 @@ constructor(
     }
     onRunningStateChangedCallback(true)
 
-    startStreamingTts()
+    if (userAudioPcm16 != null && userAudioPcm16.size >= 2) {
+      persistTurnAudioAndSave(
+        sessionId = turnSessionId,
+        turnId = userTurnId,
+        pcmBytes = userAudioPcm16,
+        sampleRateHz = userAudioSampleRateHz,
+      )
+    } else {
+      saveCurrentLiveSession()
+    }
+    if (turnThumbnail != null) {
+      persistTurnImageAndSave(
+        sessionId = turnSessionId,
+        turnId = userTurnId,
+        bitmap = turnThumbnail,
+        visionSource = initialSource,
+      )
+    }
+
+    startStreamingTts(captureSessionId = turnSessionId, captureTurnId = assistantTurnId)
 
     // Restart echo-cancelled ASR listening immediately so the user can interrupt even while the AI
     // is thinking or speaking.
@@ -1021,12 +1094,18 @@ constructor(
                   consumedTtsChars = rawUntrimmed.length
                 }
                 finishStreamingTts()
+                if (activeRunAssistantTurnId == assistantTurnId) {
+                  activeRunAssistantTurnId = null
+                }
+                val pendingAudio = pendingTurnAudioById.remove(assistantTurnId)
                 val assistantTurn =
                   if (rawResponse.isNotEmpty()) {
                     LiveChatTurn(
-                      id = UUID.randomUUID().toString(),
+                      id = assistantTurnId,
                       isUser = false,
                       text = rawResponse,
+                      audioFilePath = pendingAudio?.first,
+                      audioSampleRateHz = pendingAudio?.second ?: 0,
                     )
                   } else {
                     null
@@ -1152,6 +1231,23 @@ constructor(
 
   fun resetLiveSession(model: Model? = latestKnownModel, startListeningIfActive: Boolean = true) {
     sessionEpoch.incrementAndGet()
+    val previousSessionId = currentSessionIdInternal
+    val previousTurnId = activeTtsCaptureTurnId
+    val capturedLeftoverAudio =
+      if (previousTurnId != null && _uiState.value.turns.any { it.id == previousTurnId }) {
+        ttsPcmClipBuffer.consume()
+      } else {
+        null
+      }
+    if (capturedLeftoverAudio != null && previousTurnId != null) {
+      persistTurnAudioAndSave(
+        sessionId = previousSessionId,
+        turnId = previousTurnId,
+        pcmBytes = capturedLeftoverAudio,
+        sampleRateHz = LIVE_TTS_SAMPLE_RATE_HZ,
+      )
+    }
+    activeRunAssistantTurnId = null
     activeInferenceJob?.cancel()
     activeInferenceJob = null
     activePrewarmJob?.cancel()
@@ -1272,12 +1368,30 @@ constructor(
     prepareTtsEngineIfEvicted()
   }
 
+  suspend fun loadHistoryImage(path: String?): Bitmap? =
+    withContext(ioDispatcher) { historyMediaStore.loadImage(path) }
+
+  suspend fun loadHistoryAudio(path: String?): ByteArray? =
+    withContext(ioDispatcher) { historyMediaStore.loadPcmAudio(path) }
+
+  fun toggleHistoryAudioReplay(turnId: String, text: String) {
+    replayHistoryTurnSpeech(turnId = turnId, rawText = text)
+  }
+
+  fun stopHistoryAudioReplay() {
+    stopHistorySpeechReplay()
+  }
+
   override fun onCleared() {
     super.onCleared()
     screenShareController.unregisterCallbacks()
     if (_uiState.value.isScreenShareEnabled) {
       screenShareController.stopScreenShare()
     }
+    LiveChatEchoCancellationBridge.setProcessedPcm16Listener(null)
+    pcmAudioPlayer.setAudioWrittenListener(null)
+    voiceClipRecorder.reset()
+    ttsPcmClipBuffer.clear()
     cancelAsrListening()
     cancelActiveInferenceAndTts(markInterrupted = false)
     releaseTtsAudioAfterStop()
@@ -1313,6 +1427,7 @@ constructor(
     source: LiveChatVisionAttachmentSource,
   ) {
     val lazyThumb = createTurnThumbnail(bitmap) ?: return
+    val sessionId = currentSessionIdInternal
     _uiState.update { current ->
       val updatedTurns =
         current.turns.map { turn ->
@@ -1324,6 +1439,12 @@ constructor(
         }
       current.copy(turns = trimOldTurnThumbnails(updatedTurns))
     }
+    persistTurnImageAndSave(
+      sessionId = sessionId,
+      turnId = turnId,
+      bitmap = lazyThumb,
+      visionSource = source,
+    )
   }
 
   private fun createTurnThumbnail(bitmap: Bitmap): Bitmap? {

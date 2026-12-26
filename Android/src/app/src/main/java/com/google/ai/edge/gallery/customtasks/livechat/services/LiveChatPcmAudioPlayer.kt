@@ -189,6 +189,12 @@ internal constructor(
   private var isRecoveryBuffering: Boolean = false
   private var underrunRecoveryCount: Int = 0
   private var recoveryTargetBytes: Int = recoveryPrebufferBytes
+  @Volatile private var audioWrittenListener: ((ByteArray, Int) -> Unit)? = null
+
+  /** Registers an optional observer invoked as 24 kHz mono PCM16 slices are written to hardware. */
+  fun setAudioWrittenListener(listener: ((ByteArray, Int) -> Unit)?) {
+    audioWrittenListener = listener
+  }
 
   private fun resetPrebufferStateLocked() {
     cumulativeFramesWritten = 0L
@@ -654,6 +660,7 @@ internal constructor(
               }
             val delaySamples16k = ((queuedFrames24k * 2L) / 3L).toInt()
             pushEchoReference(aecSlice, written, delaySamples16k)
+            audioWrittenListener?.invoke(aecSlice, written)
 
             offset += written
             totalWritten += written.toLong()
