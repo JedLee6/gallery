@@ -115,6 +115,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
+import com.google.ai.edge.gallery.customtasks.livechat.views.buildLiveRecognizingAnnotatedText
+import com.google.ai.edge.gallery.customtasks.livechat.views.rememberLiveSpeechInlineContent
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepStatus
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateMode
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
@@ -787,7 +790,10 @@ private fun LiveTranslateConversationContent(
 
           if (uiState.liveTranscript.isNotBlank()) {
             item(key = "live_partial_transcript") {
-              LiveTranscriptDraftCard(text = uiState.liveTranscript)
+              LiveTranscriptDraftCard(
+                text = uiState.liveTranscript,
+                silenceEndpointStatus = uiState.silenceEndpointStatus,
+              )
             }
           }
         }
@@ -934,7 +940,23 @@ private fun LiveTranslateTurnCard(
 }
 
 @Composable
-private fun LiveTranscriptDraftCard(text: String) {
+private fun LiveTranscriptDraftCard(
+  text: String,
+  silenceEndpointStatus: SilenceEndpointStatus,
+) {
+  val inlineContent =
+    rememberLiveSpeechInlineContent(
+      status = silenceEndpointStatus,
+      indicatorColor = MaterialTheme.colorScheme.primary,
+      pillBackgroundColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+      pillBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+    )
+  val annotatedText =
+    buildLiveRecognizingAnnotatedText(
+      text = text,
+      isStreaming = true,
+      status = silenceEndpointStatus,
+    )
   Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
     Text(
       text = stringResource(R.string.livetranslate_status_listening),
@@ -943,7 +965,8 @@ private fun LiveTranscriptDraftCard(text: String) {
     )
     Spacer(modifier = Modifier.height(4.dp))
     Text(
-      text = text,
+      text = annotatedText,
+      inlineContent = inlineContent,
       fontSize = 19.sp,
       lineHeight = 26.sp,
       color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),

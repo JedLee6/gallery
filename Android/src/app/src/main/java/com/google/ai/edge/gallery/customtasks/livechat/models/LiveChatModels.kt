@@ -135,6 +135,7 @@ data class LiveChatUiState(
   val latestScreenCapturePreview: Bitmap? = null,
   val lastScreenCapturedAtMs: Long = 0L,
   val liveTranscript: String = "",
+  val silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
   val assistantDialogue: String = "",
   val activeSpokenText: String = "",
   val activeSpokenWordIndex: Int? = null,

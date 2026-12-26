@@ -24,6 +24,7 @@ import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStep
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepKind
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepStatus
+import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.defaultMainLanguage
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.localeTagToLanguage
@@ -121,6 +122,7 @@ data class LiveTranslateUiState(
   val isEchoCancellationActive: Boolean = false,
   val phase: LiveTranslatePhase = LiveTranslatePhase.WARMING,
   val liveTranscript: String = "",
+  val silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
   val audioLevel: Float = 0f,
   val turns: List<LiveTranslateTurn> = emptyList(),
   val asrReadiness: SpeechEngineReadiness = SpeechEngineReadiness.WARMING,

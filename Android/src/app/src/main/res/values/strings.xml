@@ -2615,4 +2615,6 @@
   <string name="offline_lens_49_langs_badge" translatable="true" description="Informational badge indicating PP-OCRv6 tiny supports 49 languages. [CHAR_LIMIT=30]">49 langs (Auto)</string>
   <string name="offline_lens_preparing_ocr_named" translatable="true" description="Status while the selected OCR model prepares. [CHAR_LIMIT=50]">Preparing %1$s…</string>
   <string name="offline_lens_selected_chars_summary" translatable="true" description="Summary pill showing selected character count. [CHAR_LIMIT=35]">%1$d chars selected</string>
+  <string name="live_speech_recognizing_cd" translatable="true" description="Accessibility label for the inline spinner shown while speech recognition is active. [CHAR_LIMIT=35]">Recognizing speech</string>
+  <string name="live_speech_countdown_cd" translatable="true" description="Accessibility label for the inline quiet-voice countdown pill shown before sending speech to AI. [CHAR_LIMIT=35]">Sending in %1$s</string>
 </resources>

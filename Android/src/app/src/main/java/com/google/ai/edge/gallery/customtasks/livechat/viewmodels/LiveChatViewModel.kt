@@ -32,6 +32,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPreferencesStore
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatScreenShareHelper
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
+import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
@@ -635,6 +636,7 @@ constructor(
         isEchoCancellationActive = false,
         phase = LiveChatPhase.PAUSED,
         liveTranscript = "",
+        silenceEndpointStatus = SilenceEndpointStatus(),
         audioLevel = 0f,
       )
     }
@@ -671,10 +673,17 @@ constructor(
     cancelActiveInferenceAndTts(markInterrupted = true)
     val nowMs = android.os.SystemClock.elapsedRealtime()
     val transcriptChanged = silenceEndpointDetector.onUserTranscriptUpdated(newlySpokenText, nowMs)
+    val endpointStatus =
+      silenceEndpointDetector.status(
+        hasPendingTranscript = newlySpokenText.isNotBlank(),
+        isFinalizingAsr = isStoppingAsr,
+        nowMs = nowMs,
+      )
     _uiState.update {
       it.copy(
         phase = LiveChatPhase.LISTENING,
         liveTranscript = newlySpokenText,
+        silenceEndpointStatus = endpointStatus,
       )
     }
     if (transcriptChanged || silenceSubmitJob?.isActive != true) {
@@ -1171,6 +1180,7 @@ constructor(
         isWaitingForFirstToken = false,
         assistantDialogue = "",
         liveTranscript = "",
+        silenceEndpointStatus = SilenceEndpointStatus(),
         turns = emptyList(),
         errorMessage = null,
         phase = if (keepActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED,

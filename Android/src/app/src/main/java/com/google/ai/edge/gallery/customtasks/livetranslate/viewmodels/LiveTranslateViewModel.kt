@@ -22,6 +22,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
+import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSessionController
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
 import com.google.ai.edge.gallery.customtasks.livechat.services.POST_TTS_ECHO_TAIL_MS
@@ -349,6 +350,7 @@ constructor(
         isEchoCancellationActive = false,
         phase = LiveTranslatePhase.PAUSED,
         liveTranscript = "",
+        silenceEndpointStatus = SilenceEndpointStatus(),
         audioLevel = 0f,
       )
     }
@@ -387,10 +389,17 @@ constructor(
     cancelActiveInferenceAndTts(markInterrupted = true)
     val nowMs = SystemClock.elapsedRealtime()
     val changed = silenceEndpointDetector.onUserTranscriptUpdated(newlySpokenText, nowMs)
+    val endpointStatus =
+      silenceEndpointDetector.status(
+        hasPendingTranscript = newlySpokenText.isNotBlank(),
+        isFinalizingAsr = isStoppingAsr,
+        nowMs = nowMs,
+      )
     _uiState.update {
       it.copy(
         phase = LiveTranslatePhase.LISTENING,
         liveTranscript = newlySpokenText,
+        silenceEndpointStatus = endpointStatus,
       )
     }
     if (changed || silenceSubmitJob?.isActive != true) {
@@ -707,7 +716,14 @@ constructor(
     lastSpeakerSide = null
     synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
     LiveChatEchoCancellationBridge.resetAll()
-    _uiState.update { it.copy(turns = emptyList(), liveTranscript = "", errorMessage = null) }
+    _uiState.update {
+      it.copy(
+        turns = emptyList(),
+        liveTranscript = "",
+        silenceEndpointStatus = SilenceEndpointStatus(),
+        errorMessage = null,
+      )
+    }
     if (_uiState.value.isSessionListening) {
       restartAsrCleanly()
     }

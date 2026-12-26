@@ -151,6 +151,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHigh
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVisionAttachmentSource
+import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livechat.models.liveChatInitSteps
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
@@ -553,6 +554,7 @@ fun LiveChatScreen(
                         ),
                       overCamera = isCameraActive,
                       isStreaming = true,
+                      silenceEndpointStatus = uiState.silenceEndpointStatus,
                     )
                   }
                 }
@@ -901,6 +903,7 @@ private fun LiveChatTranscriptBubble(
   turn: LiveChatTurn,
   overCamera: Boolean,
   isStreaming: Boolean = false,
+  silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
   activeSpokenText: String = "",
   activeSpokenWordIndex: Int? = null,
   activeSpokenWordCharRange: IntRange? = null,
@@ -1100,15 +1103,47 @@ private fun LiveChatTranscriptBubble(
             } else {
               LocalTextSelectionColors.current
             }
-          CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-            SelectionContainer {
-              Text(
-                text = displayAnnotated,
-                style = MaterialTheme.typography.bodyMedium,
-                color = contentColor,
-                onTextLayout = { textLayoutResult = it },
-                modifier = Modifier.onGloballyPositioned { textCoordinates = it },
+          val inlineContent =
+            if (isUser && isStreaming) {
+              rememberLiveSpeechInlineContent(
+                status = silenceEndpointStatus,
+                indicatorColor = contentColor,
+                pillBackgroundColor = contentColor.copy(alpha = 0.14f),
+                pillBorderColor = contentColor.copy(alpha = 0.35f),
               )
+            } else {
+              emptyMap()
+            }
+          val renderedAnnotatedText =
+            if (isUser && isStreaming) {
+              buildLiveRecognizingAnnotatedText(
+                text = turn.text,
+                isStreaming = true,
+                status = silenceEndpointStatus,
+              )
+            } else {
+              displayAnnotated
+            }
+          if (isUser && isStreaming) {
+            Text(
+              text = renderedAnnotatedText,
+              inlineContent = inlineContent,
+              style = MaterialTheme.typography.bodyMedium,
+              color = contentColor,
+              onTextLayout = { textLayoutResult = it },
+              modifier = Modifier.onGloballyPositioned { textCoordinates = it },
+            )
+          } else {
+            CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+              SelectionContainer {
+                Text(
+                  text = displayAnnotated,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = contentColor,
+                  onTextLayout = { textLayoutResult = it },
+                  modifier = Modifier.onGloballyPositioned { textCoordinates = it },
+                )
+              }
             }
           }
         }

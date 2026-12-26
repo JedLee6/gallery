@@ -161,4 +161,43 @@ class LiveChatSilenceEndpointDetectorTest {
     assertFalse(detector.onAudioAmplitude(level = 0.03f, hasPendingTranscript = true, nowMs = 13_200L))
     assertEquals(0L, detector.remainingDelayMs(nowMs = 14_250L))
   }
+
+  @Test
+  fun status_transitionsBetweenRecognizingQuietCountdownAndFinalizing() {
+    val detector =
+      LiveChatSilenceEndpointDetector(
+        silenceThresholdMs = 1_250L,
+        recognizingToCountdownGraceMs = 180L,
+      )
+
+    // Without pending transcript, indicator is NONE.
+    val idleStatus =
+      detector.status(hasPendingTranscript = false, isFinalizingAsr = false, nowMs = 1_000L)
+    assertEquals(LiveSpeechEndpointUiPhase.NONE, idleStatus.phase)
+
+    // Immediately upon transcript update, indicator starts in RECOGNIZING.
+    assertTrue(detector.onUserTranscriptUpdated("hello", nowMs = 1_000L))
+    val initialRecognizing =
+      detector.status(hasPendingTranscript = true, isFinalizingAsr = false, nowMs = 1_050L)
+    assertEquals(LiveSpeechEndpointUiPhase.RECOGNIZING, initialRecognizing.phase)
+
+    // Active vocal amplitude keeps it in RECOGNIZING.
+    detector.onAudioAmplitude(level = 0.45f, hasPendingTranscript = true, nowMs = 1_200L)
+    val activeVoice =
+      detector.status(hasPendingTranscript = true, isFinalizingAsr = false, nowMs = 1_250L)
+    assertEquals(LiveSpeechEndpointUiPhase.RECOGNIZING, activeVoice.phase)
+
+    // Once voice goes quiet past graceMs, indicator switches to QUIET_COUNTDOWN with remaining ms.
+    detector.onAudioAmplitude(level = 0.02f, hasPendingTranscript = true, nowMs = 1_300L)
+    val countdown =
+      detector.status(hasPendingTranscript = true, isFinalizingAsr = false, nowMs = 1_500L)
+    assertEquals(LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN, countdown.phase)
+    assertEquals(750L, countdown.remainingMs)
+    assertEquals(1_250L, countdown.totalMs)
+
+    // When ASR begins finalizing the utterance on timeout/send, indicator switches back to RECOGNIZING.
+    val finalizing =
+      detector.status(hasPendingTranscript = true, isFinalizingAsr = true, nowMs = 2_250L)
+    assertEquals(LiveSpeechEndpointUiPhase.RECOGNIZING, finalizing.phase)
+  }
 }

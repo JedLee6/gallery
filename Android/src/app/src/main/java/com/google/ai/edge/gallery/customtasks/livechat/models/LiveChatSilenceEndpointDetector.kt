@@ -16,6 +16,27 @@
 
 package com.google.ai.edge.gallery.customtasks.livechat.models
 
+/** Visual phase of the live ASR utterance endpointing indicator shown at the end of draft text. */
+enum class LiveSpeechEndpointUiPhase {
+  /** No live recognizing text / indicator hidden. */
+  NONE,
+
+  /** Speech or ASR processing is active; show a loading spinner at the end of recognizing text. */
+  RECOGNIZING,
+
+  /**
+   * Voice is quiet and counting down the 1.25 s silence timeout before sending the utterance to AI.
+   */
+  QUIET_COUNTDOWN,
+}
+
+/** Snapshot of the live ASR silence-endpointing state for Live Chat and Live Translate UI. */
+data class SilenceEndpointStatus(
+  val phase: LiveSpeechEndpointUiPhase = LiveSpeechEndpointUiPhase.NONE,
+  val remainingMs: Long = 0L,
+  val totalMs: Long = LiveChatSilenceEndpointDetector.DEFAULT_SILENCE_SUBMIT_DELAY_MS,
+)
+
 /**
  * Tracks speech transcript progression and calibrated microphone energy to detect when a Live Chat
  * user has stopped speaking for [silenceThresholdMs] so the utterance can be automatically sent as
@@ -28,11 +49,13 @@ internal class LiveChatSilenceEndpointDetector(
   private val sustainedVoiceFramesRequired: Int = DEFAULT_SUSTAINED_VOICE_FRAMES_REQUIRED,
   private val maxAmplitudeExtensionAfterTranscriptMs: Long =
     DEFAULT_MAX_AMPLITUDE_EXTENSION_AFTER_TRANSCRIPT_MS,
+  private val recognizingToCountdownGraceMs: Long = DEFAULT_RECOGNIZING_TO_COUNTDOWN_GRACE_MS,
 ) {
   private val lock = Any()
   private var lastNormalizedTranscript: String = ""
   private var lastTranscriptChangeMs: Long = 0L
   private var lastSpeechActivityMs: Long = 0L
+  private var lastVoiceFrameMs: Long = 0L
   private var ambientNoiseFloor: Float = 0f
   private var consecutiveVoiceFrames: Int = 0
 
@@ -42,6 +65,7 @@ internal class LiveChatSilenceEndpointDetector(
       lastNormalizedTranscript = ""
       lastTranscriptChangeMs = 0L
       lastSpeechActivityMs = 0L
+      lastVoiceFrameMs = 0L
       consecutiveVoiceFrames = 0
     }
   }
@@ -64,6 +88,7 @@ internal class LiveChatSilenceEndpointDetector(
       lastNormalizedTranscript = normalized
       lastTranscriptChangeMs = nowMs
       lastSpeechActivityMs = nowMs
+      lastVoiceFrameMs = nowMs
       consecutiveVoiceFrames = 0
       return true
     }
@@ -93,6 +118,9 @@ internal class LiveChatSilenceEndpointDetector(
         val withinTranscriptExtensionWindow =
           lastTranscriptChangeMs > 0L &&
             (nowMs - lastTranscriptChangeMs) <= maxAmplitudeExtensionAfterTranscriptMs
+        if (withinTranscriptExtensionWindow) {
+          lastVoiceFrameMs = nowMs
+        }
         if (
           consecutiveVoiceFrames >= sustainedVoiceFramesRequired && withinTranscriptExtensionWindow
         ) {
@@ -120,11 +148,62 @@ internal class LiveChatSilenceEndpointDetector(
     }
   }
 
+  /**
+   * Computes the current [SilenceEndpointStatus] for UI display:
+   * - [LiveSpeechEndpointUiPhase.NONE] when no draft transcript exists.
+   * - [LiveSpeechEndpointUiPhase.RECOGNIZING] while ASR is finalizing or vocal activity/text
+   *   updates occurred within [recognizingToCountdownGraceMs].
+   * - [LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN] once quiet voice begins ticking down to 0.
+   */
+  fun status(
+    hasPendingTranscript: Boolean,
+    isFinalizingAsr: Boolean,
+    nowMs: Long,
+  ): SilenceEndpointStatus {
+    if (!hasPendingTranscript) {
+      return SilenceEndpointStatus(
+        phase = LiveSpeechEndpointUiPhase.NONE,
+        remainingMs = 0L,
+        totalMs = silenceThresholdMs,
+      )
+    }
+    synchronized(lock) {
+      if (isFinalizingAsr || lastSpeechActivityMs <= 0L) {
+        return SilenceEndpointStatus(
+          phase = LiveSpeechEndpointUiPhase.RECOGNIZING,
+          remainingMs = silenceThresholdMs,
+          totalMs = silenceThresholdMs,
+        )
+      }
+      val elapsedSinceSpeech = (nowMs - lastSpeechActivityMs).coerceAtLeast(0L)
+      val remaining = (silenceThresholdMs - elapsedSinceSpeech).coerceAtLeast(0L)
+      val recentVoiceOrTranscript =
+        consecutiveVoiceFrames > 0 ||
+          (lastVoiceFrameMs > 0L && (nowMs - lastVoiceFrameMs) < recognizingToCountdownGraceMs) ||
+          (lastTranscriptChangeMs > 0L &&
+            (nowMs - lastTranscriptChangeMs) < recognizingToCountdownGraceMs)
+      return if (recentVoiceOrTranscript || elapsedSinceSpeech < recognizingToCountdownGraceMs) {
+        SilenceEndpointStatus(
+          phase = LiveSpeechEndpointUiPhase.RECOGNIZING,
+          remainingMs = remaining,
+          totalMs = silenceThresholdMs,
+        )
+      } else {
+        SilenceEndpointStatus(
+          phase = LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN,
+          remainingMs = remaining,
+          totalMs = silenceThresholdMs,
+        )
+      }
+    }
+  }
+
   private fun normalizeTranscript(text: String): String =
     text.trim().replace(WHITESPACE_REGEX, " ")
 
   companion object {
     const val DEFAULT_SILENCE_SUBMIT_DELAY_MS = 1_250L
+    const val DEFAULT_RECOGNIZING_TO_COUNTDOWN_GRACE_MS = 180L
     const val DEFAULT_MIN_VOICE_AMPLITUDE_THRESHOLD = 0.18f
     const val DEFAULT_NOISE_FLOOR_MARGIN = 0.10f
     const val DEFAULT_SUSTAINED_VOICE_FRAMES_REQUIRED = 2
