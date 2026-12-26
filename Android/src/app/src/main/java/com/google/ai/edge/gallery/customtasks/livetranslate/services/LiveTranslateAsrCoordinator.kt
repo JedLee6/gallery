@@ -194,7 +194,6 @@ internal fun LiveTranslateViewModel.startContinuousAsrListening(clearTranscript:
     confirmedAsrTranscript = ""
     latestRawAsrTranscript = ""
     dispatchedUtteranceWordCount = 0
-    synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.clear() }
     voiceClipRecorder.reset()
     silenceEndpointDetector.reset()
     silenceSubmitJob?.cancel()
@@ -392,7 +391,7 @@ private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(
       val state = uiState.value
       val isMidUtteranceLiveTranslation =
         state.isRecordingAsr &&
-          synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.isNotEmpty() } &&
+          ttsGroupTracker.hasTurns(currentActiveUtteranceGroupId) &&
           !state.isSpeakingTts
       val isBusy =
         !isMidUtteranceLiveTranslation &&
@@ -509,7 +508,7 @@ private fun LiveTranslateViewModel.applyNewUserTranscript(
   }
   val hasLiveRemainingOrStreaming =
     remainingUserText.isNotBlank() ||
-      synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.isNotEmpty() }
+      ttsGroupTracker.hasTurns(currentActiveUtteranceGroupId)
   val endpointStatus =
     silenceEndpointDetector.status(
       hasPendingTranscript = remainingUserText.isNotBlank(),
@@ -542,8 +541,7 @@ internal fun LiveTranslateViewModel.scheduleSilenceAutoSubmit() {
       while (true) {
         val nowMs = SystemClock.elapsedRealtime()
         val state = uiState.value
-        val hasBatchWaiting =
-          synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.isNotEmpty() }
+        val hasBatchWaiting = ttsGroupTracker.hasTurns(currentActiveUtteranceGroupId)
         val hasPendingWork = state.liveTranscript.isNotBlank() || hasBatchWaiting
         if (
           state.isSessionListening &&
@@ -578,8 +576,7 @@ internal fun LiveTranslateViewModel.scheduleSilenceAutoSubmit() {
         delay(remainingMs.coerceAtMost(SILENCE_AMPLITUDE_POLL_INTERVAL_MS))
       }
       val state = uiState.value
-      val hasBatchWaiting =
-        synchronized(activeUtteranceTurnIds) { activeUtteranceTurnIds.isNotEmpty() }
+      val hasBatchWaiting = ttsGroupTracker.hasTurns(currentActiveUtteranceGroupId)
       if (
         state.isSessionListening &&
           state.isRecordingAsr &&

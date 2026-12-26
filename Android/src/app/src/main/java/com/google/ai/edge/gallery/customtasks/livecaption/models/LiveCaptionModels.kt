@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.customtasks.livecaption.models
 
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranslationPromptHelper
+import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.SpeechEngineError
@@ -55,7 +56,7 @@ enum class LiveCaptionDisplayMode {
   TRANSLATED_ONLY,
 }
 
-/** One committed live caption block with optional AI translation state. */
+/** One committed live caption block with optional AI translation and recorded playback audio. */
 data class LiveCaptionEntry(
   val id: String,
   val sourceText: String,
@@ -63,7 +64,24 @@ data class LiveCaptionEntry(
   val isTranslating: Boolean = false,
   val translationError: String? = null,
   val timestampMs: Long = 0L,
+  val audioFilePath: String? = null,
+  val audioSampleRateHz: Int = 0,
+  val utteranceGroupId: Long = 0L,
 )
+
+/** Summary and entries of an auto-saved or active Audio Live Caption session for History display. */
+data class LiveCaptionHistorySession(
+  val sessionId: String,
+  val title: String,
+  val startTimestampMs: Long,
+  val targetLanguage: Language = Language.LANGUAGE_ENGLISH,
+  val translationEnabled: Boolean = false,
+  val entries: List<LiveCaptionEntry>,
+  val isActiveSession: Boolean = false,
+) {
+  val entryCount: Int
+    get() = entries.size
+}
 
 /** Full reactive UI & overlay state for Audio Live Caption. */
 data class LiveCaptionUiState(
@@ -85,7 +103,12 @@ data class LiveCaptionUiState(
   val hasRecordAudioPermission: Boolean = false,
   val hasOverlayPermission: Boolean = false,
   val entries: List<LiveCaptionEntry> = emptyList(),
+  val activeUtteranceGroupId: Long = 1L,
   val liveOriginalText: String = "",
+  val liveConfirmedText: String = "",
+  val liveInterimText: String = "",
+  val silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
+  val historySessions: List<LiveCaptionHistorySession> = emptyList(),
   val displayMode: LiveCaptionDisplayMode = LiveCaptionDisplayMode.BILINGUAL,
   val overlayOpacity: Float = DEFAULT_OVERLAY_OPACITY,
   val fontSize: LiveCaptionFontSize = LiveCaptionFontSize.MEDIUM,

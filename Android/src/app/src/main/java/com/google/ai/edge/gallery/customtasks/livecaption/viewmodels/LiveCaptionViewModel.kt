@@ -75,4 +75,10 @@ constructor(
   }
 
   fun clearCaptions() = sessionManager.clearCaptions()
+
+  suspend fun loadHistoryAudio(path: String?): ByteArray? = sessionManager.loadHistoryAudio(path)
+
+  fun deleteHistorySession(sessionId: String) = sessionManager.deleteHistorySession(sessionId)
+
+  fun clearAllHistory() = sessionManager.clearAllHistory()
 }

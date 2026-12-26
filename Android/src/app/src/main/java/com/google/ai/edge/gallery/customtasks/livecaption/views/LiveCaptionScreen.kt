@@ -30,6 +30,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,6 +56,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -92,6 +98,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,9 +108,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -117,6 +127,12 @@ import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionFont
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiState
 import com.google.ai.edge.gallery.customtasks.livecaption.services.LiveCaptionForegroundService
 import com.google.ai.edge.gallery.customtasks.livecaption.viewmodels.LiveCaptionViewModel
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
+import com.google.ai.edge.gallery.customtasks.livechat.views.LIVE_ASR_COUNTDOWN_INLINE_ID
+import com.google.ai.edge.gallery.customtasks.livechat.views.LIVE_ASR_LOADING_INLINE_ID
+import com.google.ai.edge.gallery.customtasks.livechat.views.formatSilenceCountdownSeconds
+import com.google.ai.edge.gallery.customtasks.livechat.views.rememberLiveSpeechInlineContent
+import com.google.ai.edge.gallery.customtasks.livechat.views.resolveStreamingEndpointPhase
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPORTED_LANGUAGES
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.getLanguageName
@@ -228,10 +244,38 @@ fun LiveCaptionScreen(
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
 
-  LaunchedEffect(uiState.entries.size, uiState.liveOriginalText) {
-    val itemCount = uiState.entries.size + if (uiState.liveOriginalText.isNotBlank()) 1 else 0
-    if (itemCount > 0) {
-      listState.animateScrollToItem(itemCount - 1)
+  val hasActiveLiveAudio =
+    uiState.liveOriginalText.isNotBlank() ||
+      uiState.liveConfirmedText.isNotBlank() ||
+      uiState.liveInterimText.isNotBlank() ||
+      (uiState.isCapturing && !uiState.isPaused && uiState.audioLevel >= 0.05f)
+
+  val cards =
+    remember(
+      uiState.entries,
+      uiState.activeUtteranceGroupId,
+      uiState.liveOriginalText,
+      hasActiveLiveAudio,
+    ) {
+      buildLiveCaptionCards(
+        entries = uiState.entries,
+        activeUtteranceGroupId = uiState.activeUtteranceGroupId,
+        hasActiveLiveAudio = hasActiveLiveAudio,
+      )
+    }
+
+  val isAtBottom by remember {
+    derivedStateOf {
+      val info = listState.layoutInfo
+      if (info.totalItemsCount == 0) true
+      else (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 2
+    }
+  }
+
+  val lastCardTxKey = cards.lastOrNull()?.entries?.joinToString("|") { "${it.translatedText}:${it.isTranslating}" }.orEmpty()
+  LaunchedEffect(cards.size, lastCardTxKey, uiState.liveOriginalText, hasActiveLiveAudio) {
+    if (cards.isNotEmpty() && isAtBottom) {
+      listState.animateScrollToItem(cards.size - 1)
     }
   }
 
@@ -343,38 +387,31 @@ fun LiveCaptionScreen(
     }
 
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-      if (uiState.entries.isEmpty() && uiState.liveOriginalText.isBlank()) {
+      if (cards.isEmpty()) {
         EmptyCaptionPlaceholder(modifier = Modifier.align(Alignment.Center).padding(28.dp))
       } else {
         LazyColumn(
           state = listState,
           contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
           modifier = Modifier.fillMaxSize(),
         ) {
-          itemsIndexed(items = uiState.entries, key = { _, entry -> entry.id }) { _, entry ->
-            LiveCaptionEntryCard(
-              entry = entry,
-              showTranslation =
-                uiState.translationEnabled ||
-                  entry.translatedText.isNotBlank() ||
-                  entry.isTranslating,
-            )
-          }
-          if (uiState.liveOriginalText.isNotBlank()) {
-            item(key = "live_tail") {
-              Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Text(
-                  text = uiState.liveOriginalText,
-                  style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
-                  color = MaterialTheme.colorScheme.onSecondaryContainer,
-                  modifier = Modifier.padding(12.dp),
-                )
-              }
+          itemsIndexed(items = cards, key = { _, card -> card.cardId }) { _, card ->
+            var isVisible by remember(card.cardId) { mutableStateOf(false) }
+            LaunchedEffect(card.cardId) { isVisible = true }
+            androidx.compose.animation.AnimatedVisibility(
+              visible = isVisible,
+              enter =
+                fadeIn(animationSpec = tween(220)) +
+                  slideInVertically(animationSpec = tween(240)) { it / 4 } +
+                  expandVertically(animationSpec = tween(220)),
+              modifier = Modifier.animateItem(),
+            ) {
+              LiveCaptionUtteranceCard(
+                card = card,
+                uiState = uiState,
+                hasActiveLiveAudio = hasActiveLiveAudio,
+              )
             }
           }
         }
@@ -450,6 +487,7 @@ private fun SetupAndControlsCard(
 ) {
   var showAsrLangMenu by remember { mutableStateOf(false) }
   var showAiModelMenu by remember { mutableStateOf(false) }
+  var showDisplayModeMenu by remember { mutableStateOf(false) }
   val statusDotColor =
     speechEngineStatusDotColor(uiState.asrReadiness, MaterialTheme.colorScheme)
 
@@ -867,26 +905,58 @@ private fun SetupAndControlsCard(
                 )
               }
             }
-            if (uiState.translationEnabled) {
-              Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                LiveCaptionDisplayMode.entries.forEach { mode ->
-                  val labelRes =
-                    when (mode) {
-                      LiveCaptionDisplayMode.BILINGUAL -> R.string.livecaption_mode_bilingual
-                      LiveCaptionDisplayMode.ORIGINAL_ONLY -> R.string.livecaption_mode_original
-                      LiveCaptionDisplayMode.TRANSLATED_ONLY -> R.string.livecaption_mode_translated
-                    }
-                  FilterChip(
-                    selected = uiState.displayMode == mode,
-                    onClick = { onDisplayModeSelected(mode) },
-                    label = { Text(stringResource(labelRes), style = MaterialTheme.typography.labelSmall) },
-                  )
-                }
+          }
+        }
+      }
+
+      // Prominent Text display style button always available on start page (synced with floating window).
+      val displayModeLabelRes =
+        when (uiState.displayMode) {
+          LiveCaptionDisplayMode.BILINGUAL -> R.string.livecaption_mode_bilingual
+          LiveCaptionDisplayMode.ORIGINAL_ONLY -> R.string.livecaption_mode_original
+          LiveCaptionDisplayMode.TRANSLATED_ONLY -> R.string.livecaption_mode_translated
+        }
+      Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+          onClick = { showDisplayModeMenu = true },
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text =
+              "${stringResource(R.string.livecaption_display_mode_label)}: ${stringResource(displayModeLabelRes)}",
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.weight(1f),
+          )
+          Icon(
+            imageVector = Icons.Rounded.ExpandMore,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+        DropdownMenu(
+          expanded = showDisplayModeMenu,
+          onDismissRequest = { showDisplayModeMenu = false },
+        ) {
+          LiveCaptionDisplayMode.entries.forEach { mode ->
+            val labelRes =
+              when (mode) {
+                LiveCaptionDisplayMode.BILINGUAL -> R.string.livecaption_mode_bilingual
+                LiveCaptionDisplayMode.ORIGINAL_ONLY -> R.string.livecaption_mode_original
+                LiveCaptionDisplayMode.TRANSLATED_ONLY -> R.string.livecaption_mode_translated
               }
-            }
+            DropdownMenuItem(
+              text = { Text(stringResource(labelRes)) },
+              trailingIcon = {
+                if (uiState.displayMode == mode) {
+                  Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+              },
+              onClick = {
+                showDisplayModeMenu = false
+                onDisplayModeSelected(mode)
+              },
+            )
           }
         }
       }
@@ -989,45 +1059,246 @@ private fun ActiveCaptureBanner(
   }
 }
 
+private data class LiveCaptionUtteranceCardData(
+  val cardId: String,
+  val entries: List<LiveCaptionEntry>,
+  val isLiveActive: Boolean,
+)
+
+private fun buildLiveCaptionCards(
+  entries: List<LiveCaptionEntry>,
+  activeUtteranceGroupId: Long,
+  hasActiveLiveAudio: Boolean,
+): List<LiveCaptionUtteranceCardData> {
+  val grouped = LinkedHashMap<String, MutableList<LiveCaptionEntry>>()
+  for (entry in entries) {
+    val key =
+      if (entry.utteranceGroupId > 0L) "utterance_${entry.utteranceGroupId}"
+      else "entry_${entry.id}"
+    grouped.getOrPut(key) { mutableListOf() }.add(entry)
+  }
+
+  val activeKey = "utterance_$activeUtteranceGroupId"
+  val cards =
+    grouped.entries.map { (key, list) ->
+      LiveCaptionUtteranceCardData(
+        cardId = key,
+        entries = list,
+        isLiveActive = hasActiveLiveAudio && key == activeKey,
+      )
+    }.toMutableList()
+
+  if (hasActiveLiveAudio && cards.none { it.cardId == activeKey }) {
+    cards.add(
+      LiveCaptionUtteranceCardData(
+        cardId = activeKey,
+        entries = emptyList(),
+        isLiveActive = true,
+      )
+    )
+  }
+  return cards
+}
+
 @Composable
-private fun LiveCaptionEntryCard(
-  entry: LiveCaptionEntry,
-  showTranslation: Boolean,
+private fun LiveCaptionUtteranceCard(
+  card: LiveCaptionUtteranceCardData,
+  uiState: LiveCaptionUiState,
+  hasActiveLiveAudio: Boolean,
 ) {
+  val renderOriginal = uiState.displayMode != LiveCaptionDisplayMode.TRANSLATED_ONLY
+  val showTranslation =
+    uiState.translationEnabled ||
+      card.entries.any { it.translatedText.isNotBlank() || it.isTranslating }
+  val renderTranslated =
+    uiState.displayMode != LiveCaptionDisplayMode.ORIGINAL_ONLY &&
+      (showTranslation || uiState.displayMode == LiveCaptionDisplayMode.TRANSLATED_ONLY)
+
+  val confirmedParts =
+    buildList {
+      for (entry in card.entries) {
+        val src = entry.sourceText.trim()
+        if (src.isNotEmpty()) add(src)
+      }
+      if (card.isLiveActive) {
+        val confirmedLive = uiState.liveConfirmedText.trim()
+        if (confirmedLive.isNotEmpty()) add(confirmedLive)
+      }
+    }
+  val confirmedText = confirmedParts.joinToString(" ")
+  val interimText =
+    if (card.isLiveActive) {
+      when {
+        uiState.liveInterimText.isNotBlank() -> uiState.liveInterimText.trim()
+        uiState.liveConfirmedText.isBlank() && uiState.liveOriginalText.isNotBlank() ->
+          uiState.liveOriginalText.trim()
+        else -> ""
+      }
+    } else {
+      ""
+    }
+
+  val isAsrRecognizingForCard =
+    card.isLiveActive &&
+      hasActiveLiveAudio &&
+      uiState.isCapturing &&
+      !uiState.isPaused
+
+  val indicatorColor = MaterialTheme.colorScheme.primary
+  val sourceTextColor = MaterialTheme.colorScheme.onSurface
+  val interimColor = sourceTextColor.copy(alpha = 0.65f)
+  val waitingLabel = stringResource(R.string.livetranslate_status_listening)
+
+  val inlineContent =
+    rememberLiveSpeechInlineContent(
+      status = uiState.silenceEndpointStatus,
+      indicatorColor = indicatorColor,
+      pillBackgroundColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+      pillBorderColor = indicatorColor.copy(alpha = 0.45f),
+    )
+  val endpointPhase =
+    resolveStreamingEndpointPhase(
+      isStreaming = isAsrRecognizingForCard,
+      status = uiState.silenceEndpointStatus,
+    )
+
+  val annotatedOriginal =
+    remember(
+      confirmedText,
+      interimText,
+      endpointPhase,
+      uiState.silenceEndpointStatus.remainingMs,
+      sourceTextColor,
+      interimColor,
+      waitingLabel,
+    ) {
+      buildAnnotatedString {
+        if (confirmedText.isNotEmpty()) {
+          withStyle(SpanStyle(color = sourceTextColor)) {
+            append(confirmedText)
+          }
+        }
+        if (interimText.isNotEmpty()) {
+          if (confirmedText.isNotEmpty()) append(" ")
+          withStyle(SpanStyle(color = interimColor, fontStyle = FontStyle.Italic)) {
+            append(interimText)
+          }
+        }
+        when (endpointPhase) {
+          LiveSpeechEndpointUiPhase.NONE -> Unit
+          LiveSpeechEndpointUiPhase.RECOGNIZING -> {
+            if (length == 0) {
+              withStyle(SpanStyle(color = interimColor, fontStyle = FontStyle.Italic)) {
+                append(waitingLabel)
+              }
+            }
+            append(" ")
+            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
+          }
+          LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN -> {
+            append(" ")
+            val countdown =
+              formatSilenceCountdownSeconds(uiState.silenceEndpointStatus.remainingMs)
+            appendInlineContent(id = LIVE_ASR_COUNTDOWN_INLINE_ID, alternateText = "($countdown)")
+          }
+        }
+      }
+    }
+
+  val combinedTranslation =
+    remember(card.entries) {
+      card.entries
+        .mapNotNull { it.translatedText.trim().takeIf { tx -> tx.isNotEmpty() } }
+        .joinToString(" ")
+    }
+  val isCardTranslating = card.entries.any { it.isTranslating }
+  val showTranslationLoading =
+    renderTranslated &&
+      showTranslation &&
+      (isAsrRecognizingForCard || isCardTranslating)
+  val translatingLabel = stringResource(R.string.livecaption_translating_label)
+
+  val annotatedTranslation =
+    remember(
+      combinedTranslation,
+      showTranslationLoading,
+      translatingLabel,
+      indicatorColor,
+    ) {
+      buildAnnotatedString {
+        when {
+          combinedTranslation.isNotBlank() -> {
+            withStyle(SpanStyle(color = indicatorColor, fontWeight = FontWeight.Medium)) {
+              append(combinedTranslation)
+            }
+            if (showTranslationLoading) {
+              append(" ")
+              appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
+            }
+          }
+          showTranslationLoading -> {
+            withStyle(SpanStyle(color = indicatorColor.copy(alpha = 0.72f), fontStyle = FontStyle.Italic)) {
+              append(translatingLabel)
+            }
+            append(" ")
+            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
+          }
+        }
+      }
+    }
+
   Surface(
-    shape = RoundedCornerShape(14.dp),
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+    shape = RoundedCornerShape(16.dp),
+    color =
+      if (card.isLiveActive) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.32f)
+      else MaterialTheme.colorScheme.surfaceContainerLow,
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          if (card.isLiveActive) indicatorColor.copy(alpha = 0.45f)
+          else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+      ),
     modifier = Modifier.fillMaxWidth(),
   ) {
-    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      Text(
-        text = entry.sourceText,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurface,
-      )
-      if (showTranslation) {
+    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (renderOriginal && annotatedOriginal.isNotEmpty()) {
+        SelectionContainer {
+          Text(
+            text = annotatedOriginal,
+            inlineContent = inlineContent,
+            style = MaterialTheme.typography.bodyMedium,
+            color = sourceTextColor,
+          )
+        }
+      }
+      if (
+        uiState.displayMode == LiveCaptionDisplayMode.BILINGUAL &&
+          renderOriginal &&
+          annotatedOriginal.isNotEmpty() &&
+          renderTranslated &&
+          annotatedTranslation.isNotEmpty()
+      ) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+      }
+      if (renderTranslated) {
         when {
-          entry.translatedText.isNotBlank() -> {
-            Text(
-              text = entry.translatedText,
-              style = MaterialTheme.typography.bodyMedium,
-              color = MaterialTheme.colorScheme.primary,
-              fontWeight = FontWeight.Medium,
-            )
-          }
-          entry.isTranslating -> {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-              CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(12.dp))
+          annotatedTranslation.isNotEmpty() -> {
+            SelectionContainer {
               Text(
-                text = "…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = annotatedTranslation,
+                inlineContent = inlineContent,
+                style = MaterialTheme.typography.bodyMedium,
+                color = indicatorColor,
               )
             }
+          }
+          uiState.displayMode == LiveCaptionDisplayMode.TRANSLATED_ONLY && !showTranslation -> {
+            Text(
+              text = stringResource(R.string.livecaption_overlay_enable_translation_hint),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
           }
         }
       }

@@ -54,6 +54,7 @@ class PlaybackAudioCaptureController(
   private val scope: CoroutineScope,
   private val ioDispatcher: CoroutineDispatcher,
   private val onAmplitude: (Float) -> Unit,
+  private val onPcmChunk: ((ByteArray, Int, Float) -> Unit)? = null,
   private val onProjectionStoppedBySystem: () -> Unit,
 ) {
   private val pipeLock = Any()
@@ -244,7 +245,9 @@ class PlaybackAudioCaptureController(
           floatScratch[i] = ((hi shl 8) or lo).toShort() / 32768.0f
         }
         val slice = if (sampleCount == floatScratch.size) floatScratch else floatScratch.copyOf(sampleCount)
-        onAmplitude(AsrAmplitudeNormalizer.normalizePcmSamples(slice))
+        val amplitude = AsrAmplitudeNormalizer.normalizePcmSamples(slice)
+        onAmplitude(amplitude)
+        onPcmChunk?.invoke(pcmBuffer, readBytes, amplitude)
 
         val out = synchronized(pipeLock) { activeOutputStream }
         if (out != null) {

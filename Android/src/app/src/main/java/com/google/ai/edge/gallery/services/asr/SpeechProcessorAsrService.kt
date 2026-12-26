@@ -632,6 +632,7 @@ internal constructor(
             showInterim = options.showInterimResults,
             externalAudioSource = options.externalAudioSource,
             enableEchoCancellation = options.enableEchoCancellation,
+            enableContinuousVad = options.enableContinuousVad,
           )
         }
       sessionJob.invokeOnCompletion { session.completion.complete(Unit) }
@@ -657,6 +658,7 @@ internal constructor(
     showInterim: Boolean,
     externalAudioSource: (() -> ParcelFileDescriptor?)? = null,
     enableEchoCancellation: Boolean = false,
+    enableContinuousVad: Boolean = false,
   ) {
     val audioChannel = Channel<FloatArray>(Channel.UNLIMITED)
     val hasError = AtomicBoolean(false)
@@ -681,7 +683,7 @@ internal constructor(
     }
 
     var lastEmittedFinalText = ""
-    val speechVad = if (enableEchoCancellation) SpeechActivityVad() else null
+    val speechVad = if (enableEchoCancellation || enableContinuousVad) SpeechActivityVad() else null
     var pendingStreamPrewarm = false
 
     suspend fun feedMergedChunks(chunks: List<FloatArray>) {

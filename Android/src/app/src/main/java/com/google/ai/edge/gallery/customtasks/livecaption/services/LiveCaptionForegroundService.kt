@@ -146,6 +146,7 @@ class LiveCaptionForegroundService : Service() {
           onTogglePause = { sessionManager.togglePause() },
           onCycleOpacity = { sessionManager.cycleOverlayOpacity() },
           onCycleFontSize = { sessionManager.cycleFontSize() },
+          onDisplayModeSelected = { mode -> sessionManager.setDisplayMode(mode) },
           onStopRequested = {
             serviceScope.launch {
               sessionManager.stopSession()

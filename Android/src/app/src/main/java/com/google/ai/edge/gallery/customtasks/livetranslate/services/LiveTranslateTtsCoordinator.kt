@@ -225,7 +225,7 @@ internal fun LiveTranslateViewModel.startStreamingTts(
   if (!isTtsSpeakingOrInEchoTail()) {
     synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
   }
-  val channel = Channel<LiveTranslateTtsSegment>(capacity = 32)
+  val channel = Channel<LiveTranslateTtsSegment>(capacity = Channel.UNLIMITED)
   val previousPlaybackJob = ttsPlaybackJob
   val previousStopJob = ttsStopJob
   pcmAudioPlayer.setAudioWrittenListener(null)
@@ -455,6 +455,7 @@ private suspend fun LiveTranslateViewModel.playQueuedSegments(
     updateUiState { state ->
       state.copy(
         isSpeakingTts = true,
+        replayingTurnId = segmentTurnId ?: state.replayingTurnId,
         phase = if (state.phase != LiveTranslatePhase.ERROR) LiveTranslatePhase.SPEAKING else state.phase,
       )
     }

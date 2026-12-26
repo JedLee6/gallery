@@ -2545,10 +2545,10 @@
   <string name="livecaption_overlay_settings_title" translatable="true" description="Header for floating caption window settings. [CHAR_LIMIT=40]">Floating window</string>
   <string name="livecaption_opacity_label" translatable="true" description="Slider label for floating window background opacity. [CHAR_LIMIT=32]">Opacity (%1$d%%)</string>
   <string name="livecaption_font_size_label" translatable="true" description="Label for floating window text size selector. [CHAR_LIMIT=25]">Text size</string>
-  <string name="livecaption_display_mode_label" translatable="true" description="Label for floating caption display mode chips. [CHAR_LIMIT=25]">Caption view</string>
-  <string name="livecaption_mode_bilingual" translatable="true" description="Bilingual caption view chip label. [CHAR_LIMIT=20]">Both</string>
-  <string name="livecaption_mode_original" translatable="true" description="Original-only caption view chip label. [CHAR_LIMIT=20]">Original</string>
-  <string name="livecaption_mode_translated" translatable="true" description="Translated-only caption view chip label. [CHAR_LIMIT=20]">Translation</string>
+  <string name="livecaption_display_mode_label" translatable="true" description="Label for floating caption text display style selector. [CHAR_LIMIT=25]">Text display style</string>
+  <string name="livecaption_mode_bilingual" translatable="true" description="Bilingual caption view option label. [CHAR_LIMIT=20]">Bilingual</string>
+  <string name="livecaption_mode_original" translatable="true" description="Original-only caption view option label. [CHAR_LIMIT=20]">Original</string>
+  <string name="livecaption_mode_translated" translatable="true" description="Translated-only caption view option label. [CHAR_LIMIT=20]">Translation</string>
   <string name="livecaption_size_small" translatable="true" description="Small caption font label. [CHAR_LIMIT=12]">Small</string>
   <string name="livecaption_size_medium" translatable="true" description="Medium caption font label. [CHAR_LIMIT=12]">Medium</string>
   <string name="livecaption_size_large" translatable="true" description="Large caption font label. [CHAR_LIMIT=12]">Large</string>
@@ -2575,6 +2575,21 @@
   <string name="livecaption_copied_toast" translatable="true" description="Toast after copying captions to clipboard. [CHAR_LIMIT=35]">Captions copied</string>
   <string name="livecaption_overlay_permission_rationale" translatable="true" description="Message shown when floating overlay permission is missing. [CHAR_LIMIT=140]">Enable &quot;Display over other apps&quot; so Live Caption can float over other apps.</string>
   <string name="livecaption_capture_error_unsupported" translatable="true" description="Error when device or app blocks internal playback capture. [CHAR_LIMIT=160]">Unable to capture device playback audio. Ensure screen sharing was approved and the playing app allows audio capture.</string>
+  <string name="livecaption_history_cd" translatable="true" description="Accessibility label for Live Caption history button. [CHAR_LIMIT=30]">History</string>
+  <string name="livecaption_history_title" translatable="true" description="Title shown at the top of the Audio Live Caption history sheet. [CHAR_LIMIT=35]">History</string>
+  <string name="livecaption_history_empty" translatable="true" description="Empty state message when no saved Live Caption sessions exist. [CHAR_LIMIT=130]">No saved Live Caption sessions yet.\nCaptured captions and audio save automatically.</string>
+  <string name="livecaption_history_untitled" translatable="true" description="Fallback title when a saved Live Caption session has no transcribed text. [CHAR_LIMIT=35]">Untitled captions</string>
+  <string name="livecaption_history_clear_all" translatable="true" description="Button label to delete all saved Live Caption history sessions. [CHAR_LIMIT=20]">Clear all</string>
+  <string name="livecaption_history_clear_confirm_title" translatable="true" description="Confirmation dialog title before clearing all Live Caption history. [CHAR_LIMIT=40]">Clear all history?</string>
+  <string name="livecaption_history_clear_confirm_body" translatable="true" description="Confirmation body text before deleting all saved Live Caption sessions and audio. [CHAR_LIMIT=150]">This will permanently remove all saved Audio Live Caption transcripts and audio recordings.</string>
+  <string name="livecaption_history_delete_cd" translatable="true" description="Content description for deleting a single saved Live Caption session. [CHAR_LIMIT=30]">Delete session</string>
+  <string name="livecaption_history_back_cd" translatable="true" description="Content description for returning from full-page Live Caption history detail view. [CHAR_LIMIT=30]">Back to list</string>
+  <string name="livecaption_history_turns_count" translatable="true" description="Badge showing count of transcribed caption entries in a saved session. [CHAR_LIMIT=25]">%1$d captions</string>
+  <string name="livecaption_history_original_label" translatable="true" description="Section label above transcribed original text in Live Caption history detail. [CHAR_LIMIT=25]">Transcribed</string>
+  <string name="livecaption_history_translated_label" translatable="true" description="Section label above translated text in Live Caption history detail. [CHAR_LIMIT=25]">Translated</string>
+  <string name="livecaption_overlay_translation_empty_hint" translatable="true" description="Placeholder in bottom translated pane of bilingual floating overlay before first translation. [CHAR_LIMIT=60]">Translations will appear here</string>
+  <string name="livecaption_overlay_enable_translation_hint" translatable="true" description="Hint in floating window when translation pane is visible without AI translation enabled. [CHAR_LIMIT=70]">Select an AI model and enable translation to translate</string>
+  <string name="livecaption_translating_label" translatable="true" description="Short loading status shown while caption text is being translated. [CHAR_LIMIT=30]">Translating…</string>
 
   <!-- Text to Speech -->
   <string name="tts_feature_task_title" translatable="true" description="Title of the Text to Speech task shown on the home screen. [CHAR_LIMIT=25]">Text to Speech</string>

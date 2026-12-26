@@ -26,8 +26,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -259,6 +261,7 @@ fun LiveTranslateScreen(
           }
         },
         onReplayTurn = { turn -> viewModel.replayTurnTranslation(turn) },
+        onReplayTurns = { turns -> viewModel.replayUtteranceTurns(turns) },
         onToggleExpand = { turnId -> viewModel.toggleTurnExpanded(turnId) },
       )
     }
@@ -691,6 +694,7 @@ private fun LiveTranslateConversationContent(
   onOpenModeSheet: () -> Unit,
   onToggleListening: () -> Unit,
   onReplayTurn: (LiveTranslateTurn) -> Unit,
+  onReplayTurns: (List<LiveTranslateTurn>) -> Unit,
   onToggleExpand: (String) -> Unit,
 ) {
   val listState = rememberLazyListState()
@@ -701,9 +705,10 @@ private fun LiveTranslateConversationContent(
       uiState.liveInterimTranscript.isNotBlank() ||
       uiState.liveTranscript.isNotBlank()
 
-  val activeBlock =
+  val cards =
     remember(
       uiState.turns,
+      uiState.activeUtteranceGroupId,
       uiState.isTranslationEnabled,
       uiState.theirLanguage,
       uiState.yourLanguage,
@@ -713,25 +718,24 @@ private fun LiveTranslateConversationContent(
       uiState.liveTranscript,
       hasLiveSpeech,
     ) {
-      buildActiveFocalBlock(
+      buildUtteranceCards(
         uiState = uiState,
         hasLiveSpeech = hasLiveSpeech,
       )
     }
 
-  val hasFocalStage =
-    activeBlock.turns.isNotEmpty() || hasLiveSpeech
-  val totalItems =
-    activeBlock.earlierTurns.size + if (hasFocalStage) 1 else 0
+  val totalItems = cards.size
   val isAtBottom by remember {
     derivedStateOf {
       val info = listState.layoutInfo
       if (info.totalItemsCount == 0) true
-      else (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 1
+      else (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 2
     }
   }
 
-  LaunchedEffect(totalItems, activeBlock.turns.lastOrNull()?.translatedText, hasLiveSpeech) {
+  val lastCard = cards.lastOrNull()
+  val lastTranslationKey = lastCard?.turns?.joinToString("|") { "${it.translatedText}:${it.isTranslating}" }.orEmpty()
+  LaunchedEffect(totalItems, lastTranslationKey, uiState.liveTranscript, hasLiveSpeech) {
     if (totalItems > 0 && isAtBottom) {
       listState.animateScrollToItem(totalItems - 1)
     }
@@ -836,9 +840,9 @@ private fun LiveTranslateConversationContent(
       }
     }
 
-    // Main viewport showing earlier turn history above and full-height focal split view below.
+    // Main viewport showing chronological utterance cards inserted at the bottom like Live Chat.
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-      if (!hasFocalStage && activeBlock.earlierTurns.isEmpty()) {
+      if (cards.isEmpty()) {
         val hintText =
           when {
             !uiState.isTranslationEnabled ->
@@ -870,28 +874,26 @@ private fun LiveTranslateConversationContent(
       } else {
         LazyColumn(
           state = listState,
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
           modifier = Modifier.fillMaxSize(),
         ) {
-          items(items = activeBlock.earlierTurns, key = { it.id }) { turn ->
-            LiveTranslateTurnCard(
-              turn = turn,
-              isPlayingTts = uiState.replayingTurnId == turn.id && uiState.isSpeakingTts,
-              onReplayClick = { onReplayTurn(turn) },
-              onToggleExpand = { onToggleExpand(turn.id) },
-            )
-            HorizontalDivider(color = LIVE_TRANSLATE_DIVIDER)
-          }
-
-          if (hasFocalStage) {
-            item(key = "active_focal_stage") {
-              LiveTranslateActiveFocalStage(
+          items(items = cards, key = { it.cardId }) { card ->
+            var isVisible by remember(card.cardId) { mutableStateOf(false) }
+            LaunchedEffect(card.cardId) { isVisible = true }
+            androidx.compose.animation.AnimatedVisibility(
+              visible = isVisible,
+              enter =
+                fadeIn(animationSpec = tween(220)) +
+                  slideInVertically(animationSpec = tween(240)) { it / 4 } +
+                  expandVertically(animationSpec = tween(220)),
+              modifier = Modifier.animateItem(),
+            ) {
+              LiveTranslateUtteranceCard(
+                card = card,
                 uiState = uiState,
-                focalTurns = activeBlock.turns,
-                sourceLanguage = activeBlock.sourceLanguage,
-                targetLanguage = activeBlock.targetLanguage,
                 hasLiveSpeech = hasLiveSpeech,
-                onReplayTurn = onReplayTurn,
-                modifier = Modifier.fillParentMaxHeight(),
+                onReplayTurns = onReplayTurns,
               )
             }
           }
@@ -933,112 +935,115 @@ private fun LiveTranslateConversationContent(
   }
 }
 
-private data class ActiveFocalBlock(
-  val earlierTurns: List<LiveTranslateTurn>,
+private data class LiveTranslateUtteranceCardData(
+  val cardId: String,
+  val utteranceGroupId: Long,
   val turns: List<LiveTranslateTurn>,
   val sourceLanguage: Language,
   val targetLanguage: Language,
+  val isLiveActive: Boolean,
 )
 
-private fun buildActiveFocalBlock(
+private fun buildUtteranceCards(
   uiState: LiveTranslateUiState,
   hasLiveSpeech: Boolean,
-): ActiveFocalBlock {
-  val turns = uiState.turns
-  if (!uiState.isTranslationEnabled) {
-    // Live Transcribe mode combines trailing transcription-only turns plus active speech.
-    val trailingStart =
-      turns.indexOfLast { !it.isTranscriptionOnly && it.translatedText.isNotBlank() } + 1
-    val earlier = if (trailingStart > 0) turns.subList(0, trailingStart) else emptyList()
-    val active = turns.subList(trailingStart, turns.size)
-    val srcLang =
-      if (uiState.isSingleLocaleAsr || !uiState.mode.isTwoWay) {
-        uiState.activeListeningLanguage
-      } else {
-        active.lastOrNull()?.sourceLanguage ?: uiState.theirLanguage
-      }
-    val tgtLang =
-      if (srcLang == uiState.theirLanguage) uiState.yourLanguage else uiState.theirLanguage
-    return ActiveFocalBlock(
-      earlierTurns = earlier,
-      turns = active,
-      sourceLanguage = srcLang,
-      targetLanguage = tgtLang,
-    )
+): List<LiveTranslateUtteranceCardData> {
+  val grouped = LinkedHashMap<String, MutableList<LiveTranslateTurn>>()
+  for (turn in uiState.turns) {
+    val key =
+      if (turn.utteranceGroupId > 0L) "utterance_${turn.utteranceGroupId}"
+      else "turn_${turn.id}"
+    grouped.getOrPut(key) { mutableListOf() }.add(turn)
   }
 
-  val liveDirection =
-    if (hasLiveSpeech && uiState.liveTranscript.isNotBlank()) {
-      LiveTranslateLanguageHelper.resolveDirection(
-        utterance = uiState.liveTranscript,
-        theirLanguage = uiState.theirLanguage,
-        yourLanguage = uiState.yourLanguage,
-        mode = uiState.mode,
-        singleLocaleActiveSide =
-          if (uiState.isSingleLocaleAsr) uiState.activeListeningSide else null,
-        lastSpeakerSide = turns.lastOrNull()?.speakerSide,
+  val activeKey = "utterance_${uiState.activeUtteranceGroupId}"
+  val result =
+    grouped.entries.map { (key, groupTurns) ->
+      val first = groupTurns.first()
+      LiveTranslateUtteranceCardData(
+        cardId = key,
+        utteranceGroupId = first.utteranceGroupId,
+        turns = groupTurns,
+        sourceLanguage = first.sourceLanguage,
+        targetLanguage = first.targetLanguage,
+        isLiveActive = hasLiveSpeech && key == activeKey,
       )
-    } else {
-      null
-    }
+    }.toMutableList()
 
-  val lastTurn = turns.lastOrNull()
-  if (lastTurn == null || (liveDirection != null && liveDirection.speakerSide != lastTurn.speakerSide)) {
-    val src = liveDirection?.sourceLanguage ?: uiState.theirLanguage
-    val tgt = liveDirection?.targetLanguage ?: uiState.yourLanguage
-    return ActiveFocalBlock(
-      earlierTurns = turns,
-      turns = emptyList(),
-      sourceLanguage = src,
-      targetLanguage = tgt,
+  if (hasLiveSpeech && result.none { it.cardId == activeKey }) {
+    val liveDirection =
+      if (!uiState.isTranslationEnabled) {
+        val src =
+          if (uiState.isSingleLocaleAsr || !uiState.mode.isTwoWay) {
+            uiState.activeListeningLanguage
+          } else {
+            uiState.theirLanguage
+          }
+        val tgt = if (src == uiState.theirLanguage) uiState.yourLanguage else uiState.theirLanguage
+        src to tgt
+      } else {
+        val resolved =
+          LiveTranslateLanguageHelper.resolveDirection(
+            utterance = uiState.liveTranscript.ifBlank { uiState.liveConfirmedTranscript },
+            theirLanguage = uiState.theirLanguage,
+            yourLanguage = uiState.yourLanguage,
+            mode = uiState.mode,
+            singleLocaleActiveSide =
+              if (uiState.isSingleLocaleAsr) uiState.activeListeningSide else null,
+            lastSpeakerSide = uiState.turns.lastOrNull()?.speakerSide,
+          )
+        resolved.sourceLanguage to resolved.targetLanguage
+      }
+    result.add(
+      LiveTranslateUtteranceCardData(
+        cardId = activeKey,
+        utteranceGroupId = uiState.activeUtteranceGroupId,
+        turns = emptyList(),
+        sourceLanguage = liveDirection.first,
+        targetLanguage = liveDirection.second,
+        isLiveActive = true,
+      )
     )
   }
-
-  val activeSide = lastTurn.speakerSide
-  val trailingStart =
-    turns.indexOfLast { it.speakerSide != activeSide || it.isTranscriptionOnly } + 1
-  return ActiveFocalBlock(
-    earlierTurns = if (trailingStart > 0) turns.subList(0, trailingStart) else emptyList(),
-    turns = turns.subList(trailingStart, turns.size),
-    sourceLanguage = lastTurn.sourceLanguage,
-    targetLanguage = lastTurn.targetLanguage,
-  )
+  return result
 }
 
 @Composable
-private fun LiveTranslateActiveFocalStage(
+private fun LiveTranslateUtteranceCard(
+  card: LiveTranslateUtteranceCardData,
   uiState: LiveTranslateUiState,
-  focalTurns: List<LiveTranslateTurn>,
-  sourceLanguage: Language,
-  targetLanguage: Language,
   hasLiveSpeech: Boolean,
-  onReplayTurn: (LiveTranslateTurn) -> Unit,
-  modifier: Modifier = Modifier,
+  onReplayTurns: (List<LiveTranslateTurn>) -> Unit,
 ) {
-  var isSourceExpanded by remember { mutableStateOf(false) }
-  val sourceScrollState = rememberScrollState()
-  val translationScrollState = rememberScrollState()
+  var isExpanded by remember(card.cardId) { mutableStateOf(true) }
 
   val finishedParts =
     buildList {
-      for (turn in focalTurns) {
+      for (turn in card.turns) {
         val text = turn.sourceText.trim()
         if (text.isNotEmpty()) add(text)
       }
-      val confirmedLive = uiState.liveConfirmedTranscript.trim()
-      if (confirmedLive.isNotEmpty()) add(confirmedLive)
+      if (card.isLiveActive) {
+        val confirmedLive = uiState.liveConfirmedTranscript.trim()
+        if (confirmedLive.isNotEmpty()) add(confirmedLive)
+      }
     }
   val finishedSourceText = finishedParts.joinToString(" ")
   val interimSourceText =
-    when {
-      uiState.liveInterimTranscript.isNotBlank() -> uiState.liveInterimTranscript.trim()
-      uiState.liveConfirmedTranscript.isBlank() && uiState.liveTranscript.isNotBlank() ->
-        uiState.liveTranscript.trim()
-      else -> ""
+    if (card.isLiveActive) {
+      when {
+        uiState.liveInterimTranscript.isNotBlank() -> uiState.liveInterimTranscript.trim()
+        uiState.liveConfirmedTranscript.isBlank() && uiState.liveTranscript.isNotBlank() ->
+          uiState.liveTranscript.trim()
+        else -> ""
+      }
+    } else {
+      ""
     }
 
-  val showIndicator =
-    hasLiveSpeech &&
+  val showAsrIndicator =
+    card.isLiveActive &&
+      hasLiveSpeech &&
       uiState.isSessionListening &&
       (uiState.phase == LiveTranslatePhase.LISTENING ||
         uiState.silenceEndpointStatus.phase != LiveSpeechEndpointUiPhase.NONE)
@@ -1052,7 +1057,7 @@ private fun LiveTranslateActiveFocalStage(
     )
   val endpointPhase =
     resolveStreamingEndpointPhase(
-      isStreaming = showIndicator,
+      isStreaming = showAsrIndicator,
       status = uiState.silenceEndpointStatus,
     )
 
@@ -1081,7 +1086,7 @@ private fun LiveTranslateActiveFocalStage(
           LiveSpeechEndpointUiPhase.NONE -> Unit
           LiveSpeechEndpointUiPhase.RECOGNIZING -> {
             append(" ")
-            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "…")
+            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
           }
           LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN -> {
             append(" ")
@@ -1093,16 +1098,10 @@ private fun LiveTranslateActiveFocalStage(
       }
     }
 
-  LaunchedEffect(annotatedSourceText.text, sourceScrollState.maxValue) {
-    if (sourceScrollState.maxValue > 0) {
-      sourceScrollState.animateScrollTo(sourceScrollState.maxValue)
-    }
-  }
-
-  val replayTurn =
-    remember(focalTurns) { focalTurns.lastOrNull { it.translatedText.isNotBlank() } }
+  val speakableTurns = remember(card.turns) { card.turns.filter { it.translatedText.isNotBlank() } }
+  val speakableIds = remember(speakableTurns) { speakableTurns.map { it.id }.toSet() }
   val isPlayingTts =
-    replayTurn != null && uiState.replayingTurnId == replayTurn.id && uiState.isSpeakingTts
+    uiState.isSpeakingTts && uiState.replayingTurnId != null && uiState.replayingTurnId in speakableIds
   val replayCd =
     stringResource(
       if (isPlayingTts) R.string.livetranslate_stop_playback_cd
@@ -1110,17 +1109,57 @@ private fun LiveTranslateActiveFocalStage(
     )
   val expandCd = stringResource(R.string.livetranslate_expand_cd)
 
-  val sourceFontSize = 20.sp
-  val sourceLineHeight = 27.sp
-  val fourLineMaxHeight = with(LocalDensity.current) { (sourceLineHeight * 4).toDp() } + 4.dp
+  val combinedTranslation =
+    remember(card.turns) {
+      card.turns
+        .mapNotNull { it.translatedText.trim().takeIf { txt -> txt.isNotEmpty() } }
+        .joinToString(" ")
+    }
+  val showTranslationSection =
+    uiState.isTranslationEnabled &&
+      (card.isLiveActive || !card.turns.all { it.isTranscriptionOnly && it.translatedText.isBlank() })
+  val showTranslationLoading =
+    showTranslationSection &&
+      (showAsrIndicator || card.turns.any { it.isTranslating })
+  val translatingPlaceholder = stringResource(R.string.livetranslate_status_translating)
+  val annotatedTranslationText =
+    remember(combinedTranslation, showTranslationLoading, translatingPlaceholder) {
+      buildAnnotatedString {
+        when {
+          combinedTranslation.isNotBlank() -> {
+            withStyle(SpanStyle(color = LIVE_TRANSLATE_WHITE)) {
+              append(combinedTranslation)
+            }
+            if (showTranslationLoading) {
+              append(" ")
+              appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
+            }
+          }
+          showTranslationLoading -> {
+            withStyle(SpanStyle(color = LIVE_TRANSLATE_GREY, fontStyle = FontStyle.Italic)) {
+              append(translatingPlaceholder)
+            }
+            append(" ")
+            appendInlineContent(id = LIVE_ASR_LOADING_INLINE_ID, alternateText = "")
+          }
+        }
+      }
+    }
 
   Surface(
     color = LIVE_TRANSLATE_CARD_SURFACE,
-    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-    modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp),
+    shape = RoundedCornerShape(20.dp),
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          if (card.isLiveActive) LIVE_TRANSLATE_ACCENT.copy(alpha = 0.45f)
+          else LIVE_TRANSLATE_DIVIDER,
+      ),
+    modifier = Modifier.fillMaxWidth(),
   ) {
     Column(
-      modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1128,25 +1167,25 @@ private fun LiveTranslateActiveFocalStage(
       ) {
         Text(
           text =
-            if (uiState.isTranslationEnabled) {
-              "${getLanguageName(sourceLanguage)} \u2192 ${getLanguageName(targetLanguage)}"
-            } else {
+            if (!showTranslationSection) {
               stringResource(
                 R.string.livetranslate_transcribe_header,
-                getLanguageName(sourceLanguage),
+                getLanguageName(card.sourceLanguage),
               )
+            } else {
+              "${getLanguageName(card.sourceLanguage)} \u2192 ${getLanguageName(card.targetLanguage)}"
             },
           style = MaterialTheme.typography.titleSmall,
-          color = LIVE_TRANSLATE_MUTED,
+          color = if (card.isLiveActive) LIVE_TRANSLATE_ACCENT else LIVE_TRANSLATE_MUTED,
           modifier = Modifier.weight(1f),
         )
-        if (uiState.isTranslationEnabled) {
+        if (showTranslationSection) {
           Surface(
-            onClick = { replayTurn?.let(onReplayTurn) },
-            enabled = replayTurn != null,
+            onClick = { onReplayTurns(card.turns) },
+            enabled = speakableTurns.isNotEmpty(),
             shape = CircleShape,
             color = LIVE_TRANSLATE_CHIP_BG,
-            modifier = Modifier.size(36.dp),
+            modifier = Modifier.size(34.dp),
           ) {
             Box(contentAlignment = Alignment.Center) {
               Icon(
@@ -1156,120 +1195,63 @@ private fun LiveTranslateActiveFocalStage(
                 tint =
                   when {
                     isPlayingTts -> LIVE_TRANSLATE_ACCENT
-                    replayTurn != null -> LIVE_TRANSLATE_WHITE
+                    speakableTurns.isNotEmpty() -> LIVE_TRANSLATE_WHITE
                     else -> LIVE_TRANSLATE_GREY.copy(alpha = 0.45f)
                   },
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(18.dp),
               )
             }
           }
-          Spacer(modifier = Modifier.width(8.dp))
-          Surface(
-            onClick = { isSourceExpanded = !isSourceExpanded },
-            shape = CircleShape,
-            color = LIVE_TRANSLATE_CHIP_BG,
-            modifier = Modifier.size(36.dp),
-          ) {
-            Box(contentAlignment = Alignment.Center) {
-              Icon(
-                imageVector =
-                  if (isSourceExpanded) Icons.Rounded.KeyboardArrowUp
-                  else Icons.Rounded.KeyboardArrowDown,
-                contentDescription = expandCd,
-                tint = LIVE_TRANSLATE_WHITE,
-                modifier = Modifier.size(22.dp),
-              )
-            }
+          Spacer(modifier = Modifier.width(6.dp))
+        }
+        Surface(
+          onClick = { isExpanded = !isExpanded },
+          shape = CircleShape,
+          color = LIVE_TRANSLATE_CHIP_BG,
+          modifier = Modifier.size(34.dp),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector =
+                if (isExpanded) Icons.Rounded.KeyboardArrowUp
+                else Icons.Rounded.KeyboardArrowDown,
+              contentDescription = expandCd,
+              tint = LIVE_TRANSLATE_WHITE,
+              modifier = Modifier.size(20.dp),
+            )
           }
         }
       }
 
-      Spacer(modifier = Modifier.height(10.dp))
+      Spacer(modifier = Modifier.height(8.dp))
 
-      if (!uiState.isTranslationEnabled) {
-        // Live Transcribe mode: full space shows finished text in white + transcribing in grey.
-        Box(
-          modifier =
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(sourceScrollState)
-        ) {
-          SelectionContainer {
-            Text(
-              text = annotatedSourceText,
-              inlineContent = inlineContent,
-              fontSize = 23.sp,
-              lineHeight = 32.sp,
-              color = LIVE_TRANSLATE_WHITE,
-            )
-          }
-        }
-      } else {
-        // Source pane folded into 4 lines (unless toggled expanded), scrolling smoothly to latest.
-        Box(
-          modifier =
-            Modifier.fillMaxWidth()
-              .then(
-                if (isSourceExpanded) {
-                  Modifier.weight(0.42f, fill = false)
-                } else {
-                  Modifier.heightIn(max = fourLineMaxHeight)
-                }
-              )
-              .verticalScroll(sourceScrollState)
-        ) {
-          SelectionContainer {
-            Text(
-              text = annotatedSourceText,
-              inlineContent = inlineContent,
-              fontSize = sourceFontSize,
-              lineHeight = sourceLineHeight,
-              color = LIVE_TRANSLATE_WHITE,
-            )
-          }
-        }
+      SelectionContainer {
+        Text(
+          text = annotatedSourceText,
+          inlineContent = inlineContent,
+          fontSize = if (showTranslationSection) 18.sp else 21.sp,
+          lineHeight = if (showTranslationSection) 25.sp else 29.sp,
+          color = LIVE_TRANSLATE_WHITE,
+          maxLines = if (isExpanded) Int.MAX_VALUE else 4,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
 
-        Spacer(modifier = Modifier.height(12.dp))
+      if (showTranslationSection && annotatedTranslationText.isNotEmpty()) {
+        Spacer(modifier = Modifier.height(10.dp))
         HorizontalDivider(color = LIVE_TRANSLATE_DIVIDER, thickness = 1.dp)
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        val combinedTranslation =
-          remember(focalTurns) {
-            focalTurns
-              .mapNotNull { it.translatedText.trim().takeIf { txt -> txt.isNotEmpty() } }
-              .joinToString(" ")
-          }
-        val isTranslatingNow = focalTurns.any { it.isTranslating }
-
-        LaunchedEffect(combinedTranslation, translationScrollState.maxValue) {
-          if (translationScrollState.maxValue > 0) {
-            translationScrollState.animateScrollTo(translationScrollState.maxValue)
-          }
-        }
-
-        // Translated text fills all remaining vertical space and auto-scrolls to bottom.
-        Box(
-          modifier =
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(translationScrollState)
-        ) {
-          when {
-            combinedTranslation.isNotBlank() -> {
-              SelectionContainer {
-                Text(
-                  text = combinedTranslation,
-                  fontSize = 25.sp,
-                  lineHeight = 34.sp,
-                  color = LIVE_TRANSLATE_WHITE,
-                )
-              }
-            }
-            isTranslatingNow -> {
-              Text(
-                text = stringResource(R.string.livetranslate_status_translating),
-                fontSize = 24.sp,
-                fontStyle = FontStyle.Italic,
-                color = LIVE_TRANSLATE_GREY,
-              )
-            }
-          }
+        SelectionContainer {
+          Text(
+            text = annotatedTranslationText,
+            inlineContent = inlineContent,
+            fontSize = 22.sp,
+            lineHeight = 30.sp,
+            color = LIVE_TRANSLATE_WHITE,
+            maxLines = if (isExpanded) Int.MAX_VALUE else 4,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
     }

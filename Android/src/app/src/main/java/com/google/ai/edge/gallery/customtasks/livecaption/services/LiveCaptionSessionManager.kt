@@ -22,6 +22,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -33,11 +34,17 @@ import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionPhas
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionTranscriptTracker
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionTranslationPromptHelper
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiState
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVoiceClipRecorder
+import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.splitConfirmedAndInterim
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.asrRecordingErrorCause
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.defaultMainLanguage
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.mapEngineLocalesToLanguages
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
+import com.google.ai.edge.gallery.data.ChatSessionRepository
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.SpeechEngineError
 import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
@@ -64,6 +71,8 @@ import com.google.ai.edge.gallery.services.asr.AsrUnavailabilityReason
 import com.google.ai.edge.litertlm.Contents
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -83,20 +92,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 private const val TAG = "AGLiveCaptionMgr"
-private const val PAUSE_COMMIT_DELAY_MS = 950L
+private const val SILENCE_TICK_INTERVAL_MS = 50L
 private const val ASR_RESTART_DELAY_MS = 200L
 private const val MAX_STORED_CAPTION_ENTRIES = 200
 
 /**
  * Process-scoped coordinator owning Audio Live Caption playback capture, continuous ASR streaming,
- * pause-based subtitle segmentation, optional AI translation queue, and overlay UI state so
- * captioning continues smoothly when the user switches apps.
+ * live sentence-by-sentence segmentation + 1.25s quiet-voice endpointing, streaming AI translation,
+ * auto-saved history + audio clip recording, and overlay UI state.
  */
 @Singleton
 class LiveCaptionSessionManager
@@ -106,14 +117,27 @@ constructor(
   private val asrServiceProvider: AsrServiceProvider,
   private val asrSettingsRepository: AsrSettingsRepository,
   private val speechSelectionUseCase: SpeechSelectionUseCase,
-  @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+  internal val chatSessionRepository: ChatSessionRepository,
+  internal val historyMediaStore: LiveCaptionHistoryMediaStore,
+  @param:IoDispatcher internal val ioDispatcher: CoroutineDispatcher,
   @param:DefaultDispatcher private val inferenceDispatcher: CoroutineDispatcher,
 ) {
-  private val sessionScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+  internal val sessionScope = CoroutineScope(SupervisorJob() + ioDispatcher)
   private val transcriptTracker = LiveCaptionTranscriptTracker()
+  private val silenceEndpointDetector = LiveChatSilenceEndpointDetector()
+  private val audioClipRecorder = LiveChatVoiceClipRecorder()
   private val sessionEpoch = AtomicLong(0L)
+  private val utteranceGroupCounter = AtomicLong(1L)
+  @Volatile private var activeUtteranceGroupId: Long = 1L
+  private val activeSegmentDispatchedWords = AtomicInteger(0)
 
-  private val _uiState =
+  internal val sessionSaveMutex = Mutex()
+  internal val deletedSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+  internal val pendingAudioByEntryId = ConcurrentHashMap<String, Pair<String, Int>>()
+  @Volatile internal var currentSessionIdInternal: String = UUID.randomUUID().toString()
+  @Volatile internal var currentSessionStartTimestampMs: Long = 0L
+
+  internal val _uiState =
     MutableStateFlow(
       LiveCaptionUiState(
         targetLanguage = defaultMainLanguage(),
@@ -130,6 +154,7 @@ constructor(
 
   private var activeAsrService: AsrService? = null
   private var prepareAsrJob: Job? = null
+  internal var historyObserverJob: Job? = null
   private var captureController: PlaybackAudioCaptureController? = null
   private var asrLoopJob: Job? = null
   private var amplitudeJob: Job? = null
@@ -140,6 +165,7 @@ constructor(
   init {
     refreshPermissions()
     syncAsrEngineMetadata()
+    observeLiveCaptionHistorySessions()
     sessionScope.launch {
       asrSettingsRepository.selectedModelId.collect {
         syncAsrEngineMetadata()
@@ -302,16 +328,47 @@ constructor(
 
   fun setDisplayMode(mode: LiveCaptionDisplayMode) {
     _uiState.update { it.copy(displayMode = mode) }
+    val state = _uiState.value
+    if (
+      mode == LiveCaptionDisplayMode.TRANSLATED_ONLY &&
+        !state.translationEnabled &&
+        state.selectedAiModel != null
+    ) {
+      onTranslationEnabledChanged(true)
+    }
   }
 
   fun setFloatingWindowVisible(visible: Boolean) {
     _uiState.update { it.copy(isFloatingWindowVisible = visible) }
   }
 
+  suspend fun loadHistoryAudio(path: String?): ByteArray? =
+    withContext(ioDispatcher) { historyMediaStore.loadPcmAudio(path) }
+
+  fun deleteHistorySession(sessionId: String) = deleteCaptionHistorySession(sessionId)
+
+  fun clearAllHistory() = clearAllCaptionHistorySessions()
+
   fun clearCaptions() {
     transcriptTracker.resetForNewSegment()
+    silenceEndpointDetector.reset()
+    audioClipRecorder.reset()
+    activeSegmentDispatchedWords.set(0)
+    val nextGroup = allocateNextUtteranceGroup()
+    if (!isRunning) {
+      currentSessionIdInternal = UUID.randomUUID().toString()
+      currentSessionStartTimestampMs = 0L
+      pendingAudioByEntryId.clear()
+    }
     _uiState.update {
-      it.copy(entries = emptyList(), liveOriginalText = "")
+      it.copy(
+        entries = emptyList(),
+        activeUtteranceGroupId = nextGroup,
+        liveOriginalText = "",
+        liveConfirmedText = "",
+        liveInterimText = "",
+        silenceEndpointStatus = SilenceEndpointStatus(),
+      )
     }
   }
 
@@ -359,16 +416,39 @@ constructor(
     val epoch = sessionEpoch.incrementAndGet()
     stopInternalResources()
     transcriptTracker.resetForNewSegment()
+    silenceEndpointDetector.reset()
+    audioClipRecorder.reset()
+    activeSegmentDispatchedWords.set(0)
+    pendingAudioByEntryId.clear()
+    currentSessionIdInternal = UUID.randomUUID().toString()
+    currentSessionStartTimestampMs = System.currentTimeMillis()
+    val nextGroup = allocateNextUtteranceGroup()
     _uiState.update {
       it.copy(
         phase = LiveCaptionPhase.PREPARING,
         isPaused = false,
         isFloatingWindowVisible = true,
         audioLevel = 0f,
+        entries = emptyList(),
+        activeUtteranceGroupId = nextGroup,
         liveOriginalText = "",
+        liveConfirmedText = "",
+        liveInterimText = "",
+        silenceEndpointStatus = SilenceEndpointStatus(),
         errorMessage = null,
         speechEngineError = null,
       )
+    }
+
+    val currentState = _uiState.value
+    val modelToPrepare = currentState.selectedAiModel
+    if (
+      currentState.translationEnabled &&
+        modelToPrepare != null &&
+        (modelToPrepare.initStatusFlow.value is Model.InitializationStatus.Idle ||
+          modelToPrepare.initStatusFlow.value is Model.InitializationStatus.Failed)
+    ) {
+      onInitializeAiModelCallback(modelToPrepare)
     }
 
     val controller =
@@ -376,8 +456,37 @@ constructor(
         scope = sessionScope,
         ioDispatcher = ioDispatcher,
         onAmplitude = { level ->
-          if (sessionEpoch.get() == epoch && _uiState.value.phase == LiveCaptionPhase.CAPTURING) {
-            _uiState.update { it.copy(audioLevel = level) }
+          if (sessionEpoch.get() == epoch && _uiState.value.phase == LiveCaptionPhase.CAPTURING && !_uiState.value.isPaused) {
+            val nowMs = SystemClock.elapsedRealtime()
+            val hasPendingTranscript = _uiState.value.liveOriginalText.isNotBlank()
+            val extended =
+              silenceEndpointDetector.onAudioAmplitude(
+                level = level,
+                hasPendingTranscript = hasPendingTranscript,
+                nowMs = nowMs,
+              )
+            val nextStatus =
+              silenceEndpointDetector.status(
+                hasPendingTranscript = hasPendingTranscript,
+                isFinalizingAsr = false,
+                nowMs = nowMs,
+              )
+            _uiState.update { cur ->
+              cur.copy(
+                audioLevel = level,
+                silenceEndpointStatus =
+                  if (hasPendingTranscript && cur.silenceEndpointStatus != nextStatus) nextStatus
+                  else cur.silenceEndpointStatus,
+              )
+            }
+            if (extended && hasPendingTranscript && pauseFlushJob?.isActive != true) {
+              scheduleSilenceCountdown(epoch)
+            }
+          }
+        },
+        onPcmChunk = { bytes, lengthBytes, amplitude ->
+          if (sessionEpoch.get() == epoch && _uiState.value.phase == LiveCaptionPhase.CAPTURING && !_uiState.value.isPaused) {
+            audioClipRecorder.onAudioChunk(bytes, lengthBytes, amplitude)
           }
         },
         onProjectionStoppedBySystem = {
@@ -457,8 +566,9 @@ constructor(
 
   suspend fun stopSession() {
     sessionEpoch.incrementAndGet()
-    stopInternalResources()
     flushPendingLiveTail()
+    stopInternalResources()
+    autoSaveCurrentSession()
     _uiState.update {
       it.copy(
         phase = LiveCaptionPhase.IDLE,
@@ -466,6 +576,9 @@ constructor(
         isFloatingWindowVisible = false,
         audioLevel = 0f,
         liveOriginalText = "",
+        liveConfirmedText = "",
+        liveInterimText = "",
+        silenceEndpointStatus = SilenceEndpointStatus(),
       )
     }
   }
@@ -486,6 +599,8 @@ constructor(
       val service = activeAsrService ?: prepareSelectedAsrService().first ?: break
       val controller = captureController ?: break
       transcriptTracker.resetForNewSegment()
+      activeSegmentDispatchedWords.set(0)
+      silenceEndpointDetector.reset()
       var sessionFailedFatal = false
 
       try {
@@ -494,6 +609,7 @@ constructor(
             AsrRecordingOptions(
               showInterimResults = true,
               enableEchoCancellation = false,
+              enableContinuousVad = true,
               externalAudioSource = { controller.openPipeReader() },
             )
           )
@@ -530,19 +646,11 @@ constructor(
             ) {
               return@collect
             }
-            val update = transcriptTracker.onCumulativeTranscript(cumulativeText)
-            if (update.newlyCommittedSegments.isNotEmpty()) {
-              pauseFlushJob?.cancel()
-              for (segText in update.newlyCommittedSegments) {
-                commitCaptionSegment(segText)
-              }
-            }
-            _uiState.update { it.copy(liveOriginalText = update.liveTailText) }
-            if (update.liveTailText.isNotEmpty()) {
-              schedulePauseCommit(epoch, update.liveTailText)
-            } else {
-              pauseFlushJob?.cancel()
-            }
+            handleLiveTranscriptEmission(
+              epoch = epoch,
+              cumulativeText = cumulativeText,
+              snapshot = service.currentTranscriptSnapshot.value,
+            )
           }
       } catch (e: CancellationException) {
         withContext(NonCancellable) { runCatching { service.cancelRecording() } }
@@ -562,16 +670,135 @@ constructor(
     }
   }
 
-  private fun schedulePauseCommit(epoch: Long, expectedTail: String) {
+  private fun handleLiveTranscriptEmission(
+    epoch: Long,
+    cumulativeText: String,
+    snapshot: com.google.ai.edge.gallery.services.asr.AsrTranscriptSnapshot,
+  ) {
+    val cleanCumulative = cumulativeText.trim()
+    if (cleanCumulative.isEmpty()) return
+
+    val (confirmed, interim) =
+      splitConfirmedAndInterim(
+        cleanUserText = cleanCumulative,
+        rawConfirmedText = snapshot.finalText,
+        rawInterimText = snapshot.interimText,
+        ignoredPrefix = "",
+      )
+
+    var stripped =
+      LiveTranslateSentenceStreamer.stripDispatchedWords(
+        fullText = cleanCumulative,
+        confirmedText = confirmed,
+        interimText = interim,
+        dispatchedWordCount = activeSegmentDispatchedWords.get(),
+      )
+
+    val completedSentences =
+      LiveTranslateSentenceStreamer.extractCompletedSentences(
+        remainingConfirmedText = stripped.remainingConfirmedText,
+        remainingFullText = stripped.remainingFullText,
+      )
+    if (completedSentences.isNotEmpty()) {
+      val groupId = activeUtteranceGroupId
+      for (sentence in completedSentences) {
+        val sentenceAudio = audioClipRecorder.consumeUtterance()
+        activeSegmentDispatchedWords.addAndGet(LiveTranslateSentenceStreamer.countWords(sentence))
+        commitCaptionSegment(
+          sourceText = sentence,
+          audioPcm16 = sentenceAudio,
+          utteranceGroupId = groupId,
+        )
+      }
+      stripped =
+        LiveTranslateSentenceStreamer.stripDispatchedWords(
+          fullText = cleanCumulative,
+          confirmedText = confirmed,
+          interimText = interim,
+          dispatchedWordCount = activeSegmentDispatchedWords.get(),
+        )
+    }
+
+    val remainingFull = stripped.remainingFullText
+    val nowMs = SystemClock.elapsedRealtime()
+    val changed =
+      if (remainingFull.isNotBlank()) {
+        silenceEndpointDetector.onUserTranscriptUpdated(remainingFull, nowMs)
+      } else {
+        silenceEndpointDetector.reset()
+        false
+      }
+    if (changed && remainingFull.isNotBlank()) {
+      audioClipRecorder.markSpeechActivity()
+    }
+    val endpointStatus =
+      silenceEndpointDetector.status(
+        hasPendingTranscript = remainingFull.isNotBlank(),
+        isFinalizingAsr = false,
+        nowMs = nowMs,
+      )
+
+    _uiState.update {
+      it.copy(
+        liveOriginalText = remainingFull,
+        liveConfirmedText = stripped.remainingConfirmedText,
+        liveInterimText = stripped.remainingInterimText,
+        silenceEndpointStatus = endpointStatus,
+      )
+    }
+
+    if (remainingFull.isNotBlank()) {
+      if (changed || pauseFlushJob?.isActive != true) {
+        scheduleSilenceCountdown(epoch)
+      }
+    } else {
+      pauseFlushJob?.cancel()
+    }
+  }
+
+  private fun scheduleSilenceCountdown(epoch: Long) {
     pauseFlushJob?.cancel()
     pauseFlushJob =
       sessionScope.launch {
-        delay(PAUSE_COMMIT_DELAY_MS)
-        if (
+        while (
           sessionEpoch.get() == epoch &&
             _uiState.value.phase == LiveCaptionPhase.CAPTURING &&
-            !_uiState.value.isPaused &&
-            _uiState.value.liveOriginalText == expectedTail
+            !_uiState.value.isPaused
+        ) {
+          val nowMs = SystemClock.elapsedRealtime()
+          val state = _uiState.value
+          val hasPending = state.liveOriginalText.isNotBlank()
+          if (!hasPending) {
+            if (state.silenceEndpointStatus.phase != com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase.NONE) {
+              _uiState.update { it.copy(silenceEndpointStatus = SilenceEndpointStatus()) }
+            }
+            return@launch
+          }
+
+          silenceEndpointDetector.onAudioAmplitude(
+            level = state.audioLevel,
+            hasPendingTranscript = true,
+            nowMs = nowMs,
+          )
+          val status =
+            silenceEndpointDetector.status(
+              hasPendingTranscript = true,
+              isFinalizingAsr = false,
+              nowMs = nowMs,
+            )
+          if (_uiState.value.silenceEndpointStatus != status) {
+            _uiState.update { it.copy(silenceEndpointStatus = status) }
+          }
+          val remainingMs = silenceEndpointDetector.remainingDelayMs(nowMs)
+          if (remainingMs <= 0L) break
+          delay(remainingMs.coerceAtMost(SILENCE_TICK_INTERVAL_MS))
+        }
+        val state = _uiState.value
+        if (
+          sessionEpoch.get() == epoch &&
+            state.phase == LiveCaptionPhase.CAPTURING &&
+            !state.isPaused &&
+            state.liveOriginalText.isNotBlank()
         ) {
           flushPendingLiveTail()
         }
@@ -579,20 +806,51 @@ constructor(
   }
 
   private fun flushPendingLiveTail() {
-    val tail = transcriptTracker.flushPendingTail() ?: return
-    commitCaptionSegment(tail)
-    _uiState.update { it.copy(liveOriginalText = "") }
+    pauseFlushJob?.cancel()
+    val tail = _uiState.value.liveOriginalText.trim()
+    val finishingGroupId = activeUtteranceGroupId
+    val hadGroupEntries = _uiState.value.entries.any { it.utteranceGroupId == finishingGroupId }
+    val nextGroupId =
+      if (tail.isNotEmpty() || hadGroupEntries) allocateNextUtteranceGroup()
+      else finishingGroupId
+    silenceEndpointDetector.reset()
+    _uiState.update {
+      it.copy(
+        activeUtteranceGroupId = nextGroupId,
+        liveOriginalText = "",
+        liveConfirmedText = "",
+        liveInterimText = "",
+        silenceEndpointStatus = SilenceEndpointStatus(),
+      )
+    }
+    if (tail.isNotEmpty()) {
+      activeSegmentDispatchedWords.addAndGet(LiveTranslateSentenceStreamer.countWords(tail))
+      val tailAudio = audioClipRecorder.consumeUtterance()
+      commitCaptionSegment(
+        sourceText = tail,
+        audioPcm16 = tailAudio,
+        utteranceGroupId = finishingGroupId,
+      )
+    }
   }
 
-  private fun commitCaptionSegment(sourceText: String) {
+  private fun allocateNextUtteranceGroup(): Long {
+    val next = utteranceGroupCounter.incrementAndGet()
+    activeUtteranceGroupId = next
+    return next
+  }
+
+  private fun commitCaptionSegment(
+    sourceText: String,
+    audioPcm16: ByteArray? = null,
+    utteranceGroupId: Long = activeUtteranceGroupId,
+  ) {
     val trimmed = sourceText.trim()
     if (trimmed.isEmpty()) return
     val state = _uiState.value
     val aiModel = state.selectedAiModel
-    val shouldTranslate =
-      state.translationEnabled &&
-        aiModel != null &&
-        aiModel.initStatusFlow.value is Model.InitializationStatus.Initialized
+    val shouldTranslate = state.translationEnabled && aiModel != null
+    val sessionIdSnapshot = currentSessionIdInternal
     val entryId = UUID.randomUUID().toString()
     val newEntry =
       LiveCaptionEntry(
@@ -600,10 +858,21 @@ constructor(
         sourceText = trimmed,
         isTranslating = shouldTranslate,
         timestampMs = System.currentTimeMillis(),
+        utteranceGroupId = utteranceGroupId,
       )
     _uiState.update { cur ->
       val updated = (cur.entries + newEntry).takeLast(MAX_STORED_CAPTION_ENTRIES)
       cur.copy(entries = updated)
+    }
+    if (audioPcm16 != null && audioPcm16.size >= 2) {
+      persistEntryAudioAndSave(
+        sessionId = sessionIdSnapshot,
+        entryId = entryId,
+        pcmBytes = audioPcm16,
+        sampleRateHz = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
+      )
+    } else {
+      sessionScope.launch { autoSaveCurrentSession() }
     }
     if (shouldTranslate) {
       translationQueue?.trySend(entryId to trimmed)
@@ -614,10 +883,9 @@ constructor(
     val state = _uiState.value
     val aiModel = state.selectedAiModel ?: return
     if (!state.translationEnabled) return
-    if (aiModel.initStatusFlow.value !is Model.InitializationStatus.Initialized) return
     val queue = translationQueue ?: return
     val recentUntranslated =
-      state.entries.takeLast(5).filter {
+      state.entries.filter {
         it.translatedText.isBlank() && !it.isTranslating && it.translationError == null
       }
     for (entry in recentUntranslated) {
@@ -631,20 +899,40 @@ constructor(
       if (sessionEpoch.get() != epoch) break
       val state = _uiState.value
       val model = state.selectedAiModel
+      if (!state.translationEnabled || model == null) {
+        updateEntry(entryId) { it.copy(isTranslating = false) }
+        continue
+      }
+      if (model.initStatusFlow.value is Model.InitializationStatus.Initializing) {
+        model.initStatusFlow.first { it !is Model.InitializationStatus.Initializing }
+      }
       if (
-        !state.translationEnabled ||
-          model == null ||
+        sessionEpoch.get() != epoch ||
+          !_uiState.value.translationEnabled ||
           model.initStatusFlow.value !is Model.InitializationStatus.Initialized
       ) {
         updateEntry(entryId) { it.copy(isTranslating = false) }
         continue
       }
-      val targetLang = state.targetLanguage
+      val targetLang = _uiState.value.targetLanguage
       try {
-        val translated = translateSegmentWithLlm(model, sourceText, targetLang)
+        val translated =
+          translateSegmentWithLlm(
+            model = model,
+            sourceText = sourceText,
+            targetLanguage = targetLang,
+            onPartialTranslation = { partial ->
+              if (sessionEpoch.get() == epoch) {
+                updateEntry(entryId) {
+                  it.copy(translatedText = partial, isTranslating = true, translationError = null)
+                }
+              }
+            },
+          )
         updateEntry(entryId) {
           it.copy(translatedText = translated, isTranslating = false, translationError = null)
         }
+        autoSaveCurrentSession()
       } catch (e: CancellationException) {
         updateEntry(entryId) { it.copy(isTranslating = false) }
         throw e
@@ -653,6 +941,7 @@ constructor(
         updateEntry(entryId) {
           it.copy(isTranslating = false, translationError = e.message ?: "Translation failed")
         }
+        autoSaveCurrentSession()
       }
     }
   }
@@ -661,6 +950,7 @@ constructor(
     model: Model,
     sourceText: String,
     targetLanguage: Language,
+    onPartialTranslation: (String) -> Unit = {},
   ): String =
     withContext(inferenceDispatcher) {
       currentCoroutineContext().ensureActive()
@@ -682,6 +972,14 @@ constructor(
         resultListener = { partialResult, done, _ ->
           if (partialResult.isNotEmpty()) {
             rawBuilder.append(partialResult)
+            val partialClean =
+              LiveCaptionTranslationPromptHelper.sanitizeOutput(
+                rawOutput = rawBuilder.toString(),
+                sourceText = sourceText,
+              )
+            if (partialClean.isNotBlank()) {
+              onPartialTranslation(partialClean)
+            }
           }
           if (done && !completion.isCompleted) {
             completion.complete(

@@ -56,6 +56,7 @@ data class AsrRecordingOptions(
   val showInterimResults: Boolean = AsrDefaults.SHOW_INTERIM_RESULTS,
   val externalAudioSource: (() -> ParcelFileDescriptor?)? = null,
   val enableEchoCancellation: Boolean = false,
+  val enableContinuousVad: Boolean = false,
 ) {
   companion object {
     val DEFAULT: AsrRecordingOptions = AsrRecordingOptions()

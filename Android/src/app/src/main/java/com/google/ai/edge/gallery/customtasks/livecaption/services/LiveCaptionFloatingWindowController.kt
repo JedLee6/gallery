@@ -22,11 +22,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.style.ReplacementSpan
 import android.text.style.StyleSpan
 import android.util.Log
 import android.util.TypedValue
@@ -46,37 +50,76 @@ import com.google.ai.edge.gallery.customtasks.livecaption.models.FloatingWindowB
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionDisplayMode
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionFontSize
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiState
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
+import com.google.ai.edge.gallery.customtasks.livechat.views.formatSilenceCountdownSeconds
+import com.google.ai.edge.gallery.customtasks.livechat.views.resolveStreamingEndpointPhase
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toEnglishName
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val TAG = "AGLiveCaptionOverlay"
 private const val RECENT_ENTRIES_IN_OVERLAY = 5
+private const val SPINNER_TICK_MS = 80L
+private const val ACCENT_TEAL_HEX = "#4FD1C5"
+private const val TRANSLATION_BLUE_HEX = "#8CE6FF"
 
 /**
  * Manages the semi-transparent, draggable, and resizeable `TYPE_APPLICATION_OVERLAY` window used
  * to display live transcribed captions and optional AI translations over any app.
+ *
+ * Supports switching directly between Bilingual (top half original, bottom half translated separated
+ * by a thin horizontal line), Original, and Translation modes, plus inline ASR recognizing/1.25 s
+ * countdown and translation loading indicators.
  */
 class LiveCaptionFloatingWindowController(
   private val context: Context,
   private val onTogglePause: () -> Unit,
   private val onCycleOpacity: () -> Unit,
   private val onCycleFontSize: () -> Unit,
+  private val onDisplayModeSelected: (LiveCaptionDisplayMode) -> Unit,
   private val onStopRequested: () -> Unit,
 ) {
   private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
   private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+  private val mainHandler = Handler(Looper.getMainLooper())
 
   private var rootView: FrameLayout? = null
   private var containerBg: GradientDrawable? = null
   private var statusDotView: View? = null
   private var statusDotDrawable: GradientDrawable? = null
   private var titleTextView: TextView? = null
-  private var scrollView: ScrollView? = null
+  private var styleButtonView: TextView? = null
+  private var styleSelectorBar: LinearLayout? = null
+  private var modeChipViews: Map<LiveCaptionDisplayMode, TextView> = emptyMap()
+  private var isStyleSelectorExpanded: Boolean = false
+
+  private var originalScrollView: ScrollView? = null
+  private var splitDividerView: View? = null
+  private var translatedScrollView: ScrollView? = null
   private var originalTextView: TextView? = null
   private var translatedTextView: TextView? = null
   private var layoutParams: WindowManager.LayoutParams? = null
-  private var lastRenderedTextKey: String = ""
+  private var lastOrigKey: String = ""
+  private var lastTransKey: String = ""
+
+  private var spinnerPhaseDeg: Float = 0f
+  private var hasActiveOriginalSpinner: Boolean = false
+  private var hasActiveTranslatedSpinner: Boolean = false
+  private var isSpinnerTickScheduled: Boolean = false
+
+  private val spinnerTickRunnable =
+    object : Runnable {
+      override fun run() {
+        isSpinnerTickScheduled = false
+        if (rootView == null || (!hasActiveOriginalSpinner && !hasActiveTranslatedSpinner)) {
+          return
+        }
+        spinnerPhaseDeg = (spinnerPhaseDeg + 32f) % 360f
+        if (hasActiveOriginalSpinner) originalTextView?.invalidate()
+        if (hasActiveTranslatedSpinner) translatedTextView?.invalidate()
+        scheduleSpinnerTickIfNeeded()
+      }
+    }
 
   val isShowing: Boolean
     get() = rootView != null
@@ -90,8 +133,8 @@ class LiveCaptionFloatingWindowController(
     val metrics = context.resources.displayMetrics
     val screenW = metrics.widthPixels
     val screenH = metrics.heightPixels
-    val initialWidth = (screenW * 0.88f).roundToInt().coerceAtLeast(dp(240))
-    val initialHeight = dp(180).coerceAtMost((screenH * 0.45f).roundToInt())
+    val initialWidth = (screenW * 0.90f).roundToInt().coerceAtLeast(dp(240))
+    val initialHeight = dp(210).coerceAtMost((screenH * 0.45f).roundToInt())
     val initialX = ((screenW - initialWidth) / 2).coerceAtLeast(dp(8))
     val initialY = dp(84)
 
@@ -135,7 +178,7 @@ class LiveCaptionFloatingWindowController(
           )
       }
 
-    // Header bar (draggable handle + status badge + compact controls)
+    // Header bar (draggable handle + status badge + style & compact controls)
     val header =
       LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -159,20 +202,27 @@ class LiveCaptionFloatingWindowController(
         background = dotDrawable
         layoutParams =
           LinearLayout.LayoutParams(dp(8), dp(8)).apply {
-            marginEnd = dp(8)
+            marginEnd = dp(6)
           }
       }
     statusDotView = dotView
 
     val titleView =
       TextView(context).apply {
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
         setTextColor(Color.argb(235, 240, 244, 255))
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         maxLines = 1
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
       }
     titleTextView = titleView
+
+    val styleBtn =
+      createHeaderChipButton("${displayModeLabel(initialState.displayMode)} ▾") {
+        isStyleSelectorExpanded = !isStyleSelectorExpanded
+        styleSelectorBar?.visibility = if (isStyleSelectorExpanded) View.VISIBLE else View.GONE
+      }
+    styleButtonView = styleBtn
 
     val pauseBtn = createHeaderChipButton("❚❚") { onTogglePause() }
     val opacityBtn = createHeaderChipButton("◐") { onCycleOpacity() }
@@ -181,16 +231,43 @@ class LiveCaptionFloatingWindowController(
 
     header.addView(dotView)
     header.addView(titleView)
+    header.addView(styleBtn)
     header.addView(pauseBtn)
     header.addView(opacityBtn)
     header.addView(fontBtn)
     header.addView(closeBtn)
 
-    // Scrollable caption body
-    val scroll =
-      ScrollView(context).apply {
-        isVerticalScrollBarEnabled = false
-        setPadding(dp(14), dp(2), dp(22), dp(14))
+    // Inline Text Display Style selector row shown on tapping styleBtn.
+    val chooserRow =
+      LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.END
+        visibility = View.GONE
+        setPadding(dp(12), dp(2), dp(12), dp(6))
+        layoutParams =
+          LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+          )
+      }
+    val builtChips = LinkedHashMap<LiveCaptionDisplayMode, TextView>()
+    for (mode in LiveCaptionDisplayMode.entries) {
+      val chip =
+        createHeaderChipButton(displayModeLabel(mode)) {
+          onDisplayModeSelected(mode)
+          isStyleSelectorExpanded = false
+          styleSelectorBar?.visibility = View.GONE
+        }
+      builtChips[mode] = chip
+      chooserRow.addView(chip)
+    }
+    modeChipViews = builtChips
+    styleSelectorBar = chooserRow
+
+    // Body container holding split original (top half) and translated (bottom half) panes.
+    val bodyContainer =
+      LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
         layoutParams =
           LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -198,17 +275,20 @@ class LiveCaptionFloatingWindowController(
             1f,
           )
       }
-    scrollView = scroll
 
-    val captionStack =
-      LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL
+    val origScroll =
+      ScrollView(context).apply {
+        isVerticalScrollBarEnabled = false
+        isFillViewport = false
+        setPadding(dp(14), dp(4), dp(22), dp(8))
         layoutParams =
-          FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,
+          LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f,
           )
       }
+    originalScrollView = origScroll
 
     val originalView =
       TextView(context).apply {
@@ -217,22 +297,52 @@ class LiveCaptionFloatingWindowController(
         setLineSpacing(dp(2).toFloat(), 1.08f)
       }
     originalTextView = originalView
+    origScroll.addView(originalView)
+
+    // Thin horizontal line dividing upper original space and lower translated space in Bilingual mode.
+    val divider =
+      View(context).apply {
+        setBackgroundColor(Color.argb(95, 255, 255, 255))
+        layoutParams =
+          LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(1).coerceAtLeast(1),
+          ).apply {
+            setMargins(dp(14), dp(2), dp(14), dp(2))
+          }
+      }
+    splitDividerView = divider
+
+    val transScroll =
+      ScrollView(context).apply {
+        isVerticalScrollBarEnabled = false
+        isFillViewport = false
+        setPadding(dp(14), dp(6), dp(22), dp(14))
+        layoutParams =
+          LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f,
+          )
+      }
+    translatedScrollView = transScroll
 
     val translatedView =
       TextView(context).apply {
-        setTextColor(Color.parseColor("#8CE6FF"))
+        setTextColor(Color.parseColor(TRANSLATION_BLUE_HEX))
         setShadowLayer(3f, 0f, 1.5f, Color.argb(190, 0, 0, 0))
         setLineSpacing(dp(2).toFloat(), 1.08f)
-        setPadding(0, dp(6), 0, 0)
       }
     translatedTextView = translatedView
+    transScroll.addView(translatedView)
 
-    captionStack.addView(originalView)
-    captionStack.addView(translatedView)
-    scroll.addView(captionStack)
+    bodyContainer.addView(origScroll)
+    bodyContainer.addView(divider)
+    bodyContainer.addView(transScroll)
 
     column.addView(header)
-    column.addView(scroll)
+    column.addView(chooserRow)
+    column.addView(bodyContainer)
     root.addView(column)
 
     // Visible bottom-right resize corner handle
@@ -247,7 +357,8 @@ class LiveCaptionFloatingWindowController(
     root.addView(resizeGrip)
 
     attachDragBehavior(header)
-    attachDragBehavior(scroll)
+    attachDragBehavior(origScroll)
+    attachDragBehavior(transScroll)
     attachResizeBehavior(resizeGrip)
 
     try {
@@ -290,21 +401,42 @@ class LiveCaptionFloatingWindowController(
       }
     titleTextView?.text = titleText
 
+    styleButtonView?.text = "${displayModeLabel(state.displayMode)} ▾"
+    updateModeChipHighlights(state.displayMode)
+
     val font: LiveCaptionFontSize = state.fontSize
     originalTextView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, font.originalSp)
     translatedTextView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, font.translatedSp)
 
-    val recentEntries = state.entries.takeLast(RECENT_ENTRIES_IN_OVERLAY)
-    val liveTail = state.liveOriginalText.trim()
-
-    val showOriginal =
+    val showOriginalPane =
       state.displayMode == LiveCaptionDisplayMode.BILINGUAL ||
-        state.displayMode == LiveCaptionDisplayMode.ORIGINAL_ONLY ||
-        !state.translationEnabled
-    val showTranslated =
-      state.translationEnabled &&
-        (state.displayMode == LiveCaptionDisplayMode.BILINGUAL ||
-          state.displayMode == LiveCaptionDisplayMode.TRANSLATED_ONLY)
+        state.displayMode == LiveCaptionDisplayMode.ORIGINAL_ONLY
+    val showTranslatedPane =
+      state.displayMode == LiveCaptionDisplayMode.BILINGUAL ||
+        state.displayMode == LiveCaptionDisplayMode.TRANSLATED_ONLY
+
+    originalScrollView?.visibility = if (showOriginalPane) View.VISIBLE else View.GONE
+    translatedScrollView?.visibility = if (showTranslatedPane) View.VISIBLE else View.GONE
+    splitDividerView?.visibility =
+      if (state.displayMode == LiveCaptionDisplayMode.BILINGUAL) View.VISIBLE else View.GONE
+
+    val recentEntries = state.entries.takeLast(RECENT_ENTRIES_IN_OVERLAY)
+    val confirmedTail = state.liveConfirmedText.trim()
+    val interimTail =
+      when {
+        state.liveInterimText.isNotBlank() -> state.liveInterimText.trim()
+        confirmedTail.isBlank() && state.liveOriginalText.isNotBlank() -> state.liveOriginalText.trim()
+        else -> ""
+      }
+    val hasActiveSpeech =
+      !state.isPaused &&
+        state.isCapturing &&
+        (state.liveOriginalText.isNotBlank() || state.audioLevel >= 0.05f)
+    val endpointPhase =
+      resolveStreamingEndpointPhase(
+        isStreaming = hasActiveSpeech,
+        status = state.silenceEndpointStatus,
+      )
 
     val origBuilder = SpannableStringBuilder()
     for (entry in recentEntries) {
@@ -312,12 +444,18 @@ class LiveCaptionFloatingWindowController(
       if (origBuilder.isNotEmpty()) origBuilder.append('\n')
       origBuilder.append(entry.sourceText.trim())
     }
-    if (liveTail.isNotEmpty()) {
+    if (confirmedTail.isNotEmpty()) {
       if (origBuilder.isNotEmpty()) origBuilder.append('\n')
+      origBuilder.append(confirmedTail)
+    }
+    if (interimTail.isNotEmpty()) {
+      if (origBuilder.isNotEmpty()) {
+        origBuilder.append(if (confirmedTail.isNotEmpty()) " " else "\n")
+      }
       val start = origBuilder.length
-      origBuilder.append(liveTail)
+      origBuilder.append(interimTail)
       origBuilder.setSpan(
-        ForegroundColorSpan(ColorUtils.setAlphaComponent(Color.WHITE, 215)),
+        ForegroundColorSpan(Color.parseColor("#B8C2D4")),
         start,
         origBuilder.length,
         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
@@ -330,26 +468,62 @@ class LiveCaptionFloatingWindowController(
       )
     }
 
-    val transBuilder = SpannableStringBuilder()
-    for (entry in recentEntries) {
-      val line =
-        when {
-          entry.translatedText.isNotBlank() -> entry.translatedText.trim()
-          entry.isTranslating -> "…"
-          else -> ""
+    var origSpinner = false
+    when (endpointPhase) {
+      LiveSpeechEndpointUiPhase.NONE -> Unit
+      LiveSpeechEndpointUiPhase.RECOGNIZING -> {
+        if (origBuilder.isEmpty()) {
+          val hintStart = origBuilder.length
+          origBuilder.append(context.getString(R.string.livecaption_waiting_audio))
+          origBuilder.setSpan(
+            ForegroundColorSpan(Color.argb(195, 220, 228, 240)),
+            hintStart,
+            origBuilder.length,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+          )
         }
-      if (line.isNotEmpty()) {
-        if (transBuilder.isNotEmpty()) transBuilder.append('\n')
-        transBuilder.append(line)
+        origBuilder.append(' ')
+        val spanStart = origBuilder.length
+        origBuilder.append("◌")
+        origBuilder.setSpan(
+          OverlaySpinnerSpan(
+            color = Color.parseColor(ACCENT_TEAL_HEX),
+            phaseProvider = { spinnerPhaseDeg },
+          ),
+          spanStart,
+          origBuilder.length,
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+        origSpinner = true
+      }
+      LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN -> {
+        if (origBuilder.isNotEmpty()) {
+          origBuilder.append(' ')
+          val spanStart = origBuilder.length
+          val countdown = formatSilenceCountdownSeconds(state.silenceEndpointStatus.remainingMs)
+          val totalMs = state.silenceEndpointStatus.totalMs.coerceAtLeast(1L).toFloat()
+          val fraction =
+            (state.silenceEndpointStatus.remainingMs.toFloat() / totalMs).coerceIn(0f, 1f)
+          origBuilder.append("($countdown)")
+          origBuilder.setSpan(
+            OverlayCountdownPillSpan(
+              text = countdown,
+              fraction = fraction,
+              accentColor = Color.parseColor(ACCENT_TEAL_HEX),
+              pillBgColor = Color.argb(210, 25, 34, 48),
+            ),
+            spanStart,
+            origBuilder.length,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+          )
+        }
       }
     }
+    hasActiveOriginalSpinner = showOriginalPane && origSpinner
 
-    val hasAnyContent = origBuilder.isNotEmpty() || transBuilder.isNotEmpty()
     val origTv = originalTextView
-    val transTv = translatedTextView
-    if (origTv != null && transTv != null) {
-      if (!hasAnyContent) {
-        origTv.visibility = View.VISIBLE
+    if (origTv != null && showOriginalPane) {
+      if (origBuilder.isEmpty()) {
         origTv.text =
           if (state.isPaused) {
             context.getString(R.string.livecaption_paused_overlay_text)
@@ -357,25 +531,94 @@ class LiveCaptionFloatingWindowController(
             context.getString(R.string.livecaption_waiting_audio)
           }
         origTv.setTextColor(Color.argb(190, 220, 228, 240))
-        transTv.visibility = View.GONE
       } else {
         origTv.setTextColor(Color.WHITE)
-        origTv.visibility = if (showOriginal && origBuilder.isNotEmpty()) View.VISIBLE else View.GONE
         origTv.text = origBuilder
-        transTv.visibility =
-          if (showTranslated && transBuilder.isNotEmpty()) View.VISIBLE else View.GONE
+      }
+    }
+
+    val transBuilder = SpannableStringBuilder()
+    var anyTranslating = false
+    for (entry in recentEntries) {
+      val tx = entry.translatedText.trim()
+      if (tx.isNotEmpty()) {
+        if (transBuilder.isNotEmpty()) transBuilder.append('\n')
+        transBuilder.append(tx)
+        if (entry.isTranslating) {
+          anyTranslating = true
+        }
+      } else if (entry.isTranslating) {
+        anyTranslating = true
+      }
+    }
+    val showTranslationLoading =
+      anyTranslating ||
+        (state.translationEnabled &&
+          state.selectedAiModel != null &&
+          endpointPhase != LiveSpeechEndpointUiPhase.NONE)
+    if (showTranslationLoading) {
+      if (transBuilder.isEmpty()) {
+        val hintStart = transBuilder.length
+        transBuilder.append(context.getString(R.string.livecaption_translating_label))
+        transBuilder.setSpan(
+          ForegroundColorSpan(Color.argb(210, 140, 230, 255)),
+          hintStart,
+          transBuilder.length,
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+      }
+      transBuilder.append(' ')
+      val spanStart = transBuilder.length
+      transBuilder.append("◌")
+      transBuilder.setSpan(
+        OverlaySpinnerSpan(
+          color = Color.parseColor(TRANSLATION_BLUE_HEX),
+          phaseProvider = { spinnerPhaseDeg },
+        ),
+        spanStart,
+        transBuilder.length,
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+      )
+    }
+    hasActiveTranslatedSpinner = showTranslatedPane && showTranslationLoading
+
+    val transTv = translatedTextView
+    if (transTv != null && showTranslatedPane) {
+      if (transBuilder.isEmpty()) {
+        transTv.text =
+          if (!state.translationEnabled || state.selectedAiModel == null) {
+            context.getString(R.string.livecaption_overlay_enable_translation_hint)
+          } else {
+            context.getString(R.string.livecaption_overlay_translation_empty_hint)
+          }
+        transTv.setTextColor(Color.argb(170, 200, 224, 240))
+      } else {
+        transTv.setTextColor(Color.parseColor(TRANSLATION_BLUE_HEX))
         transTv.text = transBuilder
       }
     }
 
-    val newKey = "$origBuilder|$transBuilder|$showOriginal|$showTranslated|${state.isPaused}"
-    if (newKey != lastRenderedTextKey) {
-      lastRenderedTextKey = newKey
-      scrollView?.post { scrollView?.fullScroll(View.FOCUS_DOWN) }
+    val nextOrigKey =
+      "$origBuilder|${state.isPaused}|${state.displayMode}|${endpointPhase}|${state.silenceEndpointStatus.remainingMs}"
+    if (nextOrigKey != lastOrigKey) {
+      lastOrigKey = nextOrigKey
+      originalScrollView?.post { originalScrollView?.fullScroll(View.FOCUS_DOWN) }
     }
+
+    val nextTransKey = "$transBuilder|${state.translationEnabled}|${state.displayMode}|$showTranslationLoading"
+    if (nextTransKey != lastTransKey) {
+      lastTransKey = nextTransKey
+      translatedScrollView?.post { translatedScrollView?.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    scheduleSpinnerTickIfNeeded()
   }
 
   fun dismiss() {
+    mainHandler.removeCallbacks(spinnerTickRunnable)
+    isSpinnerTickScheduled = false
+    hasActiveOriginalSpinner = false
+    hasActiveTranslatedSpinner = false
     val view = rootView
     rootView = null
     layoutParams = null
@@ -383,11 +626,39 @@ class LiveCaptionFloatingWindowController(
     statusDotView = null
     statusDotDrawable = null
     titleTextView = null
-    scrollView = null
+    styleButtonView = null
+    styleSelectorBar = null
+    modeChipViews = emptyMap()
+    originalScrollView = null
+    splitDividerView = null
+    translatedScrollView = null
     originalTextView = null
     translatedTextView = null
     if (view != null) {
       runCatching { windowManager.removeView(view) }
+    }
+  }
+
+  private fun scheduleSpinnerTickIfNeeded() {
+    if ((hasActiveOriginalSpinner || hasActiveTranslatedSpinner) && !isSpinnerTickScheduled && rootView != null) {
+      isSpinnerTickScheduled = true
+      mainHandler.postDelayed(spinnerTickRunnable, SPINNER_TICK_MS)
+    }
+  }
+
+  private fun displayModeLabel(mode: LiveCaptionDisplayMode): String =
+    when (mode) {
+      LiveCaptionDisplayMode.BILINGUAL -> context.getString(R.string.livecaption_mode_bilingual)
+      LiveCaptionDisplayMode.ORIGINAL_ONLY -> context.getString(R.string.livecaption_mode_original)
+      LiveCaptionDisplayMode.TRANSLATED_ONLY -> context.getString(R.string.livecaption_mode_translated)
+    }
+
+  private fun updateModeChipHighlights(activeMode: LiveCaptionDisplayMode) {
+    modeChipViews.forEach { (mode, view) ->
+      val bg = view.background as? GradientDrawable ?: return@forEach
+      val selected = mode == activeMode
+      bg.setColor(if (selected) Color.parseColor("#3B82F6") else Color.argb(55, 255, 255, 255))
+      view.setTypeface(Typeface.DEFAULT, if (selected) Typeface.BOLD else Typeface.NORMAL)
     }
   }
 
@@ -400,7 +671,7 @@ class LiveCaptionFloatingWindowController(
       }
     return TextView(context).apply {
       text = label
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
       setTextColor(Color.WHITE)
       gravity = Gravity.CENTER
       background = pillBg
@@ -410,7 +681,7 @@ class LiveCaptionFloatingWindowController(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
           )
-          .apply { marginStart = dp(5) }
+          .apply { marginStart = dp(4) }
       setOnClickListener { onClick() }
     }
   }
@@ -520,6 +791,131 @@ class LiveCaptionFloatingWindowController(
 
   private fun dp(value: Int): Int =
     (value * context.resources.displayMetrics.density).roundToInt()
+
+  private class OverlaySpinnerSpan(
+    private val color: Int,
+    private val phaseProvider: () -> Float,
+  ) : ReplacementSpan() {
+    private val arcPaint =
+      Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+      }
+    private val ovalRect = RectF()
+
+    override fun getSize(
+      paint: Paint,
+      text: CharSequence,
+      start: Int,
+      end: Int,
+      fm: Paint.FontMetricsInt?,
+    ): Int {
+      val diameter = (paint.textSize * 0.85f).roundToInt().coerceAtLeast(16)
+      return diameter + (paint.textSize * 0.35f).roundToInt()
+    }
+
+    override fun draw(
+      canvas: Canvas,
+      text: CharSequence,
+      start: Int,
+      end: Int,
+      x: Float,
+      top: Int,
+      y: Int,
+      bottom: Int,
+      paint: Paint,
+    ) {
+      val d = (paint.textSize * 0.78f).coerceAtLeast(14f)
+      val stroke = (d * 0.16f).coerceAtLeast(2.2f)
+      val cy = (top + bottom) * 0.5f
+      val left = x + stroke
+      ovalRect.set(left, cy - d * 0.5f, left + d, cy + d * 0.5f)
+      arcPaint.strokeWidth = stroke
+      arcPaint.color = ColorUtils.setAlphaComponent(color, 64)
+      canvas.drawOval(ovalRect, arcPaint)
+      arcPaint.color = color
+      canvas.drawArc(ovalRect, phaseProvider(), 265f, false, arcPaint)
+    }
+  }
+
+  private class OverlayCountdownPillSpan(
+    private val text: String,
+    private val fraction: Float,
+    private val accentColor: Int,
+    private val pillBgColor: Int,
+  ) : ReplacementSpan() {
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val labelPaint =
+      Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+      }
+    private val rect = RectF()
+    private val arcRect = RectF()
+
+    override fun getSize(
+      paint: Paint,
+      text: CharSequence,
+      start: Int,
+      end: Int,
+      fm: Paint.FontMetricsInt?,
+    ): Int {
+      val labelSize = paint.textSize * 0.68f
+      labelPaint.textSize = labelSize
+      val circleSize = labelSize * 1.05f
+      val hPad = labelSize * 0.55f
+      val gap = labelSize * 0.32f
+      return (hPad * 2 + circleSize + gap + labelPaint.measureText(this.text)).roundToInt()
+    }
+
+    override fun draw(
+      canvas: Canvas,
+      text: CharSequence,
+      start: Int,
+      end: Int,
+      x: Float,
+      top: Int,
+      y: Int,
+      bottom: Int,
+      paint: Paint,
+    ) {
+      val labelSize = paint.textSize * 0.68f
+      labelPaint.textSize = labelSize
+      labelPaint.color = accentColor
+      val circleSize = labelSize * 1.05f
+      val hPad = labelSize * 0.55f
+      val gap = labelSize * 0.32f
+      val pillH = labelSize * 1.65f
+      val pillW = hPad * 2 + circleSize + gap + labelPaint.measureText(this.text)
+      val cy = (top + bottom) * 0.5f
+
+      rect.set(x, cy - pillH * 0.5f, x + pillW, cy + pillH * 0.5f)
+      val corner = pillH * 0.5f
+      bgPaint.color = pillBgColor
+      canvas.drawRoundRect(rect, corner, corner, bgPaint)
+
+      borderPaint.strokeWidth = 1.6f
+      borderPaint.color = ColorUtils.setAlphaComponent(accentColor, 130)
+      canvas.drawRoundRect(rect, corner, corner, borderPaint)
+
+      val cx = x + hPad + circleSize * 0.5f
+      arcRect.set(
+        cx - circleSize * 0.5f,
+        cy - circleSize * 0.5f,
+        cx + circleSize * 0.5f,
+        cy + circleSize * 0.5f,
+      )
+      borderPaint.strokeWidth = (circleSize * 0.17f).coerceAtLeast(2f)
+      borderPaint.color = ColorUtils.setAlphaComponent(accentColor, 64)
+      canvas.drawOval(arcRect, borderPaint)
+      borderPaint.color = accentColor
+      canvas.drawArc(arcRect, -90f, 360f * fraction.coerceIn(0f, 1f), false, borderPaint)
+
+      val fontMetrics = labelPaint.fontMetrics
+      val textBaseline = cy - (fontMetrics.ascent + fontMetrics.descent) * 0.5f
+      canvas.drawText(this.text, x + hPad + circleSize + gap, textBaseline, labelPaint)
+    }
+  }
 
   private class ResizeCornerGripView(context: Context) : View(context) {
     private val paint =

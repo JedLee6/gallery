@@ -20,9 +20,13 @@ import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.google.ai.edge.gallery.R
@@ -32,6 +36,7 @@ import com.google.ai.edge.gallery.customtasks.livecaption.models.LIVE_CAPTION_MO
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionTranslationPromptHelper
 import com.google.ai.edge.gallery.customtasks.livecaption.services.LiveCaptionSessionManager
 import com.google.ai.edge.gallery.customtasks.livecaption.viewmodels.LiveCaptionViewModel
+import com.google.ai.edge.gallery.customtasks.livecaption.views.LiveCaptionHistorySheet
 import com.google.ai.edge.gallery.customtasks.livecaption.views.LiveCaptionScreen
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Category
@@ -129,6 +134,14 @@ constructor(
     val uiState by viewModel.uiState.collectAsState()
     val inScreenAiInitStatus by
       (uiState.selectedAiModel?.initStatusFlow ?: selectedModel.initStatusFlow).collectAsState()
+    var showHistorySheet by remember { mutableStateOf(false) }
+
+    DisposableEffect(customTaskData, viewModel) {
+      customTaskData.setHistoryClickHandler { showHistorySheet = true }
+      onDispose {
+        customTaskData.setHistoryClickHandler(null)
+      }
+    }
 
     LaunchedEffect(
       selectedModel.name,
@@ -164,6 +177,16 @@ constructor(
         customTaskData.navigateToModelSelection(ModelSelectionTarget.MAIN_MODEL)
       },
     )
+
+    if (showHistorySheet) {
+      LiveCaptionHistorySheet(
+        sessions = uiState.historySessions,
+        loadAudio = { path -> viewModel.loadHistoryAudio(path) },
+        onDeleteSession = { sessionId -> viewModel.deleteHistorySession(sessionId) },
+        onClearAll = { viewModel.clearAllHistory() },
+        onDismiss = { showHistorySheet = false },
+      )
+    }
 
     uiState.speechEngineError?.let { engineError ->
       val openSpeechServicesStorePage = rememberOpenSpeechServicesStorePage()

@@ -108,6 +108,7 @@ data class LiveTranslateTurn(
   val userAudioSampleRateHz: Int = 0,
   val translatedAudioFilePath: String? = null,
   val translatedAudioSampleRateHz: Int = 0,
+  val utteranceGroupId: Long = 0L,
 )
 
 /** One saved spoken utterance and optional translation persisted inside a session history entry. */
@@ -160,6 +161,7 @@ data class LiveTranslateUiState(
   val silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
   val audioLevel: Float = 0f,
   val turns: List<LiveTranslateTurn> = emptyList(),
+  val activeUtteranceGroupId: Long = 1L,
   val historySessions: List<LiveTranslateHistorySession> = emptyList(),
   val isHistorySheetOpen: Boolean = false,
   val asrReadiness: SpeechEngineReadiness = SpeechEngineReadiness.WARMING,

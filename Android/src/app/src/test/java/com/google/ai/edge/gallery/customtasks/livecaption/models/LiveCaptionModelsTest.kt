@@ -117,4 +117,17 @@ class LiveCaptionModelsTest {
     assertEquals(972, expanded.width) // 1080 - 100 - 8
     assertEquals(1440, expanded.height) // (2000 * 0.72f).toInt()
   }
+
+  @Test
+  fun uiStateAndEntries_trackUtteranceGroupsCleanly() {
+    val initialState = LiveCaptionUiState()
+    assertEquals(1L, initialState.activeUtteranceGroupId)
+
+    val entry1 = LiveCaptionEntry(id = "e1", sourceText = "Hello.", utteranceGroupId = 1L)
+    val entry2 = LiveCaptionEntry(id = "e2", sourceText = "How are you?", utteranceGroupId = 1L)
+    val entry3 = LiveCaptionEntry(id = "e3", sourceText = "Next phrase after pause.", utteranceGroupId = 2L)
+    assertEquals(1L, entry1.utteranceGroupId)
+    assertEquals(1L, entry2.utteranceGroupId)
+    assertEquals(2L, entry3.utteranceGroupId)
+  }
 }
