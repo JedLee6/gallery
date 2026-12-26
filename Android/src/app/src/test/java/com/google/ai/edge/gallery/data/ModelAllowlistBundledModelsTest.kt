@@ -312,6 +312,81 @@ class ModelAllowlistBundledModelsTest {
         extras.map { it.downloadFileName to it.sizeInBytes },
       )
     }
+
+    data class ExpectedTts(
+      val name: String,
+      val modelId: String,
+      val engineModelId: String,
+      val mainFile: String,
+      val mainBytes: Long,
+      val extraCount: Int,
+      val languageCount: Int,
+      val defaultVoice: String,
+      val voiceIds: List<String>,
+    )
+    listOf(
+      ExpectedTts(
+        name = "Audio8-TTS Realistic 0.6B (TTS)",
+        modelId = "litert-community/Audio8-TTS-Realistic-0.6b",
+        engineModelId = "audio8_tts_realistic_0_6b",
+        mainFile = "slow_ar_int8.tflite",
+        mainBytes = 558_303_696L,
+        extraCount = 8,
+        languageCount = 23,
+        defaultVoice = "default",
+        voiceIds = listOf("default", "en_librispeech_1272", "ja_funasr_example"),
+      ),
+      ExpectedTts(
+        name = "Magpie TTS 357M (ONNX)",
+        modelId = "Masterx/magpie-tts-multilingual-357m-ONNX",
+        engineModelId = "magpie_tts_multilingual_357m",
+        mainFile = "text_encoder_int8.onnx",
+        mainBytes = 390_242_041L,
+        extraCount = 13,
+        languageCount = 10,
+        defaultVoice = "sofia",
+        voiceIds = listOf("aria", "jason", "john", "leo", "sofia"),
+      ),
+      ExpectedTts(
+        name = "Chatterbox Multilingual (ONNX)",
+        modelId = "onnx-community/chatterbox-multilingual-ONNX",
+        engineModelId = "chatterbox_multilingual_onnx",
+        mainFile = "language_model_q4.onnx",
+        mainBytes = 227_911L,
+        extraCount = 10,
+        languageCount = 23,
+        defaultVoice = "default",
+        voiceIds = listOf("default"),
+      ),
+      ExpectedTts(
+        name = "Sopro v2 Turbo (LiteRT)",
+        modelId = "litert-community/sopro-v2-turbo",
+        engineModelId = "sopro_v2_turbo",
+        mainFile = "sopro_ar_merged_r6_int8.tflite",
+        mainBytes = 55_249_192L,
+        extraCount = 19,
+        languageCount = 4,
+        defaultVoice = "demo_voice",
+        voiceIds = listOf("demo_voice"),
+      ),
+    ).forEach { spec ->
+      val entry = byName[spec.name]
+      assertNotNull("Missing bundled TTS entry ${spec.name}", entry)
+      assertEquals(spec.modelId, entry!!.modelId)
+      val m = entry.toModel(soc = "")!!
+      assertEquals(ModelType.TTS, m.modelType)
+      assertEquals(spec.engineModelId, m.ttsProfile?.engineModelId)
+      assertEquals(spec.defaultVoice, m.ttsProfile?.defaultVoiceId)
+      assertEquals(spec.voiceIds, m.ttsProfile?.voices?.map { it.id })
+      assertEquals(spec.languageCount, m.ttsProfile?.languages?.size)
+      assertEquals(spec.mainFile, m.downloadInfo.downloadFileName)
+      assertEquals(spec.mainBytes, m.downloadInfo.sizeInBytes)
+      assertEquals(spec.extraCount, m.downloadInfo.extraDataFiles.size)
+      assertTrue(
+        "Expected flat extraDataFiles for ${spec.name}",
+        m.downloadInfo.extraDataFiles.none { it.downloadFileName.contains('/') },
+      )
+    }
   }
 
   @Test
@@ -347,6 +422,10 @@ class ModelAllowlistBundledModelsTest {
     assertTrue(names.contains("Qwen3.5-4B"))
     assertTrue(names.contains("Ming-3.0-tts-0.5B (TTS)"))
     assertTrue(names.contains("Supertonic 3 TTS (ONNX)"))
+    assertTrue(names.contains("Audio8-TTS Realistic 0.6B (TTS)"))
+    assertTrue(names.contains("Magpie TTS 357M (ONNX)"))
+    assertTrue(names.contains("Chatterbox Multilingual (ONNX)"))
+    assertTrue(names.contains("Sopro v2 Turbo (LiteRT)"))
     // Same modelId as Qwen3.5-2B, different modelFile -> still preserved cleanly.
     assertTrue(names.contains("Qwen3.5-2B-VL"))
     assertTrue(names.contains("PaddleOCR-VL-1.6"))

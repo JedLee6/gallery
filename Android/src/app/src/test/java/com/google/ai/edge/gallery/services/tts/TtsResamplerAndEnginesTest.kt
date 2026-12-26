@@ -16,8 +16,18 @@
 
 package com.google.ai.edge.gallery.services.tts
 
+import com.google.ai.edge.gallery.services.tts.audio8.Audio8CoreEngine
+import com.google.ai.edge.gallery.services.tts.chatterbox.ChatterboxCoreEngine
+import com.google.ai.edge.gallery.services.tts.chatterbox.ChatterboxTextTokenizer
+import com.google.ai.edge.gallery.services.tts.magpie.MagpieCoreEngine
 import com.google.ai.edge.gallery.services.tts.ming.MingHostMath
 import com.google.ai.edge.gallery.services.tts.ming.MingPromptContract
+import com.google.ai.edge.gallery.services.tts.sopro.SoproSampler
+import com.google.ai.edge.gallery.services.tts.sopro.SoproSemanticTokens
+import com.google.ai.edge.gallery.services.tts.sopro.SoproSpTokenizer
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.SplittableRandom
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -142,5 +152,125 @@ class TtsResamplerAndEnginesTest {
     assertFalse(MingHostMath.stopDecision(l0 = -5f, l1 = 5f, step = 3).first)
     assertTrue(MingHostMath.stopDecision(l0 = -5f, l1 = 5f, step = 4).first)
     assertFalse(MingHostMath.stopDecision(l0 = 5f, l1 = -5f, step = 6).first)
+  }
+
+  @Test
+  fun wavReader_decodesPcm16AndFloat32AndClauseSplitterBoundsChunks() {
+    // 24 kHz 2-channel 16-bit PCM WAV with 4 frames of +/-16384 (~0.5f and -0.5f -> 0.0f mono).
+    val dataSize = 4 * 2 * 2
+    val bb = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+    bb.put("RIFF".toByteArray(Charsets.US_ASCII))
+    bb.putInt(36 + dataSize)
+    bb.put("WAVE".toByteArray(Charsets.US_ASCII))
+    bb.put("fmt ".toByteArray(Charsets.US_ASCII))
+    bb.putInt(16)
+    bb.putShort(1) // PCM
+    bb.putShort(2) // stereo
+    bb.putInt(24_000)
+    bb.putInt(24_000 * 4)
+    bb.putShort(4)
+    bb.putShort(16)
+    bb.put("data".toByteArray(Charsets.US_ASCII))
+    bb.putInt(dataSize)
+    repeat(4) {
+      bb.putShort(16384)
+      bb.putShort(16384)
+    }
+    val mono = TtsWavReader.decodeRiffWav(bb.array(), targetSampleRateHz = 24_000)
+    assertEquals(4, mono.size)
+    mono.forEach { assertEquals(0.5f, it, 0.002f) }
+
+    val clauses =
+      splitTextIntoBoundedClauses(
+        "Hello world, this is a test. Another short sentence!",
+        maxChars = 35,
+      )
+    assertEquals(listOf("Hello world, this is a test.", "Another short sentence!"), clauses)
+  }
+
+  @Test
+  fun soproTokenizerNormalizationAndSemanticDecode_matchContract() {
+    assertEquals("<|lang_pt|>", SoproSpTokenizer.languageTag("pt-BR"))
+    assertEquals("<|lang_en|>", SoproSpTokenizer.languageTag("ja-JP"))
+    assertEquals(
+      "<|lang_fr|> Bonjour, world.",
+      SoproSpTokenizer.normalizeText("<|lang_fr|>   bonjour , world  "),
+    )
+    assertEquals(
+      "<|lang_de|> Guten Tag!",
+      SoproSpTokenizer.normalizeText("<|lang_de|> guten Tag!"),
+    )
+
+    val logits = FloatArray(SoproSemanticTokens.FRAME_COUNT * SoproSemanticTokens.LOGITS_PER_FRAME) { -10f }
+    // Frame 0: digit 0 = 2, digit 1 = 1, digits 2..4 = 0 -> 2*1 + 1*7 = 9
+    logits[2] = 5f
+    logits[7 + 1] = 5f
+    logits[7 + 5 + 0] = 5f
+    logits[7 + 5 + 5 + 0] = 5f
+    logits[7 + 5 + 5 + 5 + 0] = 5f
+    val decoded = SoproSemanticTokens.decode(logits)
+    assertEquals(SoproSemanticTokens.FRAME_COUNT, decoded.size)
+    assertEquals(9, decoded[0])
+
+    val stepLogits = FloatArray(4377) { -100f }.apply { this[SoproSampler.EOS] = 20f; this[42] = 10f }
+    val generated =
+      SoproSampler.generate(
+        initialLogits = stepLogits,
+        advance = { stepLogits },
+        random = SplittableRandom(7L),
+        maxSteps = 5,
+        minSteps = 3,
+      )
+    assertEquals(listOf(42, 42), generated.toList())
+  }
+
+  @Test
+  fun audio8AndMagpieAndChatterboxHelpers_behaveCorrectly() {
+    assertEquals("Hello world test", Audio8CoreEngine.clean("  Hello\u0085 world\n\ttest  "))
+
+    assertEquals(4, MagpieCoreEngine.speakerIndex("unknown"))
+    assertEquals(0, MagpieCoreEngine.speakerIndex("ARIA"))
+    val magpieLogits = DoubleArray(8) { -50.0 }.apply { this[3] = 5.0 }
+    assertEquals(
+      3,
+      MagpieCoreEngine.sampleTopKTemp(magpieLogits, topK = 3, temperature = 0.7, rng = com.google.ai.edge.gallery.services.tts.magpie.SplitMix64(1L)),
+    )
+
+    assertEquals("no", ChatterboxTextTokenizer.resolveLanguageCode("nb-NO"))
+    assertEquals("zh", ChatterboxTextTokenizer.resolveLanguageCode("yue-HK"))
+    assertEquals("\u1100\u1161", ChatterboxTextTokenizer.decomposeHangulJamo("가"))
+
+    val cangjie = ChatterboxTextTokenizer.parseCangjie("[\"你\\tof\", \"好\\tvnd\"]")
+    assertEquals("of", cangjie['你'])
+    val minimalTok =
+      """
+      {
+        "added_tokens": [
+          {"id": 2, "content": "[SPACE]", "normalized": false},
+          {"id": 3, "content": "[UNK]", "normalized": false},
+          {"id": 4, "content": "[en]", "normalized": false}
+        ],
+        "model": {
+          "vocab": {"[SPACE]": 2, "[UNK]": 3, "[en]": 4, "h": 5, "i": 6, "hi": 7},
+          "merges": ["h i"]
+        }
+      }
+      """.trimIndent()
+    val tok = ChatterboxTextTokenizer.loadFromJson(minimalTok, cangjie)
+    val encoded = tok.encodePrompt("hi", "en-US")!!
+    assertEquals(
+      listOf(6563L, 255L, 4L, 7L, 0L, ChatterboxTextTokenizer.START_SPEECH_TOKEN, ChatterboxTextTokenizer.START_SPEECH_TOKEN),
+      encoded.inputIds.toList(),
+    )
+
+    val hot = floatArrayOf(0.8f, -0.4f)
+    ChatterboxCoreEngine.attenuateHotReference(hot)
+    assertEquals(0.30f, hot[0], 0.001f)
+    assertEquals(-0.15f, hot[1], 0.001f)
+
+    assertEquals(0, ChatterboxCoreEngine.detectLoopCycleDrop(listOf(6561L, 1L, 2L, 3L)))
+    val repeating = listOf(6561L) + List(32) { 10L }
+    assertTrue(ChatterboxCoreEngine.detectLoopCycleDrop(repeating) > 0)
+    assertEquals(0x3C00.toShort(), ChatterboxCoreEngine.floatToHalf(1.0f))
   }
 }

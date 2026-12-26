@@ -1619,6 +1619,242 @@
       },
       "learnMoreUrl": "https://huggingface.co/istupakov/canary-180m-flash-onnx",
       "taskTypes": []
+    },
+    {
+      "name": "Audio8-TTS Realistic 0.6B (TTS)",
+      "modelId": "litert-community/Audio8-TTS-Realistic-0.6b",
+      "modelFile": "slow_ar_int8.tflite",
+      "description": "Audio8-TTS Realistic 0.6B multilingual neural text-to-speech model running natively on LiteRT CompiledModel across 23 languages with zero-shot reference voices.",
+      "sizeInBytes": 558303696,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "581e17f0d13ac3bbf567b49cc2781e7485c210d2",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "audio8_tts_realistic_0_6b",
+        "defaultVoice": "default",
+        "voices": [
+          { "id": "default", "displayName": "Default (Neutral)", "locale": "" },
+          { "id": "en_librispeech_1272", "displayName": "LibriSpeech 1272 (English)", "locale": "" },
+          { "id": "ja_funasr_example", "displayName": "FunASR Sample (Japanese)", "locale": "" }
+        ],
+        "languages": [
+          "zh-CN",
+          "en-US",
+          "ja-JP",
+          "ko-KR",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "it-IT",
+          "ru-RU",
+          "ar-SA",
+          "fi-FI",
+          "hi-IN",
+          "id-ID",
+          "ms-MY",
+          "nl-NL",
+          "nb-NO",
+          "pl-PL",
+          "pt-PT",
+          "sv-SE",
+          "th-TH",
+          "tr-TR",
+          "vi-VN",
+          "yue-HK"
+        ]
+      },
+      "extraDataFiles": [
+        { "name": "Fast AR graph", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/fast_ar_int8.tflite?download=true", "downloadFileName": "fast_ar_int8.tflite", "sizeInBytes": 67780320 },
+        { "name": "Codec decoder T128", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/codec_decoder_fp16_T128.tflite?download=true", "downloadFileName": "codec_decoder_fp16_T128.tflite", "sizeInBytes": 261633152 },
+        { "name": "Codec decoder T192", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/codec_decoder_fp16_T192.tflite?download=true", "downloadFileName": "codec_decoder_fp16_T192.tflite", "sizeInBytes": 261829760 },
+        { "name": "BPE tokenizer", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/tokenizer.json?download=true", "downloadFileName": "tokenizer.json", "sizeInBytes": 12217872 },
+        { "name": "English reference codes", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/en_librispeech_1272/codes.npy?download=true", "downloadFileName": "en_codes.npy", "sizeInBytes": 3188 },
+        { "name": "English reference metadata", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/en_librispeech_1272/meta.json?download=true", "downloadFileName": "en_meta.json", "sizeInBytes": 428 },
+        { "name": "Japanese reference codes", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/ja_funasr_example/codes.npy?download=true", "downloadFileName": "ja_codes.npy", "sizeInBytes": 3248 },
+        { "name": "Japanese reference metadata", "url": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b/resolve/581e17f0d13ac3bbf567b49cc2781e7485c210d2/voices/ja_funasr_example/meta.json?download=true", "downloadFileName": "ja_meta.json", "sizeInBytes": 446 }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Audio8-TTS-Realistic-0.6b",
+      "taskTypes": []
+    },
+    {
+      "name": "Magpie TTS 357M (ONNX)",
+      "modelId": "Masterx/magpie-tts-multilingual-357m-ONNX",
+      "modelFile": "text_encoder_int8.onnx",
+      "description": "NVIDIA Magpie TTS Multilingual 357M (INT8 ONNX) neural text-to-speech model running on ONNX Runtime across 10 languages with 5 expressive speakers.",
+      "sizeInBytes": 390242041,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "1b33fbc4057bb4f67effd6944b3a471f886aad9c",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "magpie_tts_multilingual_357m",
+        "defaultVoice": "sofia",
+        "voices": [
+          { "id": "aria", "displayName": "Aria (Female)", "locale": "" },
+          { "id": "jason", "displayName": "Jason (Male)", "locale": "" },
+          { "id": "john", "displayName": "John (Male)", "locale": "" },
+          { "id": "leo", "displayName": "Leo (Male)", "locale": "" },
+          { "id": "sofia", "displayName": "Sofia (Female)", "locale": "" }
+        ],
+        "languages": [
+          "en-US",
+          "de-DE",
+          "es-ES",
+          "fr-FR",
+          "it-IT",
+          "pt-BR",
+          "hi-IN",
+          "ar-SA",
+          "ko-KR",
+          "vi-VN"
+        ]
+      },
+      "extraDataFiles": [
+        { "name": "Decoder step graph (INT8)", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/decoder_step_int8.onnx?download=true", "downloadFileName": "decoder_step_int8.onnx", "sizeInBytes": 119720820 },
+        { "name": "Local step graph (INT8)", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/local_step_int8.onnx?download=true", "downloadFileName": "local_step_int8.onnx", "sizeInBytes": 113947162 },
+        { "name": "NanoCodec decoder graph", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/codec_decoder.onnx?download=true", "downloadFileName": "codec_decoder.onnx", "sizeInBytes": 128130025 },
+        { "name": "Audio embeddings table", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/audio_embeddings.bin?download=true", "downloadFileName": "audio_embeddings.bin", "sizeInBytes": 99483648 },
+        { "name": "Speaker context embeddings", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/speaker_context.bin?download=true", "downloadFileName": "speaker_context.bin", "sizeInBytes": 3333120 },
+        { "name": "Magpie tokenizer vocab", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/magpie_tokenizers.json?download=true", "downloadFileName": "magpie_tokenizers.json", "sizeInBytes": 16139 },
+        { "name": "English IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/en_ipa_cmudict-0.7b_nv23.01.txt?download=true", "downloadFileName": "en_ipa_cmudict-0.7b_nv23.01.txt", "sizeInBytes": 3093097 },
+        { "name": "English heteronyms list", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/en_heteronyms-052722.txt?download=true", "downloadFileName": "en_heteronyms-052722.txt", "sizeInBytes": 1606 },
+        { "name": "German IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/de_nv230119.dict?download=true", "downloadFileName": "de_nv230119.dict", "sizeInBytes": 4313907 },
+        { "name": "German heteronyms list", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/de_nv230119.heteronym?download=true", "downloadFileName": "de_nv230119.heteronym", "sizeInBytes": 44566 },
+        { "name": "Spanish IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/es_ES_nv230301.dict?download=true", "downloadFileName": "es_ES_nv230301.dict", "sizeInBytes": 2230910 },
+        { "name": "Portuguese IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/pt_br_prondict-v1.0.dict?download=true", "downloadFileName": "pt_br_prondict-v1.0.dict", "sizeInBytes": 3580284 },
+        { "name": "Hindi IPA dictionary", "url": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX/resolve/1b33fbc4057bb4f67effd6944b3a471f886aad9c/tokenizer/hi_phoneme_merged_phoneme_dict.dict?download=true", "downloadFileName": "hi_phoneme_merged_phoneme_dict.dict", "sizeInBytes": 7319864 }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/Masterx/magpie-tts-multilingual-357m-ONNX",
+      "taskTypes": []
+    },
+    {
+      "name": "Chatterbox Multilingual (ONNX)",
+      "modelId": "onnx-community/chatterbox-multilingual-ONNX",
+      "modelFile": "onnx/language_model_q4.onnx",
+      "description": "Resemble AI Chatterbox Multilingual (Q4 ONNX) expressive text-to-speech model running on ONNX Runtime across 23 languages.",
+      "sizeInBytes": 227911,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "452d3f434aa592098f1eedac9099f33642ab2da5",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "chatterbox_multilingual_onnx",
+        "defaultVoice": "default",
+        "voices": [
+          { "id": "default", "displayName": "Default Expressive Voice", "locale": "" }
+        ],
+        "languages": [
+          "en-US",
+          "zh-CN",
+          "ja-JP",
+          "ko-KR",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "it-IT",
+          "pt-PT",
+          "ru-RU",
+          "ar-SA",
+          "hi-IN",
+          "nl-NL",
+          "pl-PL",
+          "tr-TR",
+          "sv-SE",
+          "da-DK",
+          "fi-FI",
+          "nb-NO",
+          "el-GR",
+          "he-IL",
+          "ms-MY",
+          "sw-KE"
+        ]
+      },
+      "extraDataFiles": [
+        { "name": "Language model weights (Q4)", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/language_model_q4.onnx_data?download=true", "downloadFileName": "language_model_q4.onnx_data", "sizeInBytes": 353621248 },
+        { "name": "Speech encoder graph", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/speech_encoder.onnx?download=true", "downloadFileName": "speech_encoder.onnx", "sizeInBytes": 1184608 },
+        { "name": "Speech encoder weights", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/speech_encoder.onnx_data?download=true", "downloadFileName": "speech_encoder.onnx_data", "sizeInBytes": 591274880 },
+        { "name": "Token embedding graph", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/embed_tokens.onnx?download=true", "downloadFileName": "embed_tokens.onnx", "sizeInBytes": 13286 },
+        { "name": "Token embedding weights", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/embed_tokens.onnx_data?download=true", "downloadFileName": "embed_tokens.onnx_data", "sizeInBytes": 68390912 },
+        { "name": "Conditional decoder graph", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/conditional_decoder.onnx?download=true", "downloadFileName": "conditional_decoder.onnx", "sizeInBytes": 6350448 },
+        { "name": "Conditional decoder weights", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/onnx/conditional_decoder.onnx_data?download=true", "downloadFileName": "conditional_decoder.onnx_data", "sizeInBytes": 533970816 },
+        { "name": "BPE tokenizer", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/tokenizer.json?download=true", "downloadFileName": "tokenizer.json", "sizeInBytes": 71798 },
+        { "name": "Cangjie Chinese mapping", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/Cangjie5_TC.json?download=true", "downloadFileName": "Cangjie5_TC.json", "sizeInBytes": 1920163 },
+        { "name": "Default voice reference WAV", "url": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX/resolve/452d3f434aa592098f1eedac9099f33642ab2da5/default_voice.wav?download=true", "downloadFileName": "default_voice.wav", "sizeInBytes": 714320 }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX",
+      "taskTypes": []
+    },
+    {
+      "name": "Sopro v2 Turbo (LiteRT)",
+      "modelId": "litert-community/sopro-v2-turbo",
+      "modelFile": "int8/sopro_ar_merged_r6_int8.tflite",
+      "description": "Sopro v2 Turbo compact streaming neural text-to-speech model running natively on LiteRT CompiledModel across English, Portuguese, French, and German.",
+      "sizeInBytes": 55249192,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "ae735c30c3319ff71ccae9035222e00d36aa39a7",
+      "modelType": "tts",
+      "ttsConfig": {
+        "engineModelId": "sopro_v2_turbo",
+        "defaultVoice": "demo_voice",
+        "voices": [
+          { "id": "demo_voice", "displayName": "Demo Voice (CC0)", "locale": "" }
+        ],
+        "languages": [
+          "en-US",
+          "pt-PT",
+          "fr-FR",
+          "de-DE"
+        ]
+      },
+      "extraDataFiles": [
+        { "name": "Runtime contract", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/contract.json?download=true", "downloadFileName": "contract.json", "sizeInBytes": 198247 },
+        { "name": "R6 graph contract", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/contract_r6.json?download=true", "downloadFileName": "contract_r6.json", "sizeInBytes": 93961 },
+        { "name": "R9 graph contract", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/contract_r9.json?download=true", "downloadFileName": "contract_r9.json", "sizeInBytes": 2383 },
+        { "name": "AR lookup tables", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/ar_tables_fp32.bin?download=true", "downloadFileName": "ar_tables_fp32.bin", "sizeInBytes": 25741312 },
+        { "name": "AR lookup table manifest", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/ar_tables_fp32.json?download=true", "downloadFileName": "ar_tables_fp32.json", "sizeInBytes": 801 },
+        { "name": "Demo reference WAV", "url": "https://huggingface.co/kyutai/tts-voices/resolve/323332d33f997de8394f24a193e1a76df720e01a/voice-donations/0a67.wav?download=true", "downloadFileName": "demo_voice.wav", "sizeInBytes": 480044 },
+        { "name": "DSP filterbank constants", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/dsp_constants_fp32.bin?download=true", "downloadFileName": "dsp_constants_fp32.bin", "sizeInBytes": 446224 },
+        { "name": "DSP constants manifest", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/host_assets.json?download=true", "downloadFileName": "host_assets.json", "sizeInBytes": 6665 },
+        { "name": "SentencePiece tokenizer", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/host_assets/tokenizer.model?download=true", "downloadFileName": "tokenizer.model", "sizeInBytes": 370821 },
+        { "name": "Acoustic condition T4096", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_acoustic_condition_t4096_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_acoustic_condition_t4096_wfp16.tflite", "sizeInBytes": 50820160 },
+        { "name": "Acoustic condition T2048", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_acoustic_condition_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_acoustic_condition_wfp16.tflite", "sizeInBytes": 50820160 },
+        { "name": "Acoustic velocity T4096", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_acoustic_velocity_t4096_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_acoustic_velocity_t4096_wfp16.tflite", "sizeInBytes": 65712384 },
+        { "name": "Acoustic velocity T2048", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_acoustic_velocity_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_acoustic_velocity_wfp16.tflite", "sizeInBytes": 64655616 },
+        { "name": "Semantic encoder", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_semantic_encoder_r6_wfp16.tflite?download=true", "downloadFileName": "sopro_semantic_encoder_wfp16.tflite", "sizeInBytes": 41371840 },
+        { "name": "Style prefix graph", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/fp32/sopro_style_prefix_r9_fp32.tflite?download=true", "downloadFileName": "sopro_style_prefix_fp32.tflite", "sizeInBytes": 3193116 },
+        { "name": "Speaker encoder", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_speaker_encoder_wfp16.tflite?download=true", "downloadFileName": "sopro_speaker_encoder_wfp16.tflite", "sizeInBytes": 6516144 },
+        { "name": "Vocoder flush graph", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_vocoder_stream_flush_wfp16.tflite?download=true", "downloadFileName": "sopro_vocoder_stream_flush_wfp16.tflite", "sizeInBytes": 27246640 },
+        { "name": "Vocoder start graph", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_vocoder_stream_start_wfp16.tflite?download=true", "downloadFileName": "sopro_vocoder_stream_start_wfp16.tflite", "sizeInBytes": 27250512 },
+        { "name": "Vocoder step graph", "url": "https://huggingface.co/litert-community/sopro-v2-turbo/resolve/ae735c30c3319ff71ccae9035222e00d36aa39a7/wfp16/sopro_vocoder_stream_step_wfp16.tflite?download=true", "downloadFileName": "sopro_vocoder_stream_step_wfp16.tflite", "sizeInBytes": 27247488 }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/sopro-v2-turbo",
+      "taskTypes": []
     }
   ],
   "deviceRequirements": {

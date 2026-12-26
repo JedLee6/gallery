@@ -103,6 +103,42 @@ abstract class TtsModule {
       return SupertonicTtsEngine(context)
     }
 
+    /** Registers the LiteRT CompiledModel engine for Audio8-TTS Realistic 0.6B. */
+    @Provides
+    @Singleton
+    @IntoMap
+    @TtsEngineKey(TtsEngineType.AUDIO8_LITERT)
+    fun provideAudio8TtsEngine(@ApplicationContext context: Context): TtsService {
+      return Audio8TtsEngine(context)
+    }
+
+    /** Registers the ONNX Runtime engine for Magpie TTS Multilingual 357M. */
+    @Provides
+    @Singleton
+    @IntoMap
+    @TtsEngineKey(TtsEngineType.MAGPIE_ONNX)
+    fun provideMagpieTtsEngine(@ApplicationContext context: Context): TtsService {
+      return MagpieTtsEngine(context)
+    }
+
+    /** Registers the ONNX Runtime engine for Chatterbox Multilingual ONNX. */
+    @Provides
+    @Singleton
+    @IntoMap
+    @TtsEngineKey(TtsEngineType.CHATTERBOX_ONNX)
+    fun provideChatterboxTtsEngine(@ApplicationContext context: Context): TtsService {
+      return ChatterboxTtsEngine(context)
+    }
+
+    /** Registers the LiteRT CompiledModel engine for Sopro v2 Turbo. */
+    @Provides
+    @Singleton
+    @IntoMap
+    @TtsEngineKey(TtsEngineType.SOPRO_LITERT)
+    fun provideSoproTtsEngine(@ApplicationContext context: Context): TtsService {
+      return SoproTtsEngine(context)
+    }
+
     /** Provides the central [TtsServiceProvider] that feature code uses to resolve engines. */
     @Provides
     @Singleton

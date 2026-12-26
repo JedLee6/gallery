@@ -35,4 +35,16 @@ enum class TtsEngineType {
 
   /** Downloadable Supertonic TTS ONNX multi-stage ONNX Runtime engine. */
   SUPERTONIC_ONNX,
+
+  /** Downloadable Audio8-TTS Realistic 0.6B multi-graph LiteRT CompiledModel engine. */
+  AUDIO8_LITERT,
+
+  /** Downloadable Magpie TTS Multilingual 357M multi-session ONNX Runtime engine. */
+  MAGPIE_ONNX,
+
+  /** Downloadable Chatterbox Multilingual ONNX multi-session ONNX Runtime engine. */
+  CHATTERBOX_ONNX,
+
+  /** Downloadable Sopro v2 Turbo streaming LiteRT CompiledModel engine. */
+  SOPRO_LITERT,
 }

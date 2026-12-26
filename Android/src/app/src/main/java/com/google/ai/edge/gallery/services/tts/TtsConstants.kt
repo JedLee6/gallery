@@ -56,6 +56,18 @@ object TtsModelIdentifier {
   /** Downloadable Supertonic TTS ONNX model run on-device via ONNX Runtime. */
   const val SUPERTONIC_TTS_ONNX = "supertonic_tts_onnx"
 
+  /** Downloadable Audio8-TTS Realistic 0.6B model run on-device via LiteRT CompiledModel. */
+  const val AUDIO8_TTS_REALISTIC_0_6B = "audio8_tts_realistic_0_6b"
+
+  /** Downloadable Magpie TTS Multilingual 357M model run on-device via ONNX Runtime. */
+  const val MAGPIE_TTS_MULTILINGUAL_357M = "magpie_tts_multilingual_357m"
+
+  /** Downloadable Chatterbox Multilingual ONNX model run on-device via ONNX Runtime. */
+  const val CHATTERBOX_MULTILINGUAL_ONNX = "chatterbox_multilingual_onnx"
+
+  /** Downloadable Sopro v2 Turbo model run on-device via LiteRT CompiledModel. */
+  const val SOPRO_V2_TURBO = "sopro_v2_turbo"
+
   /** Backward-compatible legacy alias. */
   const val LEGACY_ANDROID_NATIVE: String = ANDROID_NATIVE
 
