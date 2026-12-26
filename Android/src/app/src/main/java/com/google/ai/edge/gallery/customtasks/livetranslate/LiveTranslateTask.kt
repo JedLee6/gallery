@@ -113,9 +113,11 @@ class LiveTranslateTask @Inject constructor(@ApplicationContext private val cont
       viewModel.setRunningStateCallback { isRunning ->
         customTaskData.setAppBarControlsDisabled(isRunning)
       }
+      customTaskData.setHistoryClickHandler { viewModel.openHistorySheet() }
       onDispose {
         customTaskData.setTopBarVisible(true)
         customTaskData.setAppBarControlsDisabled(false)
+        customTaskData.setHistoryClickHandler(null)
       }
     }
 

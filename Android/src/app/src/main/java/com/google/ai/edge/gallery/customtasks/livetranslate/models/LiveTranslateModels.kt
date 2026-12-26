@@ -103,13 +103,38 @@ data class LiveTranslateTurn(
   val isTranslating: Boolean = false,
   val isExpanded: Boolean = true,
   val wasInterrupted: Boolean = false,
+  val isTranscriptionOnly: Boolean = false,
 )
+
+/** One saved spoken utterance and optional translation persisted inside a session history entry. */
+data class LiveTranslateHistoryEntry(
+  val id: String,
+  val sourceLanguage: Language,
+  val targetLanguage: Language,
+  val speakerSide: LiveTranslateSpeakerSide,
+  val sourceText: String,
+  val translatedText: String = "",
+  val isTranscriptionOnly: Boolean = false,
+)
+
+/** Auto-saved Live Translate / Live Transcribe conversation entry displayed in the History sheet. */
+data class LiveTranslateHistorySession(
+  val sessionId: String,
+  val title: String,
+  val startTimestampMs: Long,
+  val entries: List<LiveTranslateHistoryEntry>,
+  val isActiveSession: Boolean = false,
+) {
+  val entryCount: Int
+    get() = entries.size
+}
 
 /** Complete UI state for Live Translate (both Setup & Active Conversation views). */
 data class LiveTranslateUiState(
   val theirLanguage: Language = Language.LANGUAGE_GERMAN,
   val yourLanguage: Language = Language.LANGUAGE_ENGLISH,
   val mode: LiveTranslateMode = LiveTranslateMode.CONVERSATION,
+  val isTranslationEnabled: Boolean = true,
   val hasStartedSession: Boolean = false,
   val isSessionListening: Boolean = false,
   val isRecordingAsr: Boolean = false,
@@ -122,9 +147,13 @@ data class LiveTranslateUiState(
   val isEchoCancellationActive: Boolean = false,
   val phase: LiveTranslatePhase = LiveTranslatePhase.WARMING,
   val liveTranscript: String = "",
+  val liveConfirmedTranscript: String = "",
+  val liveInterimTranscript: String = "",
   val silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
   val audioLevel: Float = 0f,
   val turns: List<LiveTranslateTurn> = emptyList(),
+  val historySessions: List<LiveTranslateHistorySession> = emptyList(),
+  val isHistorySheetOpen: Boolean = false,
   val asrReadiness: SpeechEngineReadiness = SpeechEngineReadiness.WARMING,
   val ttsReadiness: SpeechEngineReadiness = SpeechEngineReadiness.WARMING,
   val asrErrorCause: SpeechEngineErrorCause? = null,

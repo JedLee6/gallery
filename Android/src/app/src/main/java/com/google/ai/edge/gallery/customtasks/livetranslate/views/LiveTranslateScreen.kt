@@ -19,7 +19,12 @@ package com.google.ai.edge.gallery.customtasks.livetranslate.views
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,6 +41,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,13 +63,16 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -98,8 +107,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
@@ -115,6 +133,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livechat.views.buildLiveRecognizingAnnotatedText
 import com.google.ai.edge.gallery.customtasks.livechat.views.rememberLiveSpeechInlineContent
@@ -222,6 +241,8 @@ fun LiveTranslateScreen(
       LiveTranslateConversationContent(
         uiState = uiState,
         micGranted = micPermission.isGranted,
+        onOpenHistory = viewModel::openHistorySheet,
+        onToggleTranslation = viewModel::toggleTranslationEnabled,
         onBackToSetup = { viewModel.returnToSetupScreen() },
         onPickLanguage = { side -> pickerSide = side },
         onSwapLanguages = { viewModel.swapLanguages() },
@@ -238,6 +259,16 @@ fun LiveTranslateScreen(
         onToggleExpand = { turnId -> viewModel.toggleTurnExpanded(turnId) },
       )
     }
+  }
+
+  if (uiState.isHistorySheetOpen) {
+    LiveTranslateHistorySheet(
+      sessions = uiState.historySessions,
+      onNewSession = { viewModel.startNewSession() },
+      onDeleteSession = viewModel::deleteHistorySession,
+      onClearAll = viewModel::clearAllHistorySessions,
+      onDismiss = viewModel::dismissHistorySheet,
+    )
   }
 
   pickerSide?.let { side ->
@@ -630,10 +661,21 @@ private fun LiveTranslateInitStatusRow(isModelReady: Boolean, uiState: LiveTrans
   }
 }
 
+private val LIVE_TRANSLATE_BG = Color(0xFF121316)
+private val LIVE_TRANSLATE_CARD_SURFACE = Color(0xFF1A1C21)
+private val LIVE_TRANSLATE_CHIP_BG = Color(0xFF25272E)
+private val LIVE_TRANSLATE_DIVIDER = Color(0xFF2C2F37)
+private val LIVE_TRANSLATE_WHITE = Color(0xFFF3F4F6)
+private val LIVE_TRANSLATE_GREY = Color(0xFF9AA0A6)
+private val LIVE_TRANSLATE_MUTED = Color(0xFFC4C7C5)
+private val LIVE_TRANSLATE_ACCENT = Color(0xFF8AB4F8)
+
 @Composable
 private fun LiveTranslateConversationContent(
   uiState: LiveTranslateUiState,
   micGranted: Boolean,
+  onOpenHistory: () -> Unit,
+  onToggleTranslation: () -> Unit,
   onBackToSetup: () -> Unit,
   onPickLanguage: (LiveTranslateSpeakerSide) -> Unit,
   onSwapLanguages: () -> Unit,
@@ -646,7 +688,33 @@ private fun LiveTranslateConversationContent(
   val listState = rememberLazyListState()
   val coroutineScope = rememberCoroutineScope()
 
-  val totalItems = uiState.turns.size + if (uiState.liveTranscript.isNotBlank()) 1 else 0
+  val hasLiveSpeech =
+    uiState.liveConfirmedTranscript.isNotBlank() ||
+      uiState.liveInterimTranscript.isNotBlank() ||
+      uiState.liveTranscript.isNotBlank()
+
+  val activeBlock =
+    remember(
+      uiState.turns,
+      uiState.isTranslationEnabled,
+      uiState.theirLanguage,
+      uiState.yourLanguage,
+      uiState.mode,
+      uiState.isSingleLocaleAsr,
+      uiState.activeListeningSide,
+      uiState.liveTranscript,
+      hasLiveSpeech,
+    ) {
+      buildActiveFocalBlock(
+        uiState = uiState,
+        hasLiveSpeech = hasLiveSpeech,
+      )
+    }
+
+  val hasFocalStage =
+    activeBlock.turns.isNotEmpty() || hasLiveSpeech
+  val totalItems =
+    activeBlock.earlierTurns.size + if (hasFocalStage) 1 else 0
   val isAtBottom by remember {
     derivedStateOf {
       val info = listState.layoutInfo
@@ -655,14 +723,16 @@ private fun LiveTranslateConversationContent(
     }
   }
 
-  LaunchedEffect(totalItems, uiState.turns.lastOrNull()?.translatedText) {
+  LaunchedEffect(totalItems, activeBlock.turns.lastOrNull()?.translatedText, hasLiveSpeech) {
     if (totalItems > 0 && isAtBottom) {
       listState.animateScrollToItem(totalItems - 1)
     }
   }
 
-  Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-    // Active Conversation top bar: Back arrow | [ German <-> English ] pill | Settings icon.
+  Column(
+    modifier = Modifier.fillMaxSize().background(LIVE_TRANSLATE_BG).statusBarsPadding()
+  ) {
+    // Active Conversation top bar: Back arrow | [ German <-> English ] pill | History + Tune icons.
     Row(
       modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
@@ -671,6 +741,7 @@ private fun LiveTranslateConversationContent(
         Icon(
           imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
           contentDescription = stringResource(R.string.cd_navigate_back_icon),
+          tint = LIVE_TRANSLATE_WHITE,
         )
       }
 
@@ -678,7 +749,7 @@ private fun LiveTranslateConversationContent(
 
       Surface(
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = LIVE_TRANSLATE_CHIP_BG,
       ) {
         Row(
           modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
@@ -688,13 +759,15 @@ private fun LiveTranslateConversationContent(
             label = getLanguageName(uiState.theirLanguage),
             highlighted =
               uiState.isSingleLocaleAsr &&
+                (uiState.mode.isTwoWay || !uiState.isTranslationEnabled) &&
                 uiState.activeListeningSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE,
             onClick = { onPickLanguage(LiveTranslateSpeakerSide.THEIR_LANGUAGE) },
           )
-          IconButton(onClick = onSwapLanguages, modifier = Modifier.size(32.dp)) {
+          IconButton(onClick = onSwapLanguages, modifier = Modifier.size(30.dp)) {
             Icon(
               imageVector = Icons.Rounded.SwapHoriz,
               contentDescription = stringResource(R.string.livetranslate_swap_languages_cd),
+              tint = LIVE_TRANSLATE_WHITE,
               modifier = Modifier.size(18.dp),
             )
           }
@@ -702,6 +775,7 @@ private fun LiveTranslateConversationContent(
             label = getLanguageName(uiState.yourLanguage),
             highlighted =
               uiState.isSingleLocaleAsr &&
+                (uiState.mode.isTwoWay || !uiState.isTranslationEnabled) &&
                 uiState.activeListeningSide == LiveTranslateSpeakerSide.YOUR_LANGUAGE,
             onClick = { onPickLanguage(LiveTranslateSpeakerSide.YOUR_LANGUAGE) },
           )
@@ -710,17 +784,26 @@ private fun LiveTranslateConversationContent(
 
       Spacer(modifier = Modifier.weight(1f))
 
+      IconButton(onClick = onOpenHistory) {
+        Icon(
+          imageVector = Icons.Rounded.History,
+          contentDescription = stringResource(R.string.livetranslate_history_cd),
+          tint = LIVE_TRANSLATE_WHITE,
+        )
+      }
+
       IconButton(onClick = onOpenModeSheet) {
         Icon(
           imageVector = Icons.Rounded.Tune,
           contentDescription = stringResource(R.string.livetranslate_mode_picker_title),
+          tint = LIVE_TRANSLATE_WHITE,
         )
       }
     }
 
-    // When using single-locale ASR (ML Kit / System Speech) in 2-way mode, let speakers see & tap
-    // which side the microphone is currently listening to.
-    if (uiState.isSingleLocaleAsr && uiState.mode.isTwoWay) {
+    // When using single-locale ASR (ML Kit / System Speech) in 2-way mode or Live Transcribe,
+    // allow tapping which side the microphone listens to.
+    if (uiState.isSingleLocaleAsr && (uiState.mode.isTwoWay || !uiState.isTranslationEnabled)) {
       Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -745,28 +828,34 @@ private fun LiveTranslateConversationContent(
       }
     }
 
-    // Main scrolling list of translation cards.
+    // Main viewport showing earlier turn history above and full-height focal split view below.
     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-      if (uiState.turns.isEmpty() && uiState.liveTranscript.isBlank()) {
+      if (!hasFocalStage && activeBlock.earlierTurns.isEmpty()) {
         val hintText =
-          if (uiState.mode.isTwoWay) {
-            stringResource(
-              R.string.livetranslate_empty_conversation_hint,
-              getLanguageName(uiState.theirLanguage),
-              getLanguageName(uiState.yourLanguage),
-            )
-          } else {
-            stringResource(
-              R.string.livetranslate_empty_listening_hint,
-              getLanguageName(uiState.theirLanguage),
-              getLanguageName(uiState.yourLanguage),
-            )
+          when {
+            !uiState.isTranslationEnabled ->
+              stringResource(
+                R.string.livetranslate_transcribe_empty_hint,
+                getLanguageName(uiState.activeListeningLanguage),
+              )
+            uiState.mode.isTwoWay ->
+              stringResource(
+                R.string.livetranslate_empty_conversation_hint,
+                getLanguageName(uiState.theirLanguage),
+                getLanguageName(uiState.yourLanguage),
+              )
+            else ->
+              stringResource(
+                R.string.livetranslate_empty_listening_hint,
+                getLanguageName(uiState.theirLanguage),
+                getLanguageName(uiState.yourLanguage),
+              )
           }
         Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
           Text(
             text = hintText,
             style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = LIVE_TRANSLATE_GREY,
             textAlign = TextAlign.Center,
           )
         }
@@ -774,25 +863,27 @@ private fun LiveTranslateConversationContent(
         LazyColumn(
           state = listState,
           modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(bottom = 24.dp),
         ) {
-          items(items = uiState.turns, key = { it.id }) { turn ->
+          items(items = activeBlock.earlierTurns, key = { it.id }) { turn ->
             LiveTranslateTurnCard(
               turn = turn,
               isPlayingTts = uiState.replayingTurnId == turn.id && uiState.isSpeakingTts,
               onReplayClick = { onReplayTurn(turn) },
               onToggleExpand = { onToggleExpand(turn.id) },
             )
-            HorizontalDivider(
-              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-            )
+            HorizontalDivider(color = LIVE_TRANSLATE_DIVIDER)
           }
 
-          if (uiState.liveTranscript.isNotBlank()) {
-            item(key = "live_partial_transcript") {
-              LiveTranscriptDraftCard(
-                text = uiState.liveTranscript,
-                silenceEndpointStatus = uiState.silenceEndpointStatus,
+          if (hasFocalStage) {
+            item(key = "active_focal_stage") {
+              LiveTranslateActiveFocalStage(
+                uiState = uiState,
+                focalTurns = activeBlock.turns,
+                sourceLanguage = activeBlock.sourceLanguage,
+                targetLanguage = activeBlock.targetLanguage,
+                hasLiveSpeech = hasLiveSpeech,
+                onReplayTurn = onReplayTurn,
+                modifier = Modifier.fillParentMaxHeight(),
               )
             }
           }
@@ -812,7 +903,8 @@ private fun LiveTranslateConversationContent(
             }
           },
           shape = CircleShape,
-          containerColor = MaterialTheme.colorScheme.secondaryContainer,
+          containerColor = LIVE_TRANSLATE_CHIP_BG,
+          contentColor = LIVE_TRANSLATE_WHITE,
         ) {
           Icon(
             imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -822,13 +914,339 @@ private fun LiveTranslateConversationContent(
       }
     }
 
-    // Bottom glowing Listening / Pause / Mode dock (matching right screenshot).
+    // Bottom glowing Listening / Transcribing wave + Mode + Translate Toggle + Pause/Resume dock.
     LiveTranslateBottomDock(
       uiState = uiState,
       micGranted = micGranted,
       onOpenModeSheet = onOpenModeSheet,
+      onToggleTranslation = onToggleTranslation,
       onToggleListening = onToggleListening,
     )
+  }
+}
+
+private data class ActiveFocalBlock(
+  val earlierTurns: List<LiveTranslateTurn>,
+  val turns: List<LiveTranslateTurn>,
+  val sourceLanguage: Language,
+  val targetLanguage: Language,
+)
+
+private fun buildActiveFocalBlock(
+  uiState: LiveTranslateUiState,
+  hasLiveSpeech: Boolean,
+): ActiveFocalBlock {
+  val turns = uiState.turns
+  if (!uiState.isTranslationEnabled) {
+    // Live Transcribe mode combines trailing transcription-only turns plus active speech.
+    val trailingStart =
+      turns.indexOfLast { !it.isTranscriptionOnly && it.translatedText.isNotBlank() } + 1
+    val earlier = if (trailingStart > 0) turns.subList(0, trailingStart) else emptyList()
+    val active = turns.subList(trailingStart, turns.size)
+    val srcLang =
+      if (uiState.isSingleLocaleAsr || !uiState.mode.isTwoWay) {
+        uiState.activeListeningLanguage
+      } else {
+        active.lastOrNull()?.sourceLanguage ?: uiState.theirLanguage
+      }
+    val tgtLang =
+      if (srcLang == uiState.theirLanguage) uiState.yourLanguage else uiState.theirLanguage
+    return ActiveFocalBlock(
+      earlierTurns = earlier,
+      turns = active,
+      sourceLanguage = srcLang,
+      targetLanguage = tgtLang,
+    )
+  }
+
+  val liveDirection =
+    if (hasLiveSpeech && uiState.liveTranscript.isNotBlank()) {
+      LiveTranslateLanguageHelper.resolveDirection(
+        utterance = uiState.liveTranscript,
+        theirLanguage = uiState.theirLanguage,
+        yourLanguage = uiState.yourLanguage,
+        mode = uiState.mode,
+        singleLocaleActiveSide =
+          if (uiState.isSingleLocaleAsr) uiState.activeListeningSide else null,
+        lastSpeakerSide = turns.lastOrNull()?.speakerSide,
+      )
+    } else {
+      null
+    }
+
+  val lastTurn = turns.lastOrNull()
+  if (lastTurn == null || (liveDirection != null && liveDirection.speakerSide != lastTurn.speakerSide)) {
+    val src = liveDirection?.sourceLanguage ?: uiState.theirLanguage
+    val tgt = liveDirection?.targetLanguage ?: uiState.yourLanguage
+    return ActiveFocalBlock(
+      earlierTurns = turns,
+      turns = emptyList(),
+      sourceLanguage = src,
+      targetLanguage = tgt,
+    )
+  }
+
+  val activeSide = lastTurn.speakerSide
+  val trailingStart =
+    turns.indexOfLast { it.speakerSide != activeSide || it.isTranscriptionOnly } + 1
+  return ActiveFocalBlock(
+    earlierTurns = if (trailingStart > 0) turns.subList(0, trailingStart) else emptyList(),
+    turns = turns.subList(trailingStart, turns.size),
+    sourceLanguage = lastTurn.sourceLanguage,
+    targetLanguage = lastTurn.targetLanguage,
+  )
+}
+
+@Composable
+private fun LiveTranslateActiveFocalStage(
+  uiState: LiveTranslateUiState,
+  focalTurns: List<LiveTranslateTurn>,
+  sourceLanguage: Language,
+  targetLanguage: Language,
+  hasLiveSpeech: Boolean,
+  onReplayTurn: (LiveTranslateTurn) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  var isSourceExpanded by remember { mutableStateOf(false) }
+  val sourceScrollState = rememberScrollState()
+  val translationScrollState = rememberScrollState()
+
+  val finishedParts =
+    buildList {
+      for (turn in focalTurns) {
+        val text = turn.sourceText.trim()
+        if (text.isNotEmpty()) add(text)
+      }
+      val confirmedLive = uiState.liveConfirmedTranscript.trim()
+      if (confirmedLive.isNotEmpty()) add(confirmedLive)
+    }
+  val finishedSourceText = finishedParts.joinToString(" ")
+  val interimSourceText =
+    when {
+      uiState.liveInterimTranscript.isNotBlank() -> uiState.liveInterimTranscript.trim()
+      uiState.liveConfirmedTranscript.isBlank() && uiState.liveTranscript.isNotBlank() ->
+        uiState.liveTranscript.trim()
+      else -> ""
+    }
+
+  val showIndicator =
+    hasLiveSpeech &&
+      uiState.isSessionListening &&
+      (uiState.phase == LiveTranslatePhase.LISTENING ||
+        uiState.silenceEndpointStatus.phase != LiveSpeechEndpointUiPhase.NONE)
+
+  val inlineContent =
+    rememberLiveSpeechInlineContent(
+      status = uiState.silenceEndpointStatus,
+      indicatorColor = LIVE_TRANSLATE_ACCENT,
+      pillBackgroundColor = LIVE_TRANSLATE_CHIP_BG,
+      pillBorderColor = LIVE_TRANSLATE_ACCENT.copy(alpha = 0.45f),
+    )
+  val inlineIndicatorId = remember(inlineContent) { inlineContent.keys.firstOrNull() }
+
+  val annotatedSourceText =
+    remember(finishedSourceText, interimSourceText, showIndicator, inlineIndicatorId) {
+      buildAnnotatedString {
+        if (finishedSourceText.isNotEmpty()) {
+          withStyle(SpanStyle(color = LIVE_TRANSLATE_WHITE)) {
+            append(finishedSourceText)
+          }
+        }
+        if (interimSourceText.isNotEmpty()) {
+          if (finishedSourceText.isNotEmpty()) {
+            append(" ")
+          }
+          withStyle(SpanStyle(color = LIVE_TRANSLATE_GREY)) {
+            append(interimSourceText)
+          }
+        }
+        if (showIndicator && inlineIndicatorId != null) {
+          append(" ")
+          appendInlineContent(inlineIndicatorId, "\uFFFC")
+        }
+      }
+    }
+
+  LaunchedEffect(annotatedSourceText.text, sourceScrollState.maxValue) {
+    if (sourceScrollState.maxValue > 0) {
+      sourceScrollState.animateScrollTo(sourceScrollState.maxValue)
+    }
+  }
+
+  val replayTurn =
+    remember(focalTurns) { focalTurns.lastOrNull { it.translatedText.isNotBlank() } }
+  val isPlayingTts =
+    replayTurn != null && uiState.replayingTurnId == replayTurn.id && uiState.isSpeakingTts
+  val replayCd =
+    stringResource(
+      if (isPlayingTts) R.string.livetranslate_stop_playback_cd
+      else R.string.livetranslate_replay_cd
+    )
+  val expandCd = stringResource(R.string.livetranslate_expand_cd)
+
+  val sourceFontSize = 20.sp
+  val sourceLineHeight = 27.sp
+  val fourLineMaxHeight = with(LocalDensity.current) { (sourceLineHeight * 4).toDp() } + 4.dp
+
+  Surface(
+    color = LIVE_TRANSLATE_CARD_SURFACE,
+    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    modifier = modifier.fillMaxWidth().padding(horizontal = 8.dp),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text =
+            if (uiState.isTranslationEnabled) {
+              "${getLanguageName(sourceLanguage)} \u2192 ${getLanguageName(targetLanguage)}"
+            } else {
+              stringResource(
+                R.string.livetranslate_transcribe_header,
+                getLanguageName(sourceLanguage),
+              )
+            },
+          style = MaterialTheme.typography.titleSmall,
+          color = LIVE_TRANSLATE_MUTED,
+          modifier = Modifier.weight(1f),
+        )
+        if (uiState.isTranslationEnabled) {
+          Surface(
+            onClick = { replayTurn?.let(onReplayTurn) },
+            enabled = replayTurn != null,
+            shape = CircleShape,
+            color = LIVE_TRANSLATE_CHIP_BG,
+            modifier = Modifier.size(36.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector =
+                  if (isPlayingTts) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                contentDescription = replayCd,
+                tint =
+                  when {
+                    isPlayingTts -> LIVE_TRANSLATE_ACCENT
+                    replayTurn != null -> LIVE_TRANSLATE_WHITE
+                    else -> LIVE_TRANSLATE_GREY.copy(alpha = 0.45f)
+                  },
+                modifier = Modifier.size(19.dp),
+              )
+            }
+          }
+          Spacer(modifier = Modifier.width(8.dp))
+          Surface(
+            onClick = { isSourceExpanded = !isSourceExpanded },
+            shape = CircleShape,
+            color = LIVE_TRANSLATE_CHIP_BG,
+            modifier = Modifier.size(36.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector =
+                  if (isSourceExpanded) Icons.Rounded.KeyboardArrowUp
+                  else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = expandCd,
+                tint = LIVE_TRANSLATE_WHITE,
+                modifier = Modifier.size(22.dp),
+              )
+            }
+          }
+        }
+      }
+
+      Spacer(modifier = Modifier.height(10.dp))
+
+      if (!uiState.isTranslationEnabled) {
+        // Live Transcribe mode: full space shows finished text in white + transcribing in grey.
+        Box(
+          modifier =
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(sourceScrollState)
+        ) {
+          SelectionContainer {
+            Text(
+              text = annotatedSourceText,
+              inlineContent = inlineContent,
+              fontSize = 23.sp,
+              lineHeight = 32.sp,
+              color = LIVE_TRANSLATE_WHITE,
+            )
+          }
+        }
+      } else {
+        // Source pane folded into 4 lines (unless toggled expanded), scrolling smoothly to latest.
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .then(
+                if (isSourceExpanded) {
+                  Modifier.weight(0.42f, fill = false)
+                } else {
+                  Modifier.heightIn(max = fourLineMaxHeight)
+                }
+              )
+              .verticalScroll(sourceScrollState)
+        ) {
+          SelectionContainer {
+            Text(
+              text = annotatedSourceText,
+              inlineContent = inlineContent,
+              fontSize = sourceFontSize,
+              lineHeight = sourceLineHeight,
+              color = LIVE_TRANSLATE_WHITE,
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = LIVE_TRANSLATE_DIVIDER, thickness = 1.dp)
+        Spacer(modifier = Modifier.height(12.dp))
+
+        val combinedTranslation =
+          remember(focalTurns) {
+            focalTurns
+              .mapNotNull { it.translatedText.trim().takeIf { txt -> txt.isNotEmpty() } }
+              .joinToString(" ")
+          }
+        val isTranslatingNow = focalTurns.any { it.isTranslating }
+
+        LaunchedEffect(combinedTranslation, translationScrollState.maxValue) {
+          if (translationScrollState.maxValue > 0) {
+            translationScrollState.animateScrollTo(translationScrollState.maxValue)
+          }
+        }
+
+        // Translated text fills all remaining vertical space and auto-scrolls to bottom.
+        Box(
+          modifier =
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(translationScrollState)
+        ) {
+          when {
+            combinedTranslation.isNotBlank() -> {
+              SelectionContainer {
+                Text(
+                  text = combinedTranslation,
+                  fontSize = 25.sp,
+                  lineHeight = 34.sp,
+                  color = LIVE_TRANSLATE_WHITE,
+                )
+              }
+            }
+            isTranslatingNow -> {
+              Text(
+                text = stringResource(R.string.livetranslate_status_translating),
+                fontSize = 24.sp,
+                fontStyle = FontStyle.Italic,
+                color = LIVE_TRANSLATE_GREY,
+              )
+            }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -841,17 +1259,13 @@ private fun TopLanguagePillButton(
   Surface(
     onClick = onClick,
     shape = RoundedCornerShape(18.dp),
-    color =
-      if (highlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-      else Color.Transparent,
+    color = if (highlighted) LIVE_TRANSLATE_ACCENT.copy(alpha = 0.22f) else Color.Transparent,
   ) {
     Text(
       text = label,
       style = MaterialTheme.typography.labelLarge,
       fontWeight = FontWeight.Medium,
-      color =
-        if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer
-        else MaterialTheme.colorScheme.onSurface,
+      color = if (highlighted) LIVE_TRANSLATE_ACCENT else LIVE_TRANSLATE_WHITE,
       modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
     )
   }
@@ -874,25 +1288,33 @@ private fun LiveTranslateTurnCard(
   Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       Text(
-        text = "${getLanguageName(turn.sourceLanguage)} \u2192 ${getLanguageName(turn.targetLanguage)}",
+        text =
+          if (turn.isTranscriptionOnly && turn.translatedText.isBlank()) {
+            stringResource(
+              R.string.livetranslate_transcribe_header,
+              getLanguageName(turn.sourceLanguage),
+            )
+          } else {
+            "${getLanguageName(turn.sourceLanguage)} \u2192 ${getLanguageName(turn.targetLanguage)}"
+          },
         style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = LIVE_TRANSLATE_MUTED,
         modifier = Modifier.weight(1f),
       )
-      IconButton(
-        onClick = onReplayClick,
-        enabled = turn.translatedText.isNotBlank(),
-        modifier = Modifier.size(36.dp),
-      ) {
-        Icon(
-          imageVector =
-            if (isPlayingTts) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
-          contentDescription = replayCd,
-          tint =
-            if (isPlayingTts) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.size(20.dp),
-        )
+      if (!turn.isTranscriptionOnly || turn.translatedText.isNotBlank()) {
+        IconButton(
+          onClick = onReplayClick,
+          enabled = turn.translatedText.isNotBlank(),
+          modifier = Modifier.size(36.dp),
+        ) {
+          Icon(
+            imageVector =
+              if (isPlayingTts) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+            contentDescription = replayCd,
+            tint = if (isPlayingTts) LIVE_TRANSLATE_ACCENT else LIVE_TRANSLATE_MUTED,
+            modifier = Modifier.size(20.dp),
+          )
+        }
       }
       IconButton(onClick = onToggleExpand, modifier = Modifier.size(36.dp)) {
         Icon(
@@ -900,7 +1322,7 @@ private fun LiveTranslateTurnCard(
             if (turn.isExpanded) Icons.Rounded.KeyboardArrowUp
             else Icons.Rounded.KeyboardArrowDown,
           contentDescription = expandCd,
-          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          tint = LIVE_TRANSLATE_MUTED,
           modifier = Modifier.size(22.dp),
         )
       }
@@ -908,69 +1330,38 @@ private fun LiveTranslateTurnCard(
 
     Spacer(modifier = Modifier.height(6.dp))
 
-    Text(
-      text = turn.sourceText,
-      fontSize = 19.sp,
-      lineHeight = 27.sp,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-      maxLines = if (turn.isExpanded) Int.MAX_VALUE else 2,
-      overflow = TextOverflow.Ellipsis,
-    )
-
-    Spacer(modifier = Modifier.height(10.dp))
+    SelectionContainer {
+      Text(
+        text = turn.sourceText,
+        fontSize = 19.sp,
+        lineHeight = 26.sp,
+        color = LIVE_TRANSLATE_WHITE,
+        maxLines = if (turn.isExpanded) Int.MAX_VALUE else 4,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
 
     if (turn.isTranslating && turn.translatedText.isBlank()) {
+      Spacer(modifier = Modifier.height(10.dp))
       Text(
         text = stringResource(R.string.livetranslate_status_translating),
         fontSize = 22.sp,
         fontStyle = FontStyle.Italic,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+        color = LIVE_TRANSLATE_GREY,
       )
     } else if (turn.translatedText.isNotBlank()) {
-      Text(
-        text = turn.translatedText,
-        fontSize = 24.sp,
-        lineHeight = 32.sp,
-        color = MaterialTheme.colorScheme.onSurface,
-        maxLines = if (turn.isExpanded) Int.MAX_VALUE else 3,
-        overflow = TextOverflow.Ellipsis,
-      )
+      Spacer(modifier = Modifier.height(10.dp))
+      SelectionContainer {
+        Text(
+          text = turn.translatedText,
+          fontSize = 24.sp,
+          lineHeight = 32.sp,
+          color = LIVE_TRANSLATE_WHITE,
+          maxLines = if (turn.isExpanded) Int.MAX_VALUE else 4,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
     }
-  }
-}
-
-@Composable
-private fun LiveTranscriptDraftCard(
-  text: String,
-  silenceEndpointStatus: SilenceEndpointStatus,
-) {
-  val inlineContent =
-    rememberLiveSpeechInlineContent(
-      status = silenceEndpointStatus,
-      indicatorColor = MaterialTheme.colorScheme.primary,
-      pillBackgroundColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-      pillBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-    )
-  val annotatedText =
-    buildLiveRecognizingAnnotatedText(
-      text = text,
-      isStreaming = true,
-      status = silenceEndpointStatus,
-    )
-  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
-    Text(
-      text = stringResource(R.string.livetranslate_status_listening),
-      style = MaterialTheme.typography.labelLarge,
-      color = MaterialTheme.colorScheme.primary,
-    )
-    Spacer(modifier = Modifier.height(4.dp))
-    Text(
-      text = annotatedText,
-      inlineContent = inlineContent,
-      fontSize = 19.sp,
-      lineHeight = 26.sp,
-      color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-    )
   }
 }
 
@@ -979,29 +1370,20 @@ private fun LiveTranslateBottomDock(
   uiState: LiveTranslateUiState,
   micGranted: Boolean,
   onOpenModeSheet: () -> Unit,
+  onToggleTranslation: () -> Unit,
   onToggleListening: () -> Unit,
 ) {
-  val glowAlpha by
-    animateFloatAsState(
-      targetValue =
-        if (uiState.isSessionListening) {
-          (0.35f + uiState.audioLevel * 0.65f).coerceIn(0.35f, 1f)
-        } else {
-          0f
-        },
-      animationSpec = tween(durationMillis = 150),
-      label = "dockGlowAlpha",
-    )
-
   val statusText =
-    when (uiState.phase) {
-      LiveTranslatePhase.TRANSLATING -> stringResource(R.string.livetranslate_status_translating)
-      LiveTranslatePhase.SPEAKING -> stringResource(R.string.livetranslate_status_speaking)
-      LiveTranslatePhase.LISTENING -> stringResource(R.string.livetranslate_status_listening)
-      LiveTranslatePhase.PAUSED,
-      LiveTranslatePhase.READY,
-      LiveTranslatePhase.WARMING,
-      LiveTranslatePhase.ERROR -> stringResource(R.string.livetranslate_status_paused)
+    when {
+      !uiState.isTranslationEnabled && uiState.isSessionListening ->
+        stringResource(R.string.livetranslate_status_transcribing)
+      uiState.phase == LiveTranslatePhase.TRANSLATING ->
+        stringResource(R.string.livetranslate_status_translating)
+      uiState.phase == LiveTranslatePhase.SPEAKING ->
+        stringResource(R.string.livetranslate_status_speaking)
+      uiState.phase == LiveTranslatePhase.LISTENING ->
+        stringResource(R.string.livetranslate_status_listening)
+      else -> stringResource(R.string.livetranslate_status_paused)
     }
 
   val actionCd =
@@ -1009,90 +1391,267 @@ private fun LiveTranslateBottomDock(
       if (uiState.isSessionListening) R.string.livetranslate_pause_cd
       else R.string.livetranslate_resume_cd
     )
-
-  Column(
-    modifier =
-      Modifier.fillMaxWidth()
-        .background(
-          Brush.verticalGradient(
-            colors =
-              listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f * glowAlpha),
-                MaterialTheme.colorScheme.surface,
-              )
-          )
-        )
-        .navigationBarsPadding()
-        .padding(top = 10.dp, bottom = 14.dp, start = 20.dp, end = 20.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-  ) {
-    Text(
-      text = statusText,
-      style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
+  val translationToggleCd =
+    stringResource(
+      if (uiState.isTranslationEnabled) R.string.livetranslate_translation_toggle_on_cd
+      else R.string.livetranslate_translation_toggle_off_cd
     )
 
-    Spacer(modifier = Modifier.height(12.dp))
+  Box(
+    modifier = Modifier.fillMaxWidth().background(LIVE_TRANSLATE_BG),
+  ) {
+    LiveTranslateAudioAuroraWave(
+      audioLevel = uiState.audioLevel,
+      isListening = uiState.isSessionListening,
+      modifier = Modifier.fillMaxWidth().height(54.dp).align(Alignment.TopCenter),
+    )
 
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.Center,
-      verticalAlignment = Alignment.CenterVertically,
+    Column(
+      modifier =
+        Modifier.fillMaxWidth()
+          .navigationBarsPadding()
+          .padding(top = 12.dp, bottom = 14.dp, start = 16.dp, end = 16.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-      val modeIcon =
-        when (uiState.mode) {
-          LiveTranslateMode.LISTENING -> Icons.Rounded.Hearing
-          LiveTranslateMode.CONVERSATION -> Icons.Rounded.RecordVoiceOver
-          LiveTranslateMode.TEXT_ONLY -> Icons.Rounded.Article
-        }
-      Surface(
-        onClick = onOpenModeSheet,
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+      Text(
+        text = statusText,
+        style = MaterialTheme.typography.bodyMedium,
+        color = LIVE_TRANSLATE_MUTED,
+      )
+
+      Spacer(modifier = Modifier.height(14.dp))
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        val modeIcon =
+          when (uiState.mode) {
+            LiveTranslateMode.LISTENING -> Icons.Rounded.Hearing
+            LiveTranslateMode.CONVERSATION -> Icons.Rounded.RecordVoiceOver
+            LiveTranslateMode.TEXT_ONLY -> Icons.Rounded.Article
+          }
+        Surface(
+          onClick = onOpenModeSheet,
+          shape = RoundedCornerShape(24.dp),
+          color = LIVE_TRANSLATE_CHIP_BG,
+          border = BorderStroke(1.dp, LIVE_TRANSLATE_DIVIDER),
+          modifier = Modifier.weight(1f, fill = false),
         ) {
-          Icon(imageVector = modeIcon, contentDescription = null, modifier = Modifier.size(18.dp))
-          Text(
-            text = stringResource(uiState.mode.titleResId),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
+          Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(
+              imageVector = modeIcon,
+              contentDescription = null,
+              tint = LIVE_TRANSLATE_WHITE,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = stringResource(uiState.mode.titleResId),
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Medium,
+              color = LIVE_TRANSLATE_WHITE,
+              maxLines = 1,
+              softWrap = false,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+        }
+
+        // Translation On/Off button right next to Pause/Resume: turning off enters Live Transcribe.
+        Surface(
+          onClick = onToggleTranslation,
+          shape = RoundedCornerShape(24.dp),
+          color =
+            if (uiState.isTranslationEnabled) {
+              Color(0xFF1F3554)
+            } else {
+              LIVE_TRANSLATE_CHIP_BG
+            },
+          border =
+            BorderStroke(
+              1.dp,
+              if (uiState.isTranslationEnabled) {
+                LIVE_TRANSLATE_ACCENT.copy(alpha = 0.55f)
+              } else {
+                LIVE_TRANSLATE_DIVIDER
+              },
+            ),
+          modifier = Modifier.semantics { contentDescription = translationToggleCd },
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(
+              imageVector =
+                if (uiState.isTranslationEnabled) Icons.Rounded.Translate
+                else Icons.Rounded.Subtitles,
+              contentDescription = null,
+              tint = if (uiState.isTranslationEnabled) LIVE_TRANSLATE_ACCENT else LIVE_TRANSLATE_WHITE,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text =
+                stringResource(
+                  if (uiState.isTranslationEnabled) R.string.livetranslate_translation_on_label
+                  else R.string.livetranslate_translation_off_label
+                ),
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Medium,
+              color = if (uiState.isTranslationEnabled) LIVE_TRANSLATE_ACCENT else LIVE_TRANSLATE_WHITE,
+              maxLines = 1,
+              softWrap = false,
+            )
+          }
+        }
+
+        val buttonColor =
+          if (uiState.isSessionListening) {
+            Color(0xFFE53935)
+          } else {
+            Color(0xFF1A73E8)
+          }
+
+        FilledIconButton(
+          onClick = onToggleListening,
+          colors =
+            IconButtonDefaults.filledIconButtonColors(
+              containerColor = buttonColor,
+              contentColor = Color.White,
+            ),
+          shape = RoundedCornerShape(24.dp),
+          modifier = Modifier.width(68.dp).height(46.dp).semantics { contentDescription = actionCd },
+        ) {
+          Icon(
+            imageVector =
+              if (uiState.isSessionListening) Icons.Rounded.Pause else Icons.Rounded.Mic,
+            contentDescription = if (micGranted) actionCd else null,
+            modifier = Modifier.size(24.dp),
           )
         }
       }
-
-      Spacer(modifier = Modifier.width(12.dp))
-
-      val buttonColor =
-        if (uiState.isSessionListening) {
-          Color(0xFFE53935)
-        } else {
-          MaterialTheme.colorScheme.primary
-        }
-      val contentColor =
-        if (uiState.isSessionListening) Color.White else MaterialTheme.colorScheme.onPrimary
-
-      FilledIconButton(
-        onClick = onToggleListening,
-        colors =
-          IconButtonDefaults.filledIconButtonColors(
-            containerColor = buttonColor,
-            contentColor = contentColor,
-          ),
-        modifier = Modifier.size(56.dp).semantics { contentDescription = actionCd },
-      ) {
-        Icon(
-          imageVector =
-            if (uiState.isSessionListening) Icons.Rounded.Pause else Icons.Rounded.Mic,
-          contentDescription = if (micGranted) actionCd else null,
-          modifier = Modifier.size(26.dp),
-        )
-      }
     }
+  }
+}
+
+@Composable
+private fun LiveTranslateAudioAuroraWave(
+  audioLevel: Float,
+  isListening: Boolean,
+  modifier: Modifier = Modifier,
+) {
+  val smoothedLevel by
+    animateFloatAsState(
+      targetValue = if (isListening) audioLevel.coerceIn(0f, 1f) else 0f,
+      animationSpec = tween(durationMillis = 110),
+      label = "auroraAudioLevel",
+    )
+  val infiniteTransition = rememberInfiniteTransition(label = "auroraDrift")
+  val driftPhase by
+    infiniteTransition.animateFloat(
+      initialValue = 0f,
+      targetValue = 1f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(durationMillis = 2800, easing = LinearEasing),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "auroraDriftPhase",
+    )
+
+  Canvas(modifier = modifier) {
+    val activeBoost = if (isListening) (0.28f + smoothedLevel * 0.72f).coerceIn(0f, 1f) else 0.06f
+    val w = size.width
+    val h = size.height
+
+    // Soft horizontal Google Translate-style horizon bloom (cyan -> blue -> purple -> pink).
+    val horizonBrush =
+      Brush.horizontalGradient(
+        colors =
+          listOf(
+            Color(0xFF38BDF8).copy(alpha = 0.22f * activeBoost),
+            Color(0xFF4285F4).copy(alpha = 0.42f * activeBoost),
+            Color(0xFF8B5CF6).copy(alpha = 0.46f * activeBoost),
+            Color(0xFFEC4899).copy(alpha = 0.34f * activeBoost),
+            Color(0xFF38BDF8).copy(alpha = 0.16f * activeBoost),
+          ),
+      )
+    drawRect(
+      brush = horizonBrush,
+      size = Size(w, h),
+    )
+
+    // Top-down vignette so glow concentrates smoothly along the horizon behind "Listening...".
+    drawRect(
+      brush =
+        Brush.verticalGradient(
+          colors =
+            listOf(
+              LIVE_TRANSLATE_BG.copy(alpha = 0.96f),
+              LIVE_TRANSLATE_BG.copy(alpha = 0.35f - 0.25f * smoothedLevel),
+              LIVE_TRANSLATE_BG.copy(alpha = 0.85f),
+            ),
+        ),
+      size = Size(w, h),
+    )
+
+    if (isListening) {
+      val centerY = h * 0.42f
+      val pulseRadius = w * (0.24f + smoothedLevel * 0.22f)
+      val shift = (driftPhase - 0.5f) * w * 0.18f
+
+      drawCircle(
+        brush =
+          Brush.radialGradient(
+            colors =
+              listOf(
+                Color(0xFF4285F4).copy(alpha = 0.45f * activeBoost),
+                Color.Transparent,
+              ),
+            center = Offset(w * 0.32f + shift, centerY),
+            radius = pulseRadius,
+          ),
+        center = Offset(w * 0.32f + shift, centerY),
+        radius = pulseRadius,
+      )
+      drawCircle(
+        brush =
+          Brush.radialGradient(
+            colors =
+              listOf(
+                Color(0xFFEC4899).copy(alpha = 0.38f * activeBoost),
+                Color.Transparent,
+              ),
+            center = Offset(w * 0.68f - shift, centerY),
+            radius = pulseRadius,
+          ),
+        center = Offset(w * 0.68f - shift, centerY),
+        radius = pulseRadius,
+      )
+    }
+
+    // Crisp luminous horizon core line reacting subtly to speech volume.
+    drawRect(
+      brush =
+        Brush.horizontalGradient(
+          colors =
+            listOf(
+              Color.Transparent,
+              Color(0xFF38BDF8).copy(alpha = 0.55f * activeBoost),
+              Color(0xFF7C4DFF).copy(alpha = 0.72f * activeBoost),
+              Color(0xFFF43F5E).copy(alpha = 0.55f * activeBoost),
+              Color.Transparent,
+            ),
+        ),
+      topLeft = Offset(0f, 0f),
+      size = Size(w, 2.5f + smoothedLevel * 2.5f),
+    )
   }
 }
 

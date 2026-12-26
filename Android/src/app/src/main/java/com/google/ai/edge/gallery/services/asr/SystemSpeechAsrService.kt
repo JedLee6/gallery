@@ -142,6 +142,10 @@ class SystemSpeechAsrService(
   private val _currentAmplitude = MutableStateFlow(0f)
   override val currentAmplitude: StateFlow<Float> = _currentAmplitude.asStateFlow()
 
+  private val _currentTranscriptSnapshot = MutableStateFlow(AsrTranscriptSnapshot())
+  override val currentTranscriptSnapshot: StateFlow<AsrTranscriptSnapshot> =
+    _currentTranscriptSnapshot.asStateFlow()
+
   override val activeModel: AsrModelMetadata = AsrModelRegistry.systemDefaultModel()
 
   override val availableModels: List<AsrModelMetadata> = listOf(activeModel)
@@ -372,9 +376,18 @@ class SystemSpeechAsrService(
     activeSessionFinished = sessionFinished
     isStopping = false
     isCancelled = false
+    _currentTranscriptSnapshot.value = AsrTranscriptSnapshot()
     val finalizedSegments = StringBuilder()
     var latestPartialSegment = ""
     var autoRestartCount = 0
+
+    fun publishSnapshot() {
+      _currentTranscriptSnapshot.value =
+        AsrTranscriptSnapshot(
+          finalText = finalizedSegments.toString().trim(),
+          interimText = if (options.showInterimResults) latestPartialSegment.trim() else "",
+        )
+    }
 
     fun appendSegment(rawSegment: String): String {
       latestPartialSegment = ""
@@ -385,6 +398,7 @@ class SystemSpeechAsrService(
         }
         finalizedSegments.append(segment)
       }
+      publishSnapshot()
       return finalizedSegments.toString().trim()
     }
 
@@ -400,6 +414,7 @@ class SystemSpeechAsrService(
       _currentAmplitude.value = 0f
       val cumulative = finalizedSegments.toString().trim()
       if (!isCancelled && cumulative.isNotEmpty()) {
+        publishSnapshot()
         val unused = trySend(cumulative)
       }
       closeAudioStreamImmediately()
@@ -624,6 +639,7 @@ class SystemSpeechAsrService(
                 }
               if (partialText.isEmpty()) return
               latestPartialSegment = partialText
+              publishSnapshot()
               if (!options.showInterimResults) return
               val prefix =
                 if (finalizedSegments.isNotEmpty() && !finalizedSegments.endsWith(" ")) {
@@ -726,6 +742,7 @@ class SystemSpeechAsrService(
     withContext(mainDispatcher) {
       isCancelled = true
       _currentAmplitude.value = 0f
+      _currentTranscriptSnapshot.value = AsrTranscriptSnapshot()
       closeAudioStreamImmediately()
       activeSessionFinished?.complete(Unit)
       activeSessionFinished = null
@@ -740,6 +757,7 @@ class SystemSpeechAsrService(
   override fun release() {
     isCancelled = true
     _currentAmplitude.value = 0f
+    _currentTranscriptSnapshot.value = AsrTranscriptSnapshot()
     closeAudioStreamImmediately()
     ioScope.coroutineContext.cancelChildren()
     mainScope.coroutineContext.cancelChildren()

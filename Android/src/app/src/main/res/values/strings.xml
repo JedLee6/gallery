@@ -2435,6 +2435,26 @@
   <string name="livetranslate_mic_permission_body" translatable="true" description="Body text explaining why microphone permission is needed in Live Translate. [CHAR_LIMIT=130]">Live Translate needs microphone access to transcribe speech and translate conversations in real time.</string>
   <string name="livetranslate_error_fallback" translatable="true" description="Fallback error message when translation fails. [CHAR_LIMIT=60]">Could not translate that phrase. Please try again.</string>
   <string name="livetranslate_unsupported_language_banner" translatable="true" description="Warning shown when selected TTS or ASR engine may not support a chosen language. [CHAR_LIMIT=110]">Selected speech engine may have limited support for %1$s.</string>
+  <string name="livetranslate_history_cd" translatable="true" description="Content description for Live Translate history button. [CHAR_LIMIT=30]">History</string>
+  <string name="livetranslate_history_title" translatable="true" description="Title shown at the top of the Live Translate history sheet. [CHAR_LIMIT=30]">History</string>
+  <string name="livetranslate_history_empty" translatable="true" description="Empty state shown when no saved Live Translate sessions exist yet. [CHAR_LIMIT=130]">No saved conversations yet.\nTranscriptions and translations are saved automatically.</string>
+  <string name="livetranslate_history_untitled" translatable="true" description="Fallback title when a saved Live Translate session has no transcribed text. [CHAR_LIMIT=35]">Untitled transcription</string>
+  <string name="livetranslate_history_new_session" translatable="true" description="Button label in history sheet to start a fresh Live Translate session. [CHAR_LIMIT=20]">New</string>
+  <string name="livetranslate_history_clear_all" translatable="true" description="Button label to delete all saved Live Translate sessions. [CHAR_LIMIT=20]">Clear all</string>
+  <string name="livetranslate_history_clear_confirm_title" translatable="true" description="Dialog title confirming clearing all Live Translate history. [CHAR_LIMIT=40]">Clear all history?</string>
+  <string name="livetranslate_history_clear_confirm_body" translatable="true" description="Dialog message warning that clearing Live Translate history removes saved sessions. [CHAR_LIMIT=140]">This will permanently remove all saved Live Translate conversations and transcriptions.</string>
+  <string name="livetranslate_history_delete_cd" translatable="true" description="Content description for deleting a single saved history entry. [CHAR_LIMIT=30]">Delete conversation</string>
+  <string name="livetranslate_history_back_cd" translatable="true" description="Content description for returning from history detail view to list. [CHAR_LIMIT=30]">Back to list</string>
+  <string name="livetranslate_history_turns_count" translatable="true" description="Subtitle showing how many transcribed turns a saved session has. [CHAR_LIMIT=25]">%1$d entries</string>
+  <string name="livetranslate_translation_on_label" translatable="true" description="Short button label shown next to pause/resume when live translation is enabled. [CHAR_LIMIT=18]">Translate</string>
+  <string name="livetranslate_translation_off_label" translatable="true" description="Short button label shown next to pause/resume when live translation is turned off (Live Transcribe mode). [CHAR_LIMIT=18]">Transcribe</string>
+  <string name="livetranslate_translation_toggle_on_cd" translatable="true" description="Accessibility label for toggling translation off to switch to Live Transcribe mode. [CHAR_LIMIT=70]">Turn off translation and switch to Live Transcribe</string>
+  <string name="livetranslate_translation_toggle_off_cd" translatable="true" description="Accessibility label for turning translation back on. [CHAR_LIMIT=45]">Turn on live translation</string>
+  <string name="livetranslate_transcribe_header" translatable="true" description="Header label shown when translation is off in Live Transcribe mode. [CHAR_LIMIT=40]">Live Transcribe (%1$s)</string>
+  <string name="livetranslate_transcribe_empty_hint" translatable="true" description="Placeholder hint shown when Live Transcribe mode is listening before speech arrives. [CHAR_LIMIT=95]">Listening for %1$s… Transcribed text will appear here.</string>
+  <string name="livetranslate_status_transcribing" translatable="true" description="Status text shown in bottom dock when Live Transcribe mode is actively listening. [CHAR_LIMIT=30]">Transcribing…</string>
+  <string name="livetranslate_history_original_label" translatable="true" description="Section badge above original transcribed text in saved history details. [CHAR_LIMIT=25]">Transcribed</string>
+  <string name="livetranslate_history_translated_label" translatable="true" description="Section badge above translated text in saved history details. [CHAR_LIMIT=25]">Translated</string>
 
   <!-- Audio Transcribe & Translation -->
   <string name="audiotranscribe_task_title" translatable="true" description="Title of the Transcribe and Translation task shown in the task list. [CHAR_LIMIT=32]">Transcribe &amp; Translation</string>

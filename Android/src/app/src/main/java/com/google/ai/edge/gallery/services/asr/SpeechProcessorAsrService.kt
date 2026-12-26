@@ -155,6 +155,10 @@ internal constructor(
   private val _currentAmplitude = MutableStateFlow(0f)
   override val currentAmplitude: StateFlow<Float> = _currentAmplitude.asStateFlow()
 
+  internal val _currentTranscriptSnapshot = MutableStateFlow(AsrTranscriptSnapshot())
+  override val currentTranscriptSnapshot: StateFlow<AsrTranscriptSnapshot> =
+    _currentTranscriptSnapshot.asStateFlow()
+
   override val activeModel: AsrModelMetadata
     get() = engineState.get().cachedModel ?: AsrModelRegistry.defaultSpeechProcessorModel()
 

@@ -27,6 +27,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
+/**
+ * Snapshot separating already-committed/final ASR text from currently-transcribing interim text.
+ */
+data class AsrTranscriptSnapshot(
+  val finalText: String = "",
+  val interimText: String = "",
+)
+
 /** Contract for Automatic Speech Recognition (ASR) engines. */
 interface AsrService : SpeechAvailabilityProbe {
   /** Which [AsrEngineType] this service represents. */
@@ -43,6 +51,13 @@ interface AsrService : SpeechAvailabilityProbe {
    */
   val currentAmplitude: StateFlow<Float>
     get() = DEFAULT_AMPLITUDE_FLOW
+
+  /**
+   * Structured transcript snapshot separating confirmed ([AsrTranscriptSnapshot.finalText]) text
+   * from in-progress ([AsrTranscriptSnapshot.interimText]) speech hypotheses during recording.
+   */
+  val currentTranscriptSnapshot: StateFlow<AsrTranscriptSnapshot>
+    get() = DEFAULT_TRANSCRIPT_SNAPSHOT_FLOW
 
   /** Metadata for the model currently prepared on this service, or `null` before [prepare]. */
   val activeModel: AsrModelMetadata?
@@ -178,6 +193,8 @@ interface AsrService : SpeechAvailabilityProbe {
 
   companion object {
     private val DEFAULT_AMPLITUDE_FLOW: StateFlow<Float> = MutableStateFlow(0f).asStateFlow()
+    private val DEFAULT_TRANSCRIPT_SNAPSHOT_FLOW: StateFlow<AsrTranscriptSnapshot> =
+      MutableStateFlow(AsrTranscriptSnapshot()).asStateFlow()
   }
 }
 

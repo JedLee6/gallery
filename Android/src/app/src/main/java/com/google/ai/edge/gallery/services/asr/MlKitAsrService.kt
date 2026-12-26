@@ -116,6 +116,10 @@ class MlKitAsrService(
   private val _currentAmplitude = MutableStateFlow(0f)
   override val currentAmplitude: StateFlow<Float> = _currentAmplitude.asStateFlow()
 
+  private val _currentTranscriptSnapshot = MutableStateFlow(AsrTranscriptSnapshot())
+  override val currentTranscriptSnapshot: StateFlow<AsrTranscriptSnapshot> =
+    _currentTranscriptSnapshot.asStateFlow()
+
   private val recognizerLock = Any()
   @Volatile private var preparedConfig: AsrPreparationConfig = AsrPreparationConfig()
   @Volatile private var cachedRecognizer: SpeechRecognizer? = null
@@ -566,6 +570,7 @@ class MlKitAsrService(
 
     isCancelled = false
     _currentAmplitude.value = 0f
+    _currentTranscriptSnapshot.value = AsrTranscriptSnapshot()
     _status.value = AsrServiceStatus.Recognizing
 
     echoCancelledPipe?.stop()
@@ -612,6 +617,11 @@ class MlKitAsrService(
           when (response) {
             is SpeechRecognizerResponse.PartialTextResponse -> {
               latestPartialText = response.text.trim()
+              _currentTranscriptSnapshot.value =
+                AsrTranscriptSnapshot(
+                  finalText = finalizedSegments.toString().trim(),
+                  interimText = if (options.showInterimResults) latestPartialText else "",
+                )
               formatPartialTranscript(
                   finalizedSegments = finalizedSegments,
                   partialText = response.text,
@@ -625,6 +635,11 @@ class MlKitAsrService(
               latestPartialText = ""
               appendFinalSegment(finalizedSegments = finalizedSegments, segmentText = response.text)
                 ?.let {
+                  _currentTranscriptSnapshot.value =
+                    AsrTranscriptSnapshot(
+                      finalText = finalizedSegments.toString().trim(),
+                      interimText = "",
+                    )
                   val unused = trySend(it)
                 }
             }
@@ -637,6 +652,11 @@ class MlKitAsrService(
                   isCancelled = isCancelled,
                 )
                 ?.let { finalText ->
+                  _currentTranscriptSnapshot.value =
+                    AsrTranscriptSnapshot(
+                      finalText = finalizedSegments.toString().trim(),
+                      interimText = "",
+                    )
                   val unused = trySend(finalText)
                 }
               latestPartialText = ""
@@ -760,6 +780,7 @@ class MlKitAsrService(
     recognitionJob?.cancel()
     recognitionJob = null
     _currentAmplitude.value = 0f
+    _currentTranscriptSnapshot.value = AsrTranscriptSnapshot()
     cachedRecognizer?.let { closeQuietly(it) }
     val current = _status.value
     if (

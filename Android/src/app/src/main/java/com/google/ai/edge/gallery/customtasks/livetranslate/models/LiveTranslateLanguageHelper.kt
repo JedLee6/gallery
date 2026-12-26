@@ -282,4 +282,27 @@ object LiveTranslateLanguageHelper {
     }
     return cleaned
   }
+
+  /**
+   * Formats the conversation start timestamp with year, month, day, hour, minute, and second for
+   * the Live Translate history list and session detail views.
+   */
+  fun formatSessionStartTimestamp(
+    timestampMs: Long,
+    zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    locale: java.util.Locale = java.util.Locale.getDefault(),
+  ): String {
+    if (timestampMs <= 0L) return ""
+    val instant = java.time.Instant.ofEpochMilli(timestampMs)
+    val formatter =
+      java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", locale).withZone(zoneId)
+    return formatter.format(instant)
+  }
+
+  /**
+   * Builds a session title from its first transcribed utterance while preserving multi-line copy
+   * so the history UI can fold it up to 4 lines cleanly.
+   */
+  fun buildSessionTitle(firstTranscribedText: String): String =
+    firstTranscribedText.trim().replace(Regex("\\s+"), " ")
 }

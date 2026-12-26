@@ -315,11 +315,17 @@ internal fun SpeechProcessorAsrService.handleTranscriptionResult(
   val updated = transcriptState.updateAndGet { current ->
     reduceTranscriptState(current = current, segments = segments, includeInterim = includeInterim)
   }
+  _currentTranscriptSnapshot.value =
+    AsrTranscriptSnapshot(
+      finalText = updated.finalTranscript,
+      interimText = if (includeInterim) updated.interimTranscript else "",
+    )
   return if (!includeInterim) updated.finalTranscript else updated.combinedTranscript()
 }
 
 internal fun SpeechProcessorAsrService.resetTranscriptState() {
   transcriptState.set(TranscriptState())
+  _currentTranscriptSnapshot.value = AsrTranscriptSnapshot()
 }
 
 internal fun SpeechProcessorAsrService.isActiveSession(session: RecordingSession): Boolean =

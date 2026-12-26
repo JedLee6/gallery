@@ -197,6 +197,8 @@ internal fun LiveTranslateViewModel.startContinuousAsrListening(clearTranscript:
     updateUiState {
       it.copy(
         liveTranscript = "",
+        liveConfirmedTranscript = "",
+        liveInterimTranscript = "",
         silenceEndpointStatus = SilenceEndpointStatus(),
         audioLevel = 0f,
       )
@@ -329,8 +331,15 @@ private suspend fun LiveTranslateViewModel.startRecognitionSegment(
       if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@collect
       latestSegmentText = segmentText
       val cumulative = joinTranscript(segmentBase, segmentText)
+      val snapshot = service.currentTranscriptSnapshot.value
+      val rawConfirmed = joinTranscript(segmentBase, snapshot.finalText)
+      val rawInterim = snapshot.interimText.trim()
       latestRawAsrTranscript = cumulative
-      handleAsrTranscriptUpdate(cumulative)
+      handleAsrTranscriptUpdate(
+        rawCumulativeText = cumulative,
+        rawConfirmedText = rawConfirmed,
+        rawInterimText = rawInterim,
+      )
     }
 
   if (!segmentFailed && asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
@@ -343,7 +352,11 @@ private suspend fun LiveTranslateViewModel.startRecognitionSegment(
   }
 }
 
-private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(rawCumulativeText: String) {
+private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(
+  rawCumulativeText: String,
+  rawConfirmedText: String,
+  rawInterimText: String,
+) {
   val isSpeakingOrTail = isTtsSpeakingOrInEchoTail()
   val recentTts = getRecentSpokenTtsText().trim()
   val evaluation =
@@ -361,6 +374,13 @@ private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(rawCumulativeText: 
       ignoredEchoPrefix = evaluation.ignoredEchoPrefix
     }
     is LiveChatAsrEvaluation.BargeIn -> {
+      val (confirmed, interim) =
+        splitConfirmedAndInterim(
+          cleanUserText = evaluation.userText,
+          rawConfirmedText = rawConfirmedText,
+          rawInterimText = rawInterimText,
+          ignoredPrefix = ignoredEchoPrefix,
+        )
       val state = uiState.value
       val isBusy =
         state.phase == LiveTranslatePhase.SPEAKING ||
@@ -368,18 +388,67 @@ private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(rawCumulativeText: 
           state.isRunningInference ||
           state.isSpeakingTts
       if (isBusy) {
-        onUserBargeInDetected(evaluation.userText)
+        onUserBargeInDetected(
+          newlySpokenText = evaluation.userText,
+          confirmedText = confirmed,
+          interimText = interim,
+        )
       } else {
-        applyNewUserTranscript(evaluation.userText)
+        applyNewUserTranscript(
+          userText = evaluation.userText,
+          confirmedText = confirmed,
+          interimText = interim,
+        )
       }
     }
     is LiveChatAsrEvaluation.UserSpeech -> {
-      applyNewUserTranscript(evaluation.userText)
+      val (confirmed, interim) =
+        splitConfirmedAndInterim(
+          cleanUserText = evaluation.userText,
+          rawConfirmedText = rawConfirmedText,
+          rawInterimText = rawInterimText,
+          ignoredPrefix = ignoredEchoPrefix,
+        )
+      applyNewUserTranscript(
+        userText = evaluation.userText,
+        confirmedText = confirmed,
+        interimText = interim,
+      )
     }
   }
 }
 
-private fun LiveTranslateViewModel.applyNewUserTranscript(userText: String) {
+internal fun splitConfirmedAndInterim(
+  cleanUserText: String,
+  rawConfirmedText: String,
+  rawInterimText: String,
+  ignoredPrefix: String,
+): Pair<String, String> {
+  val trimmedUser = cleanUserText.trim()
+  if (trimmedUser.isEmpty()) return "" to ""
+  val strippedConfirmed =
+    LiveChatBargeInEvaluator.stripIgnoredPrefix(rawConfirmedText.trim(), ignoredPrefix).trim()
+  val trimmedInterim = rawInterimText.trim()
+  return when {
+    strippedConfirmed.isNotEmpty() && trimmedInterim.isNotEmpty() ->
+      strippedConfirmed to trimmedInterim
+    strippedConfirmed.isNotEmpty() ->
+      if (trimmedUser.startsWith(strippedConfirmed)) {
+        val remainder = trimmedUser.removePrefix(strippedConfirmed).trim()
+        strippedConfirmed to remainder
+      } else {
+        trimmedUser to ""
+      }
+    trimmedInterim.isNotEmpty() -> "" to trimmedUser
+    else -> "" to trimmedUser
+  }
+}
+
+private fun LiveTranslateViewModel.applyNewUserTranscript(
+  userText: String,
+  confirmedText: String,
+  interimText: String,
+) {
   val nowMs = SystemClock.elapsedRealtime()
   val transcriptChanged = silenceEndpointDetector.onUserTranscriptUpdated(userText, nowMs)
   val endpointStatus =
@@ -397,6 +466,8 @@ private fun LiveTranslateViewModel.applyNewUserTranscript(userText: String) {
           LiveTranslatePhase.LISTENING
         },
       liveTranscript = userText,
+      liveConfirmedTranscript = confirmedText,
+      liveInterimTranscript = interimText,
       silenceEndpointStatus = endpointStatus,
     )
   }
@@ -505,7 +576,12 @@ internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(onFinalized: (Strin
         latestRawAsrTranscript = ""
         silenceEndpointDetector.reset()
         updateUiState {
-          it.copy(liveTranscript = "", silenceEndpointStatus = SilenceEndpointStatus())
+          it.copy(
+            liveTranscript = "",
+            liveConfirmedTranscript = "",
+            liveInterimTranscript = "",
+            silenceEndpointStatus = SilenceEndpointStatus(),
+          )
         }
         onFinalized(finalClean)
       }
@@ -535,6 +611,8 @@ internal fun LiveTranslateViewModel.cancelAsrListening() {
       isEchoCancellationActive = false,
       audioLevel = 0f,
       liveTranscript = "",
+      liveConfirmedTranscript = "",
+      liveInterimTranscript = "",
       silenceEndpointStatus = SilenceEndpointStatus(),
     )
   }

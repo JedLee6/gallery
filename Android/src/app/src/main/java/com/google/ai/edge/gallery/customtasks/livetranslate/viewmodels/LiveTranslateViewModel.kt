@@ -107,6 +107,7 @@ constructor(
   internal val speechSelectionUseCase: SpeechSelectionUseCase,
   internal val pcmAudioPlayer: LiveChatPcmAudioPlayer,
   internal val audioSessionController: LiveChatAudioSessionController,
+  internal val chatSessionRepository: com.google.ai.edge.gallery.data.ChatSessionRepository,
   @param:DefaultDispatcher internal val inferenceDispatcher: CoroutineDispatcher,
   @param:IoDispatcher internal val ioDispatcher: CoroutineDispatcher,
   @param:ApplicationScope
@@ -150,6 +151,12 @@ constructor(
   internal var prepareAsrJob: Job? = null
   internal var prepareTtsJob: Job? = null
   internal var activeAsrService: AsrService? = null
+  internal var historyObserverJob: Job? = null
+  internal val sessionSaveMutex = kotlinx.coroutines.sync.Mutex()
+  internal val deletedSessionIds = mutableSetOf<String>()
+  internal var currentSessionIdInternal: String = java.util.UUID.randomUUID().toString()
+  internal var currentSessionStartTimestampMs: Long = 0L
+  internal var currentModelName: String = ""
   internal var asrRecordingJob: Job? = null
   internal var asrAmplitudeJob: Job? = null
   internal var silenceSubmitJob: Job? = null
@@ -175,6 +182,7 @@ constructor(
   private var onRunningStateChangedCallback: (Boolean) -> Unit = {}
 
   init {
+    observeLiveTranslateHistorySessions()
     viewModelScope.launch {
       asrSettingsRepository.selectedModelId.collect { prepareAsrEngine() }
     }
@@ -196,6 +204,7 @@ constructor(
 
   fun registerModel(model: Model) {
     latestKnownModel = model
+    currentModelName = model.name
     onSubsystemReadinessChanged()
   }
 
@@ -308,6 +317,9 @@ constructor(
 
   /** Enters the active Live Translate view and starts continuous listening. */
   fun startConversationSession() {
+    if (currentSessionStartTimestampMs == 0L) {
+      currentSessionStartTimestampMs = System.currentTimeMillis()
+    }
     _uiState.update { it.copy(hasStartedSession = true) }
     resumeListening()
   }
@@ -323,6 +335,9 @@ constructor(
     if (state.hasSpeechEngineError && (state.asrReadiness == SpeechEngineReadiness.ERROR || state.mode.speaksOutLoud)) {
       reshowSpeechEngineError()
       return
+    }
+    if (currentSessionStartTimestampMs == 0L) {
+      currentSessionStartTimestampMs = System.currentTimeMillis()
     }
     audioSessionController.activate()
     _uiState.update {
@@ -350,6 +365,8 @@ constructor(
         isEchoCancellationActive = false,
         phase = LiveTranslatePhase.PAUSED,
         liveTranscript = "",
+        liveConfirmedTranscript = "",
+        liveInterimTranscript = "",
         silenceEndpointStatus = SilenceEndpointStatus(),
         audioLevel = 0f,
       )
@@ -385,7 +402,11 @@ constructor(
     )
   }
 
-  internal fun onUserBargeInDetected(newlySpokenText: String) {
+  internal fun onUserBargeInDetected(
+    newlySpokenText: String,
+    confirmedText: String = "",
+    interimText: String = newlySpokenText,
+  ) {
     cancelActiveInferenceAndTts(markInterrupted = true)
     val nowMs = SystemClock.elapsedRealtime()
     val changed = silenceEndpointDetector.onUserTranscriptUpdated(newlySpokenText, nowMs)
@@ -399,6 +420,8 @@ constructor(
       it.copy(
         phase = LiveTranslatePhase.LISTENING,
         liveTranscript = newlySpokenText,
+        liveConfirmedTranscript = confirmedText,
+        liveInterimTranscript = interimText,
         silenceEndpointStatus = endpointStatus,
       )
     }
@@ -434,12 +457,22 @@ constructor(
   }
 
   internal fun submitCurrentSpokenUtterance() {
-    val model = latestKnownModel ?: return
+    val state = _uiState.value
+    val model = latestKnownModel
+    if (state.isTranslationEnabled && model == null) return
     if (isStoppingAsr) return
     stopAsrForTurnSubmission { spokenText ->
       val trimmed = spokenText.trim()
       if (trimmed.isNotEmpty()) {
-        runTranslationTurn(model = model, spokenText = trimmed)
+        val currentState = _uiState.value
+        if (!currentState.isTranslationEnabled) {
+          recordTranscriptionOnlyTurn(spokenText = trimmed)
+        } else {
+          val activeModel = latestKnownModel ?: model
+          if (activeModel != null) {
+            runTranslationTurn(model = activeModel, spokenText = trimmed)
+          }
+        }
       } else if (_uiState.value.isSessionListening) {
         _uiState.update { it.copy(phase = LiveTranslatePhase.LISTENING) }
         startContinuousAsrListening(clearTranscript = true)
@@ -447,8 +480,52 @@ constructor(
     }
   }
 
+  private fun recordTranscriptionOnlyTurn(spokenText: String) {
+    val state = _uiState.value
+    val direction =
+      LiveTranslateLanguageHelper.resolveDirection(
+        utterance = spokenText,
+        theirLanguage = state.theirLanguage,
+        yourLanguage = state.yourLanguage,
+        mode = state.mode,
+        singleLocaleActiveSide =
+          if (isSingleLocaleAsrEngine()) state.activeListeningSide else null,
+        lastSpeakerSide = lastSpeakerSide,
+      )
+    lastSpeakerSide = direction.speakerSide
+    if (currentSessionStartTimestampMs == 0L) {
+      currentSessionStartTimestampMs = System.currentTimeMillis()
+    }
+    val turn =
+      LiveTranslateTurn(
+        id = UUID.randomUUID().toString(),
+        sourceLanguage = direction.sourceLanguage,
+        targetLanguage = direction.targetLanguage,
+        speakerSide = direction.speakerSide,
+        sourceText = spokenText,
+        translatedText = "",
+        isTranslating = false,
+        isExpanded = true,
+        isTranscriptionOnly = true,
+      )
+    _uiState.update { current ->
+      current.copy(
+        turns = current.turns + turn,
+        errorMessage = null,
+        phase = if (current.isSessionListening) LiveTranslatePhase.LISTENING else LiveTranslatePhase.PAUSED,
+      )
+    }
+    applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+    if (_uiState.value.isSessionListening) {
+      startContinuousAsrListening(clearTranscript = true)
+    }
+  }
+
   internal fun runTranslationTurn(model: Model, spokenText: String) {
     val state = _uiState.value
+    if (currentSessionStartTimestampMs == 0L) {
+      currentSessionStartTimestampMs = System.currentTimeMillis()
+    }
     val direction =
       LiveTranslateLanguageHelper.resolveDirection(
         utterance = spokenText,
@@ -484,6 +561,7 @@ constructor(
       )
     }
     onRunningStateChangedCallback(true)
+    applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
 
     val speaksOutLoud = state.mode.speaksOutLoud
     if (speaksOutLoud) {
@@ -593,6 +671,7 @@ constructor(
                   )
                 }
                 onRunningStateChangedCallback(false)
+                applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
               }
             },
             cleanUpListener = {
@@ -615,6 +694,7 @@ constructor(
                 )
               }
               onRunningStateChangedCallback(false)
+              applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
             },
             onError = { errorMsg ->
               if (sessionEpoch.get() != turnEpoch) return@runInference
@@ -716,10 +796,16 @@ constructor(
     lastSpeakerSide = null
     synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
     LiveChatEchoCancellationBridge.resetAll()
+    currentSessionIdInternal = java.util.UUID.randomUUID().toString()
+    currentSessionStartTimestampMs =
+      if (_uiState.value.isSessionListening) System.currentTimeMillis() else 0L
+    refreshActiveSessionFlagInHistory()
     _uiState.update {
       it.copy(
         turns = emptyList(),
         liveTranscript = "",
+        liveConfirmedTranscript = "",
+        liveInterimTranscript = "",
         silenceEndpointStatus = SilenceEndpointStatus(),
         errorMessage = null,
       )
@@ -760,6 +846,91 @@ constructor(
 
   fun clearErrorMessage() {
     _uiState.update { it.copy(errorMessage = null) }
+  }
+
+  fun openHistorySheet() {
+    _uiState.update { it.copy(isHistorySheetOpen = true) }
+  }
+
+  fun dismissHistorySheet() {
+    _uiState.update { it.copy(isHistorySheetOpen = false) }
+  }
+
+  fun startNewSession() {
+    stopTtsPlayback()
+    cancelActiveInferenceAndTts(markInterrupted = false)
+    val shouldKeepListening = _uiState.value.isSessionListening
+    cancelAsrListening()
+    currentSessionIdInternal = java.util.UUID.randomUUID().toString()
+    currentSessionStartTimestampMs = if (shouldKeepListening) System.currentTimeMillis() else 0L
+    refreshActiveSessionFlagInHistory()
+    _uiState.update {
+      it.copy(
+        turns = emptyList(),
+        liveTranscript = "",
+        liveConfirmedTranscript = "",
+        liveInterimTranscript = "",
+        silenceEndpointStatus = com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus(),
+        audioLevel = 0f,
+        isRunningInference = false,
+        isSpeakingTts = false,
+        replayingTurnId = null,
+        errorMessage = null,
+        phase = if (shouldKeepListening) LiveTranslatePhase.LISTENING else it.phase,
+      )
+    }
+    if (shouldKeepListening) {
+      startContinuousAsrListening()
+    }
+  }
+
+  fun deleteHistorySession(sessionId: String) {
+    deleteHistorySessionById(sessionId)
+  }
+
+  fun clearAllHistorySessions() {
+    deleteAllLiveTranslateHistory()
+  }
+
+  fun toggleTranslationEnabled() {
+    val enabling = !_uiState.value.isTranslationEnabled
+    if (!enabling) {
+      cancelActiveInferenceAndTts(markInterrupted = false)
+    }
+    _uiState.update { cur ->
+      val updatedTurns =
+        if (!enabling) {
+          cur.turns.map { turn ->
+            if (turn.isTranslating) {
+              turn.copy(isTranslating = false, isTranscriptionOnly = turn.translatedText.isBlank())
+            } else {
+              turn
+            }
+          }
+        } else {
+          cur.turns
+        }
+      val nextPhase =
+        when {
+          !enabling && cur.isSessionListening -> LiveTranslatePhase.LISTENING
+          !enabling && !cur.isSessionListening && cur.hasStartedSession -> LiveTranslatePhase.PAUSED
+          else -> cur.phase
+        }
+      cur.copy(
+        isTranslationEnabled = enabling,
+        turns = updatedTurns,
+        isRunningInference = if (!enabling) false else cur.isRunningInference,
+        isSpeakingTts = if (!enabling) false else cur.isSpeakingTts,
+        replayingTurnId = if (!enabling) null else cur.replayingTurnId,
+        phase = nextPhase,
+      )
+    }
+    if (!enabling) {
+      applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+      if (_uiState.value.isSessionListening && !_uiState.value.isRecordingAsr) {
+        startContinuousAsrListening()
+      }
+    }
   }
 
   fun onAppBackgrounded() {

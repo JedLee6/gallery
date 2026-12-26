@@ -52,6 +52,8 @@ class SpeechProcessorAsrHelperTest {
         includeInterim = true,
       )
     assertEquals("Confirmed part unconfirmed tail", firstPass.combinedTranscript())
+    assertEquals("Confirmed part", firstPass.finalTranscript)
+    assertEquals("unconfirmed tail", firstPass.interimTranscript)
 
     val finalizedTail =
       reduceTranscriptState(

@@ -17,6 +17,9 @@
 package com.google.ai.edge.gallery.customtasks.livetranslate.models
 
 import com.google.ai.edge.gallery.proto.Language
+import java.time.Instant
+import java.time.ZoneOffset
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -137,5 +140,28 @@ class LiveTranslateLanguageHelperTest {
         sourceText = "Hallo, mein Name ist Emily.",
       )
     assertEquals("Hello, my name is Emily.", cleaned)
+  }
+
+  @Test
+  fun formatSessionStartTimestamp_includesYearMonthDayHourMinuteSecond() {
+    val instant = Instant.parse("2026-12-26T19:54:03Z")
+    val formatted =
+      LiveTranslateLanguageHelper.formatSessionStartTimestamp(
+        timestampMs = instant.toEpochMilli(),
+        zoneId = ZoneOffset.UTC,
+        locale = Locale.US,
+      )
+    assertEquals("2026-12-26 19:54:03", formatted)
+    assertEquals("", LiveTranslateLanguageHelper.formatSessionStartTimestamp(0L))
+  }
+
+  @Test
+  fun buildSessionTitle_collapsesWhitespaceWithoutArbitraryLengthCut() {
+    val longUtterance =
+      "First sentence transcribed in full.   Second line continues with a detailed explanation that spans multiple lines."
+    assertEquals(
+      "First sentence transcribed in full. Second line continues with a detailed explanation that spans multiple lines.",
+      LiveTranslateLanguageHelper.buildSessionTitle(longUtterance),
+    )
   }
 }
