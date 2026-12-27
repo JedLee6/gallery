@@ -29,6 +29,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sqrt
 import org.tensorflow.lite.DataType
@@ -96,6 +97,57 @@ internal class NemotronTokenizer(
   private val specialIds: Set<Int>,
   val blankTokenId: Int = DEFAULT_BLANK_ID,
 ) {
+  /** Maps language special token IDs (e.g. `518 -> "de-DE"`) present in `tokenizer.json`. */
+  val languageTagByTokenId: Map<Int, String>
+
+  /** Maps language special token IDs to normalized ISO 639-1 base codes (e.g. `518 -> "de"`). */
+  val languageBaseByTokenId: Map<Int, String>
+
+  init {
+    val tags = HashMap<Int, String>(48)
+    val bases = HashMap<Int, String>(48)
+    for ((id, piece) in idToPiece) {
+      if (id == blankTokenId) continue
+      val match = LANGUAGE_TOKEN_REGEX.matchEntire(piece) ?: continue
+      val inner = match.groupValues[1]
+      if (inner.lowercase(Locale.ROOT) in NON_LANGUAGE_SPECIAL_TOKENS) continue
+      if (id !in specialIds && '-' !in inner) continue
+      val normalizedTag = normalizeTag(inner)
+      val base = normalizeLanguageBase(normalizedTag)
+      if (base.isNotEmpty()) {
+        tags[id] = normalizedTag
+        bases[id] = base
+      }
+    }
+    languageTagByTokenId = tags
+    languageBaseByTokenId = bases
+  }
+
+  /**
+   * Partitions this tokenizer's `<lang>` special tokens into `(allowedIds, disallowedIds)` matching
+   * [candidateLanguageCodes] by base ISO 639-1 code. Returns empty sets when none of the
+   * candidates map to a `<lang>` token in this tokenizer so callers never mask everything out.
+   */
+  fun resolveCandidateLanguageTokens(candidateLanguageCodes: List<String>): Pair<Set<Int>, Set<Int>> {
+    if (candidateLanguageCodes.isEmpty() || languageBaseByTokenId.isEmpty()) {
+      return emptySet<Int>() to emptySet<Int>()
+    }
+    val allowedBases =
+      candidateLanguageCodes.map(::normalizeLanguageBase).filter { it.isNotEmpty() }.toSet()
+    if (allowedBases.isEmpty()) return emptySet<Int>() to emptySet<Int>()
+    val allowed = HashSet<Int>(8)
+    val disallowed = HashSet<Int>(languageBaseByTokenId.size)
+    for ((tokenId, base) in languageBaseByTokenId) {
+      if (base in allowedBases) {
+        allowed.add(tokenId)
+      } else {
+        disallowed.add(tokenId)
+      }
+    }
+    if (allowed.isEmpty()) return emptySet<Int>() to emptySet<Int>()
+    return allowed to disallowed
+  }
+
   fun decode(tokenIds: List<Int>): String {
     if (tokenIds.isEmpty()) return ""
     val out = StringBuilder()
@@ -126,6 +178,37 @@ internal class NemotronTokenizer(
   companion object {
     const val DEFAULT_BLANK_ID = 13_087
     private val MULTISPACE_REGEX = Regex("\\s{2,}")
+    private val LANGUAGE_TOKEN_REGEX = Regex("^<([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,4})?)>$")
+    private val NON_LANGUAGE_SPECIAL_TOKENS =
+      setOf("unk", "pad", "blank", "blk", "bos", "eos", "s")
+
+    fun normalizeLanguageBase(code: String?): String {
+      if (code.isNullOrBlank()) return ""
+      val trimmed = code.trim().removePrefix("<").removeSuffix(">").trim().replace('_', '-')
+      if (trimmed.isEmpty() || AsrDefaults.isAutoDetectLanguageCode(trimmed)) return ""
+      val rawPrimary =
+        Locale.forLanguageTag(trimmed).language.lowercase(Locale.ROOT).ifEmpty {
+          trimmed.substringBefore('-').lowercase(Locale.ROOT)
+        }
+      return when (rawPrimary) {
+        "cmn" -> "zh"
+        "iw" -> "he"
+        "in" -> "id"
+        "ji" -> "yi"
+        else -> rawPrimary
+      }
+    }
+
+    private fun normalizeTag(inner: String): String {
+      val parts = inner.trim().replace('_', '-').split('-')
+      if (parts.isEmpty()) return inner
+      val lang = parts[0].lowercase(Locale.ROOT)
+      return if (parts.size >= 2 && parts[1].isNotEmpty()) {
+        "$lang-${parts[1].uppercase(Locale.ROOT)}"
+      } else {
+        lang
+      }
+    }
 
     private fun parseByteFallbackToken(piece: String): Int? {
       if (piece.length != 6 || !piece.startsWith("<0x") || !piece.endsWith(">")) return null
@@ -1624,6 +1707,9 @@ internal class NemotronStreamingTfliteAudioTranscriber(
 ) : AudioTranscribing {
 
   @Volatile private var forcedLanguageCode: String = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
+  @Volatile private var candidateLanguageCodes: List<String> = emptyList()
+  @Volatile private var activeDetectedLanguage: AsrDetectedLanguage? = null
+  @Volatile private var lastCompletedDetectedLanguage: AsrDetectedLanguage? = null
 
   // Ring/growable sample window starting at sample offset [bufferStartSample] in current utterance.
   private var sampleBuffer = FloatArray(INITIAL_PCM_CAPACITY)
@@ -1649,17 +1735,29 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     forcedLanguageCode = languageCode
   }
 
+  override fun setCandidateLanguageCodes(languageCodes: List<String>) {
+    candidateLanguageCodes = languageCodes.toList()
+  }
+
+  override fun latestDetectedLanguage(): AsrDetectedLanguage? =
+    activeDetectedLanguage ?: lastCompletedDetectedLanguage
+
   override fun prewarm() {
     resetUtteranceState()
+    lastCompletedDetectedLanguage = null
   }
 
   override fun discardStream(): AudioTranscriberResult? {
     resetUtteranceState()
+    lastCompletedDetectedLanguage = null
     return null
   }
 
   override fun transcribe(audioSamples: FloatArray, endOfStream: Boolean): AudioTranscriberResult {
     if (closed) return emptyResult()
+    if (chunksProcessed == 0 && audioSamples.isNotEmpty()) {
+      lastCompletedDetectedLanguage = null
+    }
     if (audioSamples.isNotEmpty()) {
       appendSamples(audioSamples)
       if (!hasObservedSpeech && hasSpeechEnergy(audioSamples)) {
@@ -1788,14 +1886,41 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     val blankId = tokenizer.blankTokenId
     val encFrame = FloatArray(encDim)
 
+    val isAutoMode = AsrDefaults.isAutoDetectLanguageCode(forcedLanguageCode)
+    val candidates = candidateLanguageCodes
+    val (allowedLangIds, disallowedLangIds) =
+      if (isAutoMode && candidates.isNotEmpty()) {
+        tokenizer.resolveCandidateLanguageTokens(candidates)
+      } else {
+        emptySet<Int>() to emptySet<Int>()
+      }
+    val restrictCandidates = isAutoMode && allowedLangIds.isNotEmpty()
+    val scoreScopeIds =
+      if (restrictCandidates) allowedLangIds else tokenizer.languageBaseByTokenId.keys
+
     for (frame in 0 until q) {
       encProj.copyInto(encFrame, destinationOffset = 0, startIndex = frame * encDim, endIndex = (frame + 1) * encDim)
       var symsThisFrame = 0
       while (symsThisFrame < maxSymbolsPerFrame) {
         val logits = backend.runJoint(decOut = decOut, encFrame = encFrame)
-        val token = argmaxFirst(logits)
+        val token =
+          if (restrictCandidates && disallowedLangIds.isNotEmpty()) {
+            argmaxFirstExcluding(logits, disallowedLangIds)
+          } else {
+            argmaxFirst(logits)
+          }
         if (token == blankId || token < 0) {
           break
+        }
+        if (token in scoreScopeIds) {
+          computeDetectedLanguageConfidence(
+            logits = logits,
+            candidateTokenIds = scoreScopeIds,
+            tokenizer = tokenizer,
+          )?.let { detected ->
+            activeDetectedLanguage = detected
+            lastCompletedDetectedLanguage = detected
+          }
         }
         emittedTokens.add(token)
         emittedHere = true
@@ -1864,6 +1989,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     decoderPrimed = false
     emittedTokens.clear()
     lastEmittedInterimText = ""
+    activeDetectedLanguage = null
   }
 
   private fun emptyResult(): AudioTranscriberResult =
@@ -1954,20 +2080,69 @@ internal class NemotronStreamingTfliteAudioTranscriber(
       return rms >= SPEECH_MIN_RMS
     }
 
-    internal fun argmaxFirst(logits: FloatArray): Int {
+    internal fun argmaxFirst(logits: FloatArray): Int =
+      argmaxFirstExcluding(logits = logits, excludedTokenIds = emptySet())
+
+    internal fun argmaxFirstExcluding(logits: FloatArray, excludedTokenIds: Set<Int>): Int {
       if (logits.isEmpty()) return -1
-      var bestIdx = 0
-      var bestVal = logits[0]
-      if (bestVal.isNaN()) return 0
-      for (i in 1 until logits.size) {
+      var bestIdx = -1
+      var bestVal = Float.NEGATIVE_INFINITY
+      for (i in 0 until logits.size) {
+        if (i in excludedTokenIds) continue
         val v = logits[i]
         if (v.isNaN()) return i
-        if (v > bestVal) {
+        if (bestIdx < 0 || v > bestVal) {
           bestVal = v
           bestIdx = i
         }
       }
       return bestIdx
+    }
+
+    /**
+     * Computes candidate-restricted softmax probabilities over [candidateTokenIds], summing regional
+     * variants sharing the same normalized ISO 639-1 base language (e.g. `<en-US>` + `<en-GB>`), and
+     * returns the winning base language and confidence in `[0f, 1f]`.
+     */
+    internal fun computeDetectedLanguageConfidence(
+      logits: FloatArray,
+      candidateTokenIds: Collection<Int>,
+      tokenizer: NemotronTokenizer,
+    ): AsrDetectedLanguage? {
+      if (logits.isEmpty() || candidateTokenIds.isEmpty()) return null
+      var maxLogit = Float.NEGATIVE_INFINITY
+      for (id in candidateTokenIds) {
+        if (id !in logits.indices) continue
+        val v = logits[id]
+        if (!v.isFinite()) continue
+        if (v > maxLogit) maxLogit = v
+      }
+      if (!maxLogit.isFinite()) return null
+
+      var sumExp = 0.0
+      val baseExpSums = LinkedHashMap<String, Double>(4)
+      for (id in candidateTokenIds) {
+        if (id !in logits.indices) continue
+        val v = logits[id]
+        if (!v.isFinite()) continue
+        val base = tokenizer.languageBaseByTokenId[id] ?: continue
+        val w = exp((v - maxLogit).toDouble())
+        sumExp += w
+        baseExpSums[base] = (baseExpSums[base] ?: 0.0) + w
+      }
+      if (sumExp <= 0.0 || baseExpSums.isEmpty()) return null
+
+      var bestBase: String? = null
+      var bestSum = -1.0
+      for ((base, expSum) in baseExpSums) {
+        if (expSum > bestSum) {
+          bestSum = expSum
+          bestBase = base
+        }
+      }
+      val resolvedBase = bestBase ?: return null
+      val confidence = (bestSum / sumExp).toFloat().coerceIn(0f, 1f)
+      return AsrDetectedLanguage(languageCode = resolvedBase, confidence = confidence)
     }
 
     internal fun floatToHalfBits(value: Float): Short {

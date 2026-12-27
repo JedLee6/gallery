@@ -22,6 +22,8 @@ import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAsrEvaluation
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatBargeInEvaluator
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateMode
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
 import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.LiveTranslateViewModel
@@ -32,7 +34,10 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
 import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
 import com.google.ai.edge.gallery.data.supplementary.SpeechModality
 import com.google.ai.edge.gallery.data.supplementary.toSpeechEngineErrorCause
+import com.google.ai.edge.gallery.proto.Language
+import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrRecordingOptions
 import com.google.ai.edge.gallery.services.asr.AsrService
@@ -81,12 +86,55 @@ internal fun LiveTranslateViewModel.prepareAsrEngine() {
   }
 }
 
+internal data class LiveTranslateAsrLanguageConfig(
+  val languageCode: String,
+  val candidateLanguageCodes: List<String>,
+  val availabilityCheckLanguageTag: String,
+)
+
+internal fun resolveLiveTranslateAsrLanguageConfig(
+  controlMode: AsrLanguageControlMode,
+  isSingleLocaleEngine: Boolean,
+  mode: LiveTranslateMode,
+  theirLanguage: Language,
+  yourLanguage: Language,
+  activeListeningLanguage: Language,
+): LiveTranslateAsrLanguageConfig {
+  val theirTag = theirLanguage.toLocale().toLanguageTag().ifBlank { AsrDefaults.LANGUAGE_CODE }
+  val yourTag = yourLanguage.toLocale().toLanguageTag().ifBlank { AsrDefaults.LANGUAGE_CODE }
+  val activeTag =
+    activeListeningLanguage.toLocale().toLanguageTag().ifBlank { AsrDefaults.LANGUAGE_CODE }
+  return when {
+    !isSingleLocaleEngine && mode.isTwoWay && controlMode != AsrLanguageControlMode.FORCED_SINGLE ->
+      LiveTranslateAsrLanguageConfig(
+        languageCode = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE,
+        candidateLanguageCodes = listOf(theirTag, yourTag).distinct(),
+        availabilityCheckLanguageTag = theirTag,
+      )
+    !isSingleLocaleEngine && !mode.isTwoWay && controlMode == AsrLanguageControlMode.AUTO_DETECT_ONLY ->
+      LiveTranslateAsrLanguageConfig(
+        languageCode = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE,
+        candidateLanguageCodes = listOf(theirTag),
+        availabilityCheckLanguageTag = theirTag,
+      )
+    else ->
+      LiveTranslateAsrLanguageConfig(
+        languageCode = activeTag,
+        candidateLanguageCodes = emptyList(),
+        availabilityCheckLanguageTag = activeTag,
+      )
+  }
+}
+
 internal fun LiveTranslateViewModel.isSingleLocaleAsrEngine(): Boolean {
   val engineType = selectedAsrEngineType ?: return true
   if (engineType != AsrEngineType.SPEECH_PROCESSOR) return true
-  val model = speechSelectionUseCase.asrModelFor(engineType, selectedAsrModelID.value)
+  val modelId = selectedAsrModelID.value
+  val model = speechSelectionUseCase.asrModelFor(engineType, modelId)
+  val controlMode = AsrModelRegistry.languageControlMode(modelId, model)
+  if (controlMode == AsrLanguageControlMode.FORCED_SINGLE) return true
   val langs = model?.let { AsrModelRegistry.supportedLanguages(it) }.orEmpty()
-  return langs.size == 1
+  return langs.size == 1 && !AsrDefaults.isAutoDetectLanguageCode(langs.first())
 }
 
 private suspend fun LiveTranslateViewModel.prepareSelectedAsrEngine():
@@ -99,17 +147,29 @@ private suspend fun LiveTranslateViewModel.prepareSelectedAsrEngine():
     return null to SpeechEngineErrorCause.NOT_SUPPORTED
   }
   return try {
-    val languageTag =
-      uiState.value.activeListeningLanguage.toLocale().toLanguageTag().ifBlank { "en-US" }
-    val cause = selectedAsrEngineErrorCause(engineType, service, languageTag)
+    val state = uiState.value
+    val model = speechSelectionUseCase.asrModelFor(engineType, modelId)
+    val controlMode = AsrModelRegistry.languageControlMode(modelId, model)
+    val langConfig =
+      resolveLiveTranslateAsrLanguageConfig(
+        controlMode = controlMode,
+        isSingleLocaleEngine = isSingleLocaleAsrEngine(),
+        mode = state.mode,
+        theirLanguage = state.theirLanguage,
+        yourLanguage = state.yourLanguage,
+        activeListeningLanguage = state.activeListeningLanguage,
+      )
+    val cause =
+      selectedAsrEngineErrorCause(engineType, service, langConfig.availabilityCheckLanguageTag)
     if (cause != null) {
       return null to cause
     }
     val settings =
       AsrSessionSettings(
         modelId = modelId,
-        languageCode = languageTag,
+        languageCode = langConfig.languageCode,
         showInterimResults = true,
+        candidateLanguageCodes = langConfig.candidateLanguageCodes,
       )
     val prepared =
       asrServiceProvider.prepareServiceOrNull(engineType, settings.preparationConfig())
@@ -194,6 +254,14 @@ internal fun LiveTranslateViewModel.startContinuousAsrListening(clearTranscript:
     confirmedAsrTranscript = ""
     latestRawAsrTranscript = ""
     dispatchedUtteranceWordCount = 0
+    latestDetectedAsrLanguageCode = null
+    latestDetectedAsrLanguageConfidence = 0f
+    lastLiveTextLidSample = ""
+    liveTextLidCache = emptyMap()
+    dispatchedSentenceCountInSegment = 0
+    lastDispatchedAsrLanguageState = null
+    liveTextLidJob?.cancel()
+    liveTextLidJob = null
     voiceClipRecorder.reset()
     silenceEndpointDetector.reset()
     silenceSubmitJob?.cancel()
@@ -203,6 +271,9 @@ internal fun LiveTranslateViewModel.startContinuousAsrListening(clearTranscript:
         liveTranscript = "",
         liveConfirmedTranscript = "",
         liveInterimTranscript = "",
+        liveDetectedAsrLanguageCode = null,
+        liveDetectedAsrLanguageConfidence = 0f,
+        liveDetectedTextLanguageConfidences = emptyMap(),
         silenceEndpointStatus = SilenceEndpointStatus(),
         audioLevel = 0f,
       )
@@ -346,6 +417,8 @@ private suspend fun LiveTranslateViewModel.startRecognitionSegment(
         rawCumulativeText = cumulative,
         rawConfirmedText = rawConfirmed,
         rawInterimText = rawInterim,
+        detectedLanguageCode = snapshot.detectedLanguageCode,
+        languageConfidence = snapshot.languageConfidence,
       )
     }
 
@@ -359,11 +432,15 @@ private suspend fun LiveTranslateViewModel.startRecognitionSegment(
   }
 }
 
-private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(
+private suspend fun LiveTranslateViewModel.handleAsrTranscriptUpdate(
   rawCumulativeText: String,
   rawConfirmedText: String,
   rawInterimText: String,
+  detectedLanguageCode: String?,
+  languageConfidence: Float,
 ) {
+  latestDetectedAsrLanguageCode = detectedLanguageCode
+  latestDetectedAsrLanguageConfidence = languageConfidence
   val isSpeakingOrTail = isTtsSpeakingOrInEchoTail()
   val recentTts = getRecentSpokenTtsText().trim()
   val evaluation =
@@ -404,12 +481,16 @@ private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(
           newlySpokenText = evaluation.userText,
           confirmedText = confirmed,
           interimText = interim,
+          detectedLanguageCode = detectedLanguageCode,
+          languageConfidence = languageConfidence,
         )
       } else {
         applyNewUserTranscript(
           userText = evaluation.userText,
           confirmedText = confirmed,
           interimText = interim,
+          detectedLanguageCode = detectedLanguageCode,
+          languageConfidence = languageConfidence,
         )
       }
     }
@@ -425,6 +506,8 @@ private fun LiveTranslateViewModel.handleAsrTranscriptUpdate(
         userText = evaluation.userText,
         confirmedText = confirmed,
         interimText = interim,
+        detectedLanguageCode = detectedLanguageCode,
+        languageConfidence = languageConfidence,
       )
     }
   }
@@ -456,10 +539,12 @@ internal fun splitConfirmedAndInterim(
   }
 }
 
-private fun LiveTranslateViewModel.applyNewUserTranscript(
+private suspend fun LiveTranslateViewModel.applyNewUserTranscript(
   userText: String,
   confirmedText: String,
   interimText: String,
+  detectedLanguageCode: String?,
+  languageConfidence: Float,
 ) {
   val nowMs = SystemClock.elapsedRealtime()
 
@@ -482,11 +567,17 @@ private fun LiveTranslateViewModel.applyNewUserTranscript(
       dispatchedAnySentence = true
       for (sentence in readySentences) {
         val sentenceAudio = voiceClipRecorder.consumeUtterance()
+        val carriedOver = isCarriedOverAsrLanguage(detectedLanguageCode, languageConfidence)
         dispatchedUtteranceWordCount += LiveTranslateSentenceStreamer.countWords(sentence)
         enqueueLiveSentenceTranslation(
           spokenText = sentence,
           spokenAudioPcm16 = sentenceAudio,
+          detectedLanguageCode = detectedLanguageCode,
+          detectedLanguageConfidence = languageConfidence,
+          isCarriedOverAsrLanguage = carriedOver,
         )
+        dispatchedSentenceCountInSegment++
+        lastDispatchedAsrLanguageState = detectedLanguageCode?.let { it to languageConfidence }
       }
       stripped =
         LiveTranslateSentenceStreamer.stripDispatchedWords(
@@ -499,6 +590,22 @@ private fun LiveTranslateViewModel.applyNewUserTranscript(
   }
 
   val remainingUserText = stripped.remainingFullText
+  if (remainingUserText.isBlank()) {
+    liveTextLidJob?.cancel()
+    liveTextLidJob = null
+    lastLiveTextLidSample = ""
+    liveTextLidCache = emptyMap()
+  }
+  val carriedOverForLive = isCarriedOverAsrLanguage(detectedLanguageCode, languageConfidence)
+  val liveAsrConfidence =
+    if (carriedOverForLive) {
+      languageConfidence.coerceAtMost(
+        LiveTranslateLanguageHelper.ACOUSTIC_HIGH_CONFIDENCE_THRESHOLD - 0.10f
+      )
+    } else {
+      languageConfidence
+    }
+
   // Keep the 1.25s silence endpoint timer alive even when completed sentences consumed the full
   // current emission, so multi-sentence utterances still wait 1.25s before closing and arming TTS.
   val transcriptChanged =
@@ -532,12 +639,57 @@ private fun LiveTranslateViewModel.applyNewUserTranscript(
       liveTranscript = remainingUserText,
       liveConfirmedTranscript = stripped.remainingConfirmedText,
       liveInterimTranscript = stripped.remainingInterimText,
+      liveDetectedAsrLanguageCode = detectedLanguageCode,
+      liveDetectedAsrLanguageConfidence = liveAsrConfidence,
+      liveDetectedTextLanguageConfidences =
+        if (remainingUserText.isBlank()) emptyMap() else it.liveDetectedTextLanguageConfidences,
       silenceEndpointStatus = endpointStatus,
+    )
+  }
+  if (remainingUserText.isNotBlank()) {
+    scheduleLiveTextLanguageIdRefresh(
+      utterance = remainingUserText,
+      asrLanguageCode = detectedLanguageCode,
+      asrConfidence = liveAsrConfidence,
     )
   }
   if ((transcriptChanged || silenceSubmitJob?.isActive != true) && hasLiveRemainingOrStreaming) {
     scheduleSilenceAutoSubmit()
   }
+}
+
+internal fun LiveTranslateViewModel.scheduleLiveTextLanguageIdRefresh(
+  utterance: String,
+  asrLanguageCode: String?,
+  asrConfidence: Float,
+) {
+  val state = uiState.value
+  if (state.isSingleLocaleAsr || !state.mode.isTwoWay) return
+  if (
+    LiveTranslateLanguageHelper.hasHighConfidenceAcousticDirection(
+      theirLanguage = state.theirLanguage,
+      yourLanguage = state.yourLanguage,
+      mode = state.mode,
+      singleLocaleActiveSide = null,
+      asrDetectedLanguageCode = asrLanguageCode,
+      asrDetectedConfidence = asrConfidence,
+    )
+  ) {
+    return
+  }
+  val sample = utterance.trim().take(260)
+  if (sample.length < 3 || sample == lastLiveTextLidSample) return
+  lastLiveTextLidSample = sample
+  val epoch = asrSessionEpoch.get()
+  liveTextLidJob?.cancel()
+  liveTextLidJob =
+    viewModelScope.launch {
+      val scores = identifyPossibleLanguageScores(sample)
+      if (asrSessionEpoch.get() == epoch && uiState.value.liveTranscript.trim().take(260) == sample) {
+        liveTextLidCache = scores
+        updateUiState { it.copy(liveDetectedTextLanguageConfidences = scores) }
+      }
+    }
 }
 
 internal fun LiveTranslateViewModel.scheduleSilenceAutoSubmit() {
@@ -595,11 +747,13 @@ internal fun LiveTranslateViewModel.scheduleSilenceAutoSubmit() {
 }
 
 internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(
-  onFinalized: (String, ByteArray?) -> Unit
+  onFinalized: suspend (String, ByteArray?, String?, Float, Boolean) -> Unit
 ) {
   if (isStoppingAsr) return
   isStoppingAsr = true
   val epoch = asrSessionEpoch.incrementAndGet()
+  liveTextLidJob?.cancel()
+  liveTextLidJob = null
   silenceSubmitJob?.cancel()
   silenceSubmitJob = null
   val service = activeAsrService
@@ -634,22 +788,39 @@ internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(
     } finally {
       LiveChatEchoCancellationBridge.setProcessedPcm16Listener(null)
       val spokenAudio = voiceClipRecorder.consumeUtterance()
+      val finalizedSnapshot = service?.currentTranscriptSnapshot?.value
+      val resolvedLangCode =
+        finalizedSnapshot?.detectedLanguageCode ?: latestDetectedAsrLanguageCode
+      val resolvedLangConf =
+        if (finalizedSnapshot?.detectedLanguageCode != null) {
+          finalizedSnapshot.languageConfidence
+        } else {
+          latestDetectedAsrLanguageConfidence
+        }
+      val carriedOver = isCarriedOverAsrLanguage(resolvedLangCode, resolvedLangConf)
       isStoppingAsr = false
       if (asrSessionEpoch.get() == epoch) {
         val finalClean = computeCleanPendingTranscript().ifBlank { fallbackTranscript }
         ignoredEchoPrefix = ""
         confirmedAsrTranscript = ""
         latestRawAsrTranscript = ""
+        latestDetectedAsrLanguageCode = null
+        latestDetectedAsrLanguageConfidence = 0f
+        dispatchedSentenceCountInSegment = 0
+        lastDispatchedAsrLanguageState = null
         silenceEndpointDetector.reset()
         updateUiState {
           it.copy(
             liveTranscript = "",
             liveConfirmedTranscript = "",
             liveInterimTranscript = "",
+            liveDetectedAsrLanguageCode = null,
+            liveDetectedAsrLanguageConfidence = 0f,
+            liveDetectedTextLanguageConfidences = emptyMap(),
             silenceEndpointStatus = SilenceEndpointStatus(),
           )
         }
-        onFinalized(finalClean, spokenAudio)
+        onFinalized(finalClean, spokenAudio, resolvedLangCode, resolvedLangConf, carriedOver)
       }
     }
   }
@@ -658,6 +829,8 @@ internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(
 internal fun LiveTranslateViewModel.cancelAsrListening() {
   asrSessionEpoch.incrementAndGet()
   isStoppingAsr = false
+  liveTextLidJob?.cancel()
+  liveTextLidJob = null
   LiveChatEchoCancellationBridge.setProcessedPcm16Listener(null)
   voiceClipRecorder.reset()
   silenceSubmitJob?.cancel()
@@ -672,6 +845,12 @@ internal fun LiveTranslateViewModel.cancelAsrListening() {
   ignoredEchoPrefix = ""
   confirmedAsrTranscript = ""
   latestRawAsrTranscript = ""
+  latestDetectedAsrLanguageCode = null
+  latestDetectedAsrLanguageConfidence = 0f
+  lastLiveTextLidSample = ""
+  liveTextLidCache = emptyMap()
+  dispatchedSentenceCountInSegment = 0
+  lastDispatchedAsrLanguageState = null
   silenceEndpointDetector.reset()
   updateUiState {
     it.copy(
@@ -681,6 +860,9 @@ internal fun LiveTranslateViewModel.cancelAsrListening() {
       liveTranscript = "",
       liveConfirmedTranscript = "",
       liveInterimTranscript = "",
+      liveDetectedAsrLanguageCode = null,
+      liveDetectedAsrLanguageConfidence = 0f,
+      liveDetectedTextLanguageConfidences = emptyMap(),
       silenceEndpointStatus = SilenceEndpointStatus(),
     )
   }

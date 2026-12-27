@@ -36,6 +36,25 @@ data class ResolvedTranslationDirection(
  */
 object LiveTranslateLanguageHelper {
 
+  /** Acoustic confidence at or above which ASR audio language ID routes immediately. */
+  const val ACOUSTIC_HIGH_CONFIDENCE_THRESHOLD = 0.65f
+
+  /** Acoustic confidence threshold below which strong opposing script beats acoustic tag. */
+  private const val ACOUSTIC_SCRIPT_OVERRIDE_MAX_CONFIDENCE = 0.85f
+
+  /** Minimum ML Kit candidate confidence considered reliable when filtered to the active pair. */
+  const val MLKIT_MIN_CONFIDENCE_THRESHOLD = 0.25f
+
+  /** Minimum margin between the two chosen languages for ML Kit candidate routing. */
+  private const val MLKIT_MIN_MARGIN_THRESHOLD = 0.10f
+
+  /** Confidence above which ML Kit overrides borderline acoustic LID or carries over. */
+  private const val MLKIT_STRONG_OVERRIDE_CONFIDENCE = 0.45f
+  private const val MLKIT_STRONG_OVERRIDE_MARGIN = 0.20f
+
+  /** Threshold passed to ML Kit [LanguageIdentificationOptions] so pair filtering sees candidates. */
+  const val MLKIT_CLIENT_THRESHOLD = 0.15f
+
   private val WORD_SPLIT_REGEX = Regex("""[^\p{L}\p{N}'\u2019]+""")
   private val ELISION_PREFIX_REGEX = Regex("""(?i)^(?:j|m|t|s|l|d|n|c|qu)['\u2019]""")
   private val OUTPUT_TAG_REGEX =
@@ -107,7 +126,11 @@ object LiveTranslateLanguageHelper {
 
   /**
    * Resolves `[sourceLanguage -> targetLanguage]` for [utterance] between [theirLanguage] and
-   * [yourLanguage].
+   * [yourLanguage] using 3-tier hybrid routing:
+   * 1. **Acoustic LID** from the streaming ASR engine (restricted to `{theirLanguage, yourLanguage}`).
+   * 2. **Text LID** combining non-Latin script check, ML Kit `identifyPossibleLanguages` scores
+   *    (filtered to `{theirLanguage, yourLanguage}`), and heuristic stopword/diacritic scoring.
+   * 3. **Conversation turn alternation** opposite [lastSpeakerSide] when both audio and text are tied.
    */
   fun resolveDirection(
     utterance: String,
@@ -116,6 +139,9 @@ object LiveTranslateLanguageHelper {
     mode: LiveTranslateMode,
     singleLocaleActiveSide: LiveTranslateSpeakerSide? = null,
     lastSpeakerSide: LiveTranslateSpeakerSide? = null,
+    asrDetectedLanguageCode: String? = null,
+    asrDetectedConfidence: Float = 0f,
+    textLanguageConfidences: Map<String, Float> = emptyMap(),
   ): ResolvedTranslationDirection {
     if (!mode.isTwoWay) {
       return ResolvedTranslationDirection(
@@ -129,20 +155,174 @@ object LiveTranslateLanguageHelper {
       return directionForSide(singleLocaleActiveSide, theirLanguage, yourLanguage)
     }
 
-    val detectedSide =
+    if (theirLanguage == yourLanguage) {
+      return directionForSide(LiveTranslateSpeakerSide.THEIR_LANGUAGE, theirLanguage, yourLanguage)
+    }
+
+    val asrSide = sideForLanguageCode(asrDetectedLanguageCode, theirLanguage, yourLanguage)
+    val exclusiveScriptSide = detectExclusiveScriptSide(utterance, theirLanguage, yourLanguage)
+
+    // Tier 1: Trust confident acoustic LID from ASR unless exclusive non-Latin script contradicts a
+    // borderline acoustic score (e.g. Hanzi text written against an uncertain Latin tag).
+    if (asrSide != null && asrDetectedConfidence >= ACOUSTIC_HIGH_CONFIDENCE_THRESHOLD) {
+      val chosen =
+        if (
+          exclusiveScriptSide != null &&
+            exclusiveScriptSide != asrSide &&
+            asrDetectedConfidence < ACOUSTIC_SCRIPT_OVERRIDE_MAX_CONFIDENCE
+        ) {
+          exclusiveScriptSide
+        } else {
+          asrSide
+        }
+      return directionForSide(chosen, theirLanguage, yourLanguage)
+    }
+
+    // Tier 2: Text LID (exclusive script -> ML Kit candidate scores -> stopword/diacritic score).
+    if (exclusiveScriptSide != null) {
+      return directionForSide(exclusiveScriptSide, theirLanguage, yourLanguage)
+    }
+
+    val mlKitPair = detectSideByTextConfidences(textLanguageConfidences, theirLanguage, yourLanguage)
+    val heuristicSide =
       detectSideByContent(
         utterance = utterance,
         theirLanguage = theirLanguage,
         yourLanguage = yourLanguage,
       )
+    val textSide = mlKitPair?.side ?: heuristicSide
+
+    // When ASR emitted a low-confidence acoustic hint, let clear text evidence break the tie or
+    // override, otherwise keep the weak acoustic hint instead of blindly alternating.
+    if (asrSide != null) {
+      val strongMlKit =
+        mlKitPair != null &&
+          mlKitPair.winnerConfidence >= MLKIT_STRONG_OVERRIDE_CONFIDENCE &&
+          mlKitPair.margin >= MLKIT_STRONG_OVERRIDE_MARGIN
+      val strongHeuristic =
+        heuristicSide != null &&
+          kotlin.math.abs(
+            scoreLanguageMatch(utterance, theirLanguage) - scoreLanguageMatch(utterance, yourLanguage)
+          ) >= 3
+      val chosen =
+        when {
+          strongMlKit -> mlKitPair!!.side
+          strongHeuristic -> heuristicSide!!
+          textSide != null && textSide == asrSide -> asrSide
+          else -> textSide ?: asrSide
+        }
+      return directionForSide(chosen, theirLanguage, yourLanguage)
+    }
+
     val chosenSide =
-      detectedSide
+      textSide
         ?: when (lastSpeakerSide) {
           LiveTranslateSpeakerSide.THEIR_LANGUAGE -> LiveTranslateSpeakerSide.YOUR_LANGUAGE
           LiveTranslateSpeakerSide.YOUR_LANGUAGE -> LiveTranslateSpeakerSide.THEIR_LANGUAGE
           null -> LiveTranslateSpeakerSide.THEIR_LANGUAGE
         }
     return directionForSide(chosenSide, theirLanguage, yourLanguage)
+  }
+
+  /** Normalizes a BCP-47 tag (e.g. `"en-US"`, `"cmn-Hans-CN"`, `"ar-AR"`) to ISO 639-1 base. */
+  fun normalizeLanguageIsoCode(rawTag: String?): String {
+    if (rawTag.isNullOrBlank()) return ""
+    val sanitized = rawTag.trim().removePrefix("<").removeSuffix(">").trim().replace('_', '-')
+    if (sanitized.isEmpty() || sanitized.equals("auto", ignoreCase = true)) return ""
+    val primary =
+      Locale.forLanguageTag(sanitized).language.lowercase(Locale.ROOT).ifEmpty {
+        sanitized.substringBefore('-').lowercase(Locale.ROOT)
+      }
+    return when (primary) {
+      "cmn" -> "zh"
+      "iw" -> "he"
+      "in" -> "id"
+      "ji" -> "yi"
+      else -> primary
+    }
+  }
+
+  /** Returns whether [utterance] has enough non-heuristic text or acoustic info to skip ML Kit. */
+  internal fun hasHighConfidenceAcousticDirection(
+    theirLanguage: Language,
+    yourLanguage: Language,
+    mode: LiveTranslateMode,
+    singleLocaleActiveSide: LiveTranslateSpeakerSide?,
+    asrDetectedLanguageCode: String?,
+    asrDetectedConfidence: Float,
+  ): Boolean {
+    if (!mode.isTwoWay || singleLocaleActiveSide != null || theirLanguage == yourLanguage) {
+      return true
+    }
+    return sideForLanguageCode(asrDetectedLanguageCode, theirLanguage, yourLanguage) != null &&
+      asrDetectedConfidence >= ACOUSTIC_HIGH_CONFIDENCE_THRESHOLD
+  }
+
+  private fun sideForLanguageCode(
+    languageCode: String?,
+    theirLanguage: Language,
+    yourLanguage: Language,
+  ): LiveTranslateSpeakerSide? {
+    val iso = normalizeLanguageIsoCode(languageCode)
+    if (iso.isEmpty()) return null
+    val theirIso = theirLanguage.toIsoLanguageCode()
+    val yourIso = yourLanguage.toIsoLanguageCode()
+    return when (iso) {
+      theirIso -> LiveTranslateSpeakerSide.THEIR_LANGUAGE
+      yourIso -> LiveTranslateSpeakerSide.YOUR_LANGUAGE
+      else -> null
+    }
+  }
+
+  private data class TextConfidenceDecision(
+    val side: LiveTranslateSpeakerSide,
+    val winnerConfidence: Float,
+    val margin: Float,
+  )
+
+  private fun detectSideByTextConfidences(
+    textLanguageConfidences: Map<String, Float>,
+    theirLanguage: Language,
+    yourLanguage: Language,
+  ): TextConfidenceDecision? {
+    if (textLanguageConfidences.isEmpty() || theirLanguage == yourLanguage) return null
+    val theirIso = theirLanguage.toIsoLanguageCode()
+    val yourIso = yourLanguage.toIsoLanguageCode()
+    var theirScore = 0f
+    var yourScore = 0f
+    for ((rawTag, conf) in textLanguageConfidences) {
+      if (!conf.isFinite() || conf <= 0f) continue
+      when (normalizeLanguageIsoCode(rawTag)) {
+        theirIso -> if (conf > theirScore) theirScore = conf
+        yourIso -> if (conf > yourScore) yourScore = conf
+      }
+    }
+    val winner = maxOf(theirScore, yourScore)
+    val runnerUp = minOf(theirScore, yourScore)
+    val margin = winner - runnerUp
+    if (winner < MLKIT_MIN_CONFIDENCE_THRESHOLD || margin < MLKIT_MIN_MARGIN_THRESHOLD) {
+      return null
+    }
+    val side =
+      if (theirScore > yourScore) LiveTranslateSpeakerSide.THEIR_LANGUAGE
+      else LiveTranslateSpeakerSide.YOUR_LANGUAGE
+    return TextConfidenceDecision(side = side, winnerConfidence = winner, margin = margin)
+  }
+
+  private fun detectExclusiveScriptSide(
+    utterance: String,
+    theirLanguage: Language,
+    yourLanguage: Language,
+  ): LiveTranslateSpeakerSide? {
+    val trimmed = utterance.trim()
+    if (trimmed.isEmpty()) return null
+    val theirHits = countScriptCharacters(trimmed, theirLanguage.toIsoLanguageCode())
+    val yourHits = countScriptCharacters(trimmed, yourLanguage.toIsoLanguageCode())
+    return when {
+      theirHits > 0 && yourHits == 0 -> LiveTranslateSpeakerSide.THEIR_LANGUAGE
+      yourHits > 0 && theirHits == 0 -> LiveTranslateSpeakerSide.YOUR_LANGUAGE
+      else -> null
+    }
   }
 
   private fun directionForSide(

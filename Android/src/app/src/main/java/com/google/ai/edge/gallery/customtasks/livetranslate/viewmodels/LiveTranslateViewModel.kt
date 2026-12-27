@@ -52,6 +52,7 @@ import com.google.ai.edge.gallery.customtasks.livetranslate.services.prepareTtsE
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.releaseTtsAudioAfterStop
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.resetAsrSegmentAfterEchoIfIdle
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.restartAsrCleanly
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.scheduleLiveTextLanguageIdRefresh
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.scheduleSilenceAutoSubmit
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.speakSingleTurnOutLoud
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.startContinuousAsrListening
@@ -81,11 +82,16 @@ import com.google.ai.edge.gallery.services.tts.TtsServiceProvider
 import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
 import com.google.ai.edge.gallery.services.tts.TtsTextNormalizer
 import com.google.ai.edge.litertlm.Contents
+import com.google.mlkit.nl.languageid.IdentifiedLanguage
+import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
+import com.google.mlkit.nl.languageid.LanguageIdentifier
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -102,8 +108,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TAG = "AGLiveTranslateVM"
+private const val MLKIT_LANGUAGE_ID_TIMEOUT_MS = 250L
 
 @HiltViewModel
 class LiveTranslateViewModel
@@ -185,6 +196,22 @@ constructor(
   internal var liveTranslationQueue: Channel<LiveTranslateWorkItem>? = null
   internal var liveTranslationWorkerJob: Job? = null
   internal val pendingTranslationWorkCount = java.util.concurrent.atomic.AtomicInteger(0)
+  internal val turnDirectionMutex = Mutex()
+  internal val languageIdentifierLazy: Lazy<LanguageIdentifier> = lazy {
+    LanguageIdentification.getClient(
+      LanguageIdentificationOptions.Builder()
+        .setConfidenceThreshold(LiveTranslateLanguageHelper.MLKIT_CLIENT_THRESHOLD)
+        .build()
+    )
+  }
+  internal var possibleLanguagesDetectorOverride: (suspend (String) -> Map<String, Float>)? = null
+  @Volatile internal var latestDetectedAsrLanguageCode: String? = null
+  @Volatile internal var latestDetectedAsrLanguageConfidence: Float = 0f
+  internal var liveTextLidJob: Job? = null
+  @Volatile internal var lastLiveTextLidSample: String = ""
+  @Volatile internal var liveTextLidCache: Map<String, Float> = emptyMap()
+  @Volatile internal var dispatchedSentenceCountInSegment: Int = 0
+  @Volatile internal var lastDispatchedAsrLanguageState: Pair<String, Float>? = null
 
   internal data class LiveTranslateWorkItem(
     val turnEpoch: Long,
@@ -289,9 +316,15 @@ constructor(
         yourLanguage = updatedYour,
       )
     }
-    if (isSingleLocaleAsrEngine() || _uiState.value.activeListeningSide == side) {
+    val singleLocale = isSingleLocaleAsrEngine()
+    val listeningSideChanged =
+      (updatedTheir != current.theirLanguage &&
+        _uiState.value.activeListeningSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) ||
+        (updatedYour != current.yourLanguage &&
+          _uiState.value.activeListeningSide == LiveTranslateSpeakerSide.YOUR_LANGUAGE)
+    if (!singleLocale || listeningSideChanged) {
       prepareAsrEngine()
-      if (_uiState.value.isSessionListening) {
+      if (singleLocale && _uiState.value.isSessionListening) {
         restartAsrCleanly()
       }
     }
@@ -316,6 +349,7 @@ constructor(
         activeListeningSide = nextSide,
       )
     }
+    prepareAsrEngine()
     if (current.isSessionListening && isSingleLocaleAsrEngine()) {
       restartAsrCleanly()
     }
@@ -347,6 +381,9 @@ constructor(
     }
     if (!mode.speaksOutLoud && wasSpeaking) {
       stopTtsPlayback()
+    }
+    if (!isSingleLocaleAsrEngine() || !mode.isTwoWay) {
+      prepareAsrEngine()
     }
     if (!mode.isTwoWay && isSingleLocaleAsrEngine() && _uiState.value.isSessionListening) {
       restartAsrCleanly()
@@ -408,6 +445,9 @@ constructor(
         liveTranscript = "",
         liveConfirmedTranscript = "",
         liveInterimTranscript = "",
+        liveDetectedAsrLanguageCode = null,
+        liveDetectedAsrLanguageConfidence = 0f,
+        liveDetectedTextLanguageConfidences = emptyMap(),
         silenceEndpointStatus = SilenceEndpointStatus(),
         audioLevel = 0f,
       )
@@ -500,8 +540,12 @@ constructor(
     newlySpokenText: String,
     confirmedText: String = "",
     interimText: String = newlySpokenText,
+    detectedLanguageCode: String? = null,
+    languageConfidence: Float = 0f,
   ) {
     cancelActiveInferenceAndTts(markInterrupted = true)
+    latestDetectedAsrLanguageCode = detectedLanguageCode
+    latestDetectedAsrLanguageConfidence = languageConfidence
     val nowMs = SystemClock.elapsedRealtime()
     val changed = silenceEndpointDetector.onUserTranscriptUpdated(newlySpokenText, nowMs)
     if (changed && newlySpokenText.isNotBlank()) {
@@ -519,7 +563,16 @@ constructor(
         liveTranscript = newlySpokenText,
         liveConfirmedTranscript = confirmedText,
         liveInterimTranscript = interimText,
+        liveDetectedAsrLanguageCode = detectedLanguageCode,
+        liveDetectedAsrLanguageConfidence = languageConfidence,
         silenceEndpointStatus = endpointStatus,
+      )
+    }
+    if (newlySpokenText.isNotBlank()) {
+      scheduleLiveTextLanguageIdRefresh(
+        utterance = newlySpokenText,
+        asrLanguageCode = detectedLanguageCode,
+        asrConfidence = languageConfidence,
       )
     }
     if (changed || silenceSubmitJob?.isActive != true) {
@@ -530,6 +583,10 @@ constructor(
   internal fun cancelActiveInferenceAndTts(markInterrupted: Boolean) {
     sessionEpoch.incrementAndGet()
     val wasRunning = _uiState.value.isRunningInference
+    liveTextLidJob?.cancel()
+    liveTextLidJob = null
+    lastLiveTextLidSample = ""
+    liveTextLidCache = emptyMap()
     liveTranslationQueue?.close()
     liveTranslationQueue = null
     liveTranslationWorkerJob?.cancel()
@@ -539,6 +596,8 @@ constructor(
     pendingTranslationWorkCount.set(0)
     synchronized(ttsArmDispatchLock) { ttsGroupTracker.reset() }
     dispatchedUtteranceWordCount = 0
+    dispatchedSentenceCountInSegment = 0
+    lastDispatchedAsrLanguageState = null
     if (wasRunning) {
       activeInferenceModel?.let { model -> runCatching { model.runtimeHelper.stopResponse(model) } }
     }
@@ -560,12 +619,118 @@ constructor(
     }
   }
 
+  internal fun isCarriedOverAsrLanguage(
+    detectedLanguageCode: String?,
+    detectedLanguageConfidence: Float,
+  ): Boolean {
+    if (dispatchedSentenceCountInSegment <= 0 || detectedLanguageCode.isNullOrBlank()) return false
+    val prev = lastDispatchedAsrLanguageState ?: return false
+    return prev.first == detectedLanguageCode &&
+      kotlin.math.abs(prev.second - detectedLanguageConfidence) < 1e-4f
+  }
+
+  internal suspend fun identifyPossibleLanguageScores(text: String): Map<String, Float> {
+    val sample = text.trim().take(260)
+    if (sample.isEmpty()) return emptyMap()
+    possibleLanguagesDetectorOverride?.let { override ->
+      return runCatching { override(sample) }.getOrDefault(emptyMap())
+    }
+    val identifier = runCatching { languageIdentifierLazy.value }.getOrNull() ?: return emptyMap()
+    val identified =
+      withTimeoutOrNull(MLKIT_LANGUAGE_ID_TIMEOUT_MS) {
+        suspendCancellableCoroutine<List<IdentifiedLanguage>> { cont ->
+          runCatching {
+            identifier
+              .identifyPossibleLanguages(sample)
+              .addOnSuccessListener { results ->
+                if (cont.isActive) cont.resume(results.orEmpty())
+              }
+              .addOnFailureListener {
+                if (cont.isActive) cont.resume(emptyList())
+              }
+              .addOnCanceledListener {
+                if (cont.isActive) cont.resume(emptyList())
+              }
+          }.onFailure {
+            if (cont.isActive) cont.resume(emptyList())
+          }
+        }
+      }.orEmpty()
+    if (identified.isEmpty()) return emptyMap()
+    val scores = HashMap<String, Float>(identified.size)
+    for (item in identified) {
+      val iso = LiveTranslateLanguageHelper.normalizeLanguageIsoCode(item.languageTag)
+      if (iso.isEmpty() || iso == "und") continue
+      val existing = scores[iso] ?: 0f
+      if (item.confidence > existing) {
+        scores[iso] = item.confidence
+      }
+    }
+    return scores
+  }
+
+  internal suspend fun resolveHybridTurnDirection(
+    utterance: String,
+    state: LiveTranslateUiState,
+    asrDetectedLanguageCode: String?,
+    asrDetectedConfidence: Float,
+    isCarriedOverAsrLanguage: Boolean = false,
+  ): ResolvedTranslationDirection {
+    val singleLocaleSide = if (isSingleLocaleAsrEngine()) state.activeListeningSide else null
+    // When an earlier sentence in the same continuous ASR segment already consumed this acoustic
+    // tag without a fresh <lang> update, cap it to a soft prior so ML Kit can handle switches.
+    val effectiveAsrConfidence =
+      if (isCarriedOverAsrLanguage) {
+        asrDetectedConfidence.coerceAtMost(
+          LiveTranslateLanguageHelper.ACOUSTIC_HIGH_CONFIDENCE_THRESHOLD - 0.10f
+        )
+      } else {
+        asrDetectedConfidence
+      }
+    val hasConfidentAcoustic =
+      LiveTranslateLanguageHelper.hasHighConfidenceAcousticDirection(
+        theirLanguage = state.theirLanguage,
+        yourLanguage = state.yourLanguage,
+        mode = state.mode,
+        singleLocaleActiveSide = singleLocaleSide,
+        asrDetectedLanguageCode = asrDetectedLanguageCode,
+        asrDetectedConfidence = effectiveAsrConfidence,
+      )
+    val mlKitScores =
+      if (hasConfidentAcoustic) {
+        emptyMap()
+      } else {
+        val sample = utterance.trim().take(260)
+        if (sample.isNotEmpty() && sample == lastLiveTextLidSample) {
+          liveTextLidCache
+        } else {
+          identifyPossibleLanguageScores(utterance)
+        }
+      }
+    return LiveTranslateLanguageHelper.resolveDirection(
+      utterance = utterance,
+      theirLanguage = state.theirLanguage,
+      yourLanguage = state.yourLanguage,
+      mode = state.mode,
+      singleLocaleActiveSide = singleLocaleSide,
+      lastSpeakerSide = lastSpeakerSide,
+      asrDetectedLanguageCode = asrDetectedLanguageCode,
+      asrDetectedConfidence = effectiveAsrConfidence,
+      textLanguageConfidences = mlKitScores,
+    )
+  }
+
   internal fun submitCurrentSpokenUtterance() {
     val state = _uiState.value
     val model = latestKnownModel
     if (state.isTranslationEnabled && model == null) return
     if (isStoppingAsr) return
-    stopAsrForTurnSubmission { spokenText, spokenAudioPcm16 ->
+    stopAsrForTurnSubmission {
+      spokenText,
+      spokenAudioPcm16,
+      detectedLanguageCode,
+      detectedLanguageConfidence,
+      isCarriedOverAsrLanguage ->
       val trimmed = spokenText.trim()
       val submittedGroupId = currentActiveUtteranceGroupId
       val nextGroupId = allocateNextUtteranceGroup()
@@ -593,6 +758,9 @@ constructor(
               spokenText = tailText,
               spokenAudioPcm16 = spokenAudioPcm16,
               utteranceGroupId = submittedGroupId,
+              detectedLanguageCode = detectedLanguageCode,
+              detectedLanguageConfidence = detectedLanguageConfidence,
+              isCarriedOverAsrLanguage = isCarriedOverAsrLanguage,
             )
           } else if (spokenAudioPcm16 != null && spokenAudioPcm16.size >= 2) {
             attachTrailingAudioToLastUtteranceTurn(spokenAudioPcm16, submittedGroupId)
@@ -609,6 +777,9 @@ constructor(
             spokenAudioPcm16 = spokenAudioPcm16,
             utteranceGroupId = submittedGroupId,
             isEndOfUtterance = true,
+            detectedLanguageCode = detectedLanguageCode,
+            detectedLanguageConfidence = detectedLanguageConfidence,
+            isCarriedOverAsrLanguage = isCarriedOverAsrLanguage,
           )
         }
         else -> {
@@ -635,23 +806,25 @@ constructor(
     )
   }
 
-  private fun recordTranscriptionOnlyTurn(
+  private suspend fun recordTranscriptionOnlyTurn(
     spokenText: String,
     spokenAudioPcm16: ByteArray? = null,
     utteranceGroupId: Long = currentActiveUtteranceGroupId,
+    detectedLanguageCode: String? = null,
+    detectedLanguageConfidence: Float = 0f,
+    isCarriedOverAsrLanguage: Boolean = false,
   ) {
     val state = _uiState.value
     val direction =
-      LiveTranslateLanguageHelper.resolveDirection(
-        utterance = spokenText,
-        theirLanguage = state.theirLanguage,
-        yourLanguage = state.yourLanguage,
-        mode = state.mode,
-        singleLocaleActiveSide =
-          if (isSingleLocaleAsrEngine()) state.activeListeningSide else null,
-        lastSpeakerSide = lastSpeakerSide,
-      )
-    lastSpeakerSide = direction.speakerSide
+      turnDirectionMutex.withLock {
+        resolveHybridTurnDirection(
+          utterance = spokenText,
+          state = state,
+          asrDetectedLanguageCode = detectedLanguageCode,
+          asrDetectedConfidence = detectedLanguageConfidence,
+          isCarriedOverAsrLanguage = isCarriedOverAsrLanguage,
+        ).also { lastSpeakerSide = it.speakerSide }
+      }
     if (currentSessionStartTimestampMs == 0L) {
       currentSessionStartTimestampMs = System.currentTimeMillis()
     }
@@ -694,9 +867,12 @@ constructor(
     }
   }
 
-  internal fun enqueueLiveSentenceTranslation(
+  internal suspend fun enqueueLiveSentenceTranslation(
     spokenText: String,
     spokenAudioPcm16: ByteArray?,
+    detectedLanguageCode: String? = null,
+    detectedLanguageConfidence: Float = 0f,
+    isCarriedOverAsrLanguage: Boolean = false,
   ) {
     val model = latestKnownModel ?: return
     enqueueUtteranceTurnForTranslation(
@@ -705,15 +881,21 @@ constructor(
       spokenAudioPcm16 = spokenAudioPcm16,
       utteranceGroupId = currentActiveUtteranceGroupId,
       isEndOfUtterance = false,
+      detectedLanguageCode = detectedLanguageCode,
+      detectedLanguageConfidence = detectedLanguageConfidence,
+      isCarriedOverAsrLanguage = isCarriedOverAsrLanguage,
     )
   }
 
-  internal fun enqueueUtteranceTurnForTranslation(
+  internal suspend fun enqueueUtteranceTurnForTranslation(
     model: Model,
     spokenText: String,
     spokenAudioPcm16: ByteArray? = null,
     utteranceGroupId: Long = currentActiveUtteranceGroupId,
     isEndOfUtterance: Boolean = true,
+    detectedLanguageCode: String? = null,
+    detectedLanguageConfidence: Float = 0f,
+    isCarriedOverAsrLanguage: Boolean = false,
   ) {
     val state = _uiState.value
     if (currentSessionStartTimestampMs == 0L) {
@@ -763,16 +945,15 @@ constructor(
     }
 
     val direction =
-      LiveTranslateLanguageHelper.resolveDirection(
-        utterance = cleanSpoken,
-        theirLanguage = state.theirLanguage,
-        yourLanguage = state.yourLanguage,
-        mode = state.mode,
-        singleLocaleActiveSide =
-          if (isSingleLocaleAsrEngine()) state.activeListeningSide else null,
-        lastSpeakerSide = lastSpeakerSide,
-      )
-    lastSpeakerSide = direction.speakerSide
+      turnDirectionMutex.withLock {
+        resolveHybridTurnDirection(
+          utterance = cleanSpoken,
+          state = state,
+          asrDetectedLanguageCode = detectedLanguageCode,
+          asrDetectedConfidence = detectedLanguageConfidence,
+          isCarriedOverAsrLanguage = isCarriedOverAsrLanguage,
+        ).also { lastSpeakerSide = it.speakerSide }
+      }
 
     val turnId = UUID.randomUUID().toString()
     val initialTurn =
@@ -1176,6 +1357,14 @@ constructor(
 
   fun clearConversation() {
     cancelActiveInferenceAndTts(markInterrupted = false)
+    liveTextLidJob?.cancel()
+    liveTextLidJob = null
+    latestDetectedAsrLanguageCode = null
+    latestDetectedAsrLanguageConfidence = 0f
+    lastLiveTextLidSample = ""
+    liveTextLidCache = emptyMap()
+    dispatchedSentenceCountInSegment = 0
+    lastDispatchedAsrLanguageState = null
     lastSpeakerSide = null
     synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
     LiveChatEchoCancellationBridge.resetAll()
@@ -1191,6 +1380,9 @@ constructor(
         liveTranscript = "",
         liveConfirmedTranscript = "",
         liveInterimTranscript = "",
+        liveDetectedAsrLanguageCode = null,
+        liveDetectedAsrLanguageConfidence = 0f,
+        liveDetectedTextLanguageConfidences = emptyMap(),
         silenceEndpointStatus = SilenceEndpointStatus(),
         errorMessage = null,
       )

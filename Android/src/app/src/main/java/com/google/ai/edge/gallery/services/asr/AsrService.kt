@@ -28,11 +28,22 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
 /**
- * Snapshot separating already-committed/final ASR text from currently-transcribing interim text.
+ * Candidate language and softmax/model confidence detected acoustically by an ASR engine.
+ */
+data class AsrDetectedLanguage(
+  val languageCode: String,
+  val confidence: Float,
+)
+
+/**
+ * Snapshot separating already-committed/final ASR text from currently-transcribing interim text
+ * along with the latest acoustically detected language, when exposed by the active engine.
  */
 data class AsrTranscriptSnapshot(
   val finalText: String = "",
   val interimText: String = "",
+  val detectedLanguageCode: String? = null,
+  val languageConfidence: Float = 0f,
 )
 
 /** Contract for Automatic Speech Recognition (ASR) engines. */

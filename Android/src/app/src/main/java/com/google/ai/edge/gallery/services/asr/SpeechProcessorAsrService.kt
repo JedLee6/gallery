@@ -71,6 +71,10 @@ internal interface AudioTranscribing : AutoCloseable {
   fun prewarm()
 
   fun setLanguageCode(languageCode: String) {}
+
+  fun setCandidateLanguageCodes(languageCodes: List<String>) {}
+
+  fun latestDetectedLanguage(): AsrDetectedLanguage? = null
 }
 
 /** Default adapter routing calls to the MediaPipe [AudioTranscriber] instance. */
@@ -177,6 +181,7 @@ internal constructor(
   internal val teardownScope = CoroutineScope(SupervisorJob() + ioDispatcher)
   internal val engineState = AtomicReference(EngineState())
   internal val transcriptState = AtomicReference(TranscriptState())
+  internal val detectedLanguageState = AtomicReference<AsrDetectedLanguage?>(null)
   private val pcmAudioRecorder =
     PcmAudioRecorder(
       context = context,
@@ -224,7 +229,9 @@ internal constructor(
 
   override suspend fun prepare(config: AsrPreparationConfig) {
     tryJoinInFlightPrepare(config)?.let {
-      return awaitPrepareAttempt(it)
+      awaitPrepareAttempt(it)
+      applyLanguageConfigLockedIfReady(config)
+      return
     }
 
     val (modelFile, modelMetadata) =
@@ -248,7 +255,9 @@ internal constructor(
 
     while (true) {
       tryJoinInFlightPrepare(config, modelMetadata)?.let {
-        return awaitPrepareAttempt(it)
+        awaitPrepareAttempt(it)
+        applyLanguageConfigLockedIfReady(config)
+        return
       }
       val cur = engineState.get()
       val inFlight = cur.inFlightPrepare
@@ -264,6 +273,7 @@ internal constructor(
           _status.value !is AsrServiceStatus.Failed
       if (isReusable) {
         cur.audioTranscriber.setLanguageCode(config.languageCode)
+        cur.audioTranscriber.setCandidateLanguageCodes(config.candidateLanguageCodes)
         val next =
           cur.copy(inFlightPrepare = null, preparedConfig = config, cachedModel = modelMetadata)
         if (engineState.compareAndSet(cur, next)) {
@@ -316,6 +326,7 @@ internal constructor(
       return instantiateSingleBackendTranscriber(
         engineLabel = "Nemotron Streaming TFLite",
         languageCode = config.languageCode,
+        candidateLanguageCodes = config.candidateLanguageCodes,
         currentGeneration = currentGeneration,
       ) {
         nemotronTranscriberFactory(modelFile, candidateBackends)
@@ -325,6 +336,7 @@ internal constructor(
       return instantiateSingleBackendTranscriber(
         engineLabel = "Whisper TFLite",
         languageCode = config.languageCode,
+        candidateLanguageCodes = config.candidateLanguageCodes,
         currentGeneration = currentGeneration,
       ) {
         whisperTranscriberFactory(context, modelFile, candidateBackends)
@@ -334,6 +346,7 @@ internal constructor(
       return instantiateSingleBackendTranscriber(
         engineLabel = "Cohere ONNX",
         languageCode = config.languageCode,
+        candidateLanguageCodes = config.candidateLanguageCodes,
         currentGeneration = currentGeneration,
       ) {
         cohereOnnxTranscriberFactory(modelFile)
@@ -343,6 +356,7 @@ internal constructor(
       return instantiateSingleBackendTranscriber(
         engineLabel = "NeMo TDT ONNX",
         languageCode = config.languageCode,
+        candidateLanguageCodes = config.candidateLanguageCodes,
         currentGeneration = currentGeneration,
       ) {
         nemoTdtOnnxTranscriberFactory(modelFile)
@@ -352,6 +366,7 @@ internal constructor(
       return instantiateSingleBackendTranscriber(
         engineLabel = "Canary ONNX",
         languageCode = config.languageCode,
+        candidateLanguageCodes = config.candidateLanguageCodes,
         currentGeneration = currentGeneration,
       ) {
         canaryOnnxTranscriberFactory(modelFile)
@@ -365,6 +380,7 @@ internal constructor(
         cacheDir = cacheDir,
         candidateBackends = candidateBackends,
         languageCode = config.languageCode,
+        candidateLanguageCodes = config.candidateLanguageCodes,
         promptStyle = promptStyle,
         currentGeneration = currentGeneration,
       )
@@ -425,6 +441,7 @@ internal constructor(
         cacheDir = cacheDir,
         candidateBackends = candidateBackends,
         languageCode = config.languageCode,
+        candidateLanguageCodes = config.candidateLanguageCodes,
         promptStyle = promptStyle,
         currentGeneration = currentGeneration,
       )
@@ -432,9 +449,18 @@ internal constructor(
     throw AsrServiceError.ModelInitializationFailed()
   }
 
+  private fun applyLanguageConfigLockedIfReady(config: AsrPreparationConfig) {
+    val cur = engineState.get()
+    val transcriber = cur.audioTranscriber ?: return
+    transcriber.setLanguageCode(config.languageCode)
+    transcriber.setCandidateLanguageCodes(config.candidateLanguageCodes)
+    engineState.compareAndSet(cur, cur.copy(preparedConfig = config))
+  }
+
   private suspend fun instantiateSingleBackendTranscriber(
     engineLabel: String,
     languageCode: String,
+    candidateLanguageCodes: List<String>,
     currentGeneration: Long,
     factory: suspend () -> AudioTranscribing,
   ): AudioTranscribing {
@@ -444,9 +470,13 @@ internal constructor(
     }
     try {
       return withContext(engineDispatcher) {
-        Log.i(TAG, "Initializing $engineLabel engine (lang=$languageCode)")
+        Log.i(
+          TAG,
+          "Initializing $engineLabel engine (lang=$languageCode, candidates=$candidateLanguageCodes)",
+        )
         val instance = factory()
         instance.setLanguageCode(languageCode)
+        instance.setCandidateLanguageCodes(candidateLanguageCodes)
         if (
           !currentCoroutineContext().isActive ||
             engineState.get().prepareGeneration != currentGeneration
@@ -475,6 +505,7 @@ internal constructor(
     cacheDir: File,
     candidateBackends: List<Delegate>,
     languageCode: String,
+    candidateLanguageCodes: List<String>,
     promptStyle: AudioLlmPromptStyle,
     currentGeneration: Long,
   ): AudioTranscribing {
@@ -487,6 +518,7 @@ internal constructor(
         return withContext(engineDispatcher) {
           val instance = genericLlmTranscriberFactory(modelFile, cacheDir, delegate, promptStyle)
           instance.setLanguageCode(languageCode)
+          instance.setCandidateLanguageCodes(candidateLanguageCodes)
           if (
             !currentCoroutineContext().isActive ||
               engineState.get().prepareGeneration != currentGeneration
@@ -713,9 +745,17 @@ internal constructor(
       val merged = mergeAudioChunks(chunks)
       if (merged.isEmpty()) return
       currentCoroutineContext().ensureActive()
-      val result =
-        withContext(engineDispatcher) { transcriber.transcribe(merged, endOfStream = false) }
-      val text = handleTranscriptionResult(result, includeInterim = showInterim)
+      val (result, detectedLanguage) =
+        withContext(engineDispatcher) {
+          val res = transcriber.transcribe(merged, endOfStream = false)
+          res to transcriber.latestDetectedLanguage()
+        }
+      val text =
+        handleTranscriptionResult(
+          result = result,
+          includeInterim = showInterim,
+          detectedLanguage = detectedLanguage,
+        )
       if (
         text.isNotEmpty() &&
           !session.isStopRequested &&
@@ -756,8 +796,19 @@ internal constructor(
                   pendingFeed.clear()
                 }
                 if (pendingStreamPrewarm) {
-                  val endResult = withContext(engineDispatcher) { transcriber.finishStream() }
-                  val endText = handleTranscriptionResult(endResult, includeInterim = showInterim)
+                  val (endResult, detectedLanguage) =
+                    withContext(engineDispatcher) {
+                      val res = transcriber.finishStream()
+                      val lang = transcriber.latestDetectedLanguage()
+                      transcriber.prewarm()
+                      res to lang
+                    }
+                  val endText =
+                    handleTranscriptionResult(
+                      result = endResult,
+                      includeInterim = showInterim,
+                      detectedLanguage = detectedLanguage,
+                    )
                   if (
                     endText.isNotEmpty() &&
                       !session.isStopRequested &&
@@ -766,7 +817,6 @@ internal constructor(
                     if (!showInterim) lastEmittedFinalText = endText
                     val unused = session.scope.trySend(endText)
                   }
-                  withContext(engineDispatcher) { transcriber.prewarm() }
                   pendingStreamPrewarm = false
                 }
               }

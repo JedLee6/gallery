@@ -1144,6 +1144,9 @@ private fun buildUtteranceCards(
             singleLocaleActiveSide =
               if (uiState.isSingleLocaleAsr) uiState.activeListeningSide else null,
             lastSpeakerSide = uiState.turns.lastOrNull()?.speakerSide,
+            asrDetectedLanguageCode = uiState.liveDetectedAsrLanguageCode,
+            asrDetectedConfidence = uiState.liveDetectedAsrLanguageConfidence,
+            textLanguageConfidences = uiState.liveDetectedTextLanguageConfidences,
           )
         resolved.sourceLanguage to resolved.targetLanguage
       }

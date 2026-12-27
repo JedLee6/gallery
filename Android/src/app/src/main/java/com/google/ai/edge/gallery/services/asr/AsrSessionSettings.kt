@@ -29,12 +29,14 @@ import com.google.ai.edge.gallery.data.Model
  *   [AsrModelMetadata.supportedAccelerators]; ignored by system-managed engines.
  * @property showInterimResults Whether partial recognition hypotheses should be emitted while the
  *   user is speaking.
+ * @property candidateLanguageCodes Optional subset of BCP-47 language codes constraining auto LID.
  */
 data class AsrSessionSettings(
   val modelId: String = AsrModelIdentifier.SYSTEM_DEFAULT,
   val languageCode: String = AsrDefaults.LANGUAGE_CODE,
   val backend: Accelerator = AsrModelRegistry.preferredBackend(modelId),
   val showInterimResults: Boolean = AsrDefaults.SHOW_INTERIM_RESULTS,
+  val candidateLanguageCodes: List<String> = emptyList(),
 ) {
   /**
    * Resolves which [AsrEngineType] corresponds to [modelId], or [AsrEngineType.SYSTEM_DEFAULT] if
@@ -45,7 +47,12 @@ data class AsrSessionSettings(
 
   /** Builds the [AsrPreparationConfig] corresponding to these session settings. */
   fun preparationConfig(): AsrPreparationConfig =
-    AsrPreparationConfig(languageCode = languageCode, backend = backend, modelId = modelId)
+    AsrPreparationConfig(
+      languageCode = languageCode,
+      backend = backend,
+      modelId = modelId,
+      candidateLanguageCodes = candidateLanguageCodes,
+    )
 
   /** Builds the [AsrRecordingOptions] corresponding to these session settings. */
   fun recordingOptions(): AsrRecordingOptions =

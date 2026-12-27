@@ -279,6 +279,168 @@ class NemotronStreamingTfliteAudioTranscriberTest {
   }
 
   @Test
+  fun autoModeCandidateRestriction_masksOtherLanguagesAndReportsPairSoftmaxConfidence() {
+    val json =
+      """
+      {
+        "added_tokens": [
+          {"id": 0, "content": "<unk>", "special": true},
+          {"id": 518, "content": "<de-DE>", "special": true},
+          {"id": 993, "content": "<fr-FR>", "special": true},
+          {"id": 2809, "content": "<en-GB>", "special": true},
+          {"id": 2947, "content": "<en-US>", "special": true},
+          {"id": 13087, "content": "<pad>", "special": true},
+          {"id": 13088, "content": "<blank>", "special": true}
+        ],
+        "model": {
+          "type": "BPE",
+          "vocab": {
+            "<unk>": 0,
+            "<de-DE>": 518,
+            "<fr-FR>": 993,
+            "<en-GB>": 2809,
+            "<en-US>": 2947,
+            "▁Hallo": 519,
+            "<pad>": 13087
+          }
+        }
+      }
+      """
+        .trimIndent()
+    val tokenizer = NemotronTokenizer.fromJson(json)
+    assertEquals(13_087, tokenizer.blankTokenId)
+    val (allowed, disallowed) = tokenizer.resolveCandidateLanguageTokens(listOf("de-DE", "en-US"))
+    assertEquals(setOf(518, 2809, 2947), allowed)
+    assertEquals(setOf(993), disallowed)
+
+    val customBackend =
+      object : NemotronStreamingBackend {
+        override val firstChunkSamples: Int = 4_040
+        override val nextChunkSamples: Int = 5_520
+        override val firstMelFrames: Int = 25
+        override val nextMelFrames: Int = 32
+        override val chunkFrames: Int = 4
+        override val kvSlots: Int = 56
+        override val kvWindow: Int = 60
+        override val numPrompts: Int = 128
+        override val vocabSize: Int = 13_088
+        override val encDim: Int = 8
+        override val decStateSize: Int = 8
+        override val kCacheElems: Int = 16
+        override val vCacheElems: Int = 16
+        override val convCacheElems: Int = 16
+        override val preCache0Elems: Int = 4
+        override val preCache1Elems: Int = 4
+        override val preCache2Elems: Int = 4
+
+        val observedPredictTokens = ArrayList<Int>()
+        val observedOneHots = ArrayList<FloatArray>()
+        private var chunkCounter = 0
+        private var stepInFrame0 = 0
+        private var currentFrame = -1
+
+        override fun runMelFirst(pcm: FloatArray): FloatArray = FloatArray(firstMelFrames * 128)
+        override fun runMelNext(pcm: FloatArray): FloatArray = FloatArray(nextMelFrames * 128)
+        override fun runPreFirst(mel: FloatArray): NemotronPreResult =
+          NemotronPreResult(FloatArray(chunkFrames * 1024), FloatArray(4), FloatArray(4), FloatArray(4))
+        override fun runPreNext(mel: FloatArray, cache0: FloatArray, cache1: FloatArray, cache2: FloatArray) =
+          NemotronPreResult(FloatArray(chunkFrames * 1024), FloatArray(4), FloatArray(4), FloatArray(4))
+        override fun resetConformerCaches() {
+          chunkCounter = 0
+          stepInFrame0 = 0
+          currentFrame = -1
+        }
+        override fun runConformerChunk(embeds: FloatArray, negMask: FloatArray, oneHot: FloatArray): FloatArray {
+          observedOneHots.add(oneHot.copyOf())
+          val out = FloatArray(chunkFrames * encDim)
+          for (f in 0 until chunkFrames) {
+            out[f * encDim] = (chunkCounter * chunkFrames + f).toFloat()
+          }
+          chunkCounter++
+          return out
+        }
+        override fun runPredict(tokenId: Int, h: FloatArray, c: FloatArray): NemotronPredictResult {
+          observedPredictTokens.add(tokenId)
+          return NemotronPredictResult(FloatArray(encDim), h.copyOf(), c.copyOf())
+        }
+        override fun runJoint(decOut: FloatArray, encFrame: FloatArray): FloatArray {
+          val frame = encFrame[0].toInt()
+          if (frame != currentFrame) {
+            currentFrame = frame
+            stepInFrame0 = 0
+          }
+          val logits = FloatArray(vocabSize) { -20f }
+          if (frame == 0 && stepInFrame0 == 0) {
+            stepInFrame0++
+            // Deliberately score disallowed <fr-FR> highest in raw logits to verify masking!
+            logits[993] = 12.0f // <fr-FR> (must be masked out)
+            logits[518] = 8.0f  // <de-DE>
+            logits[2947] = 5.0f // <en-US>
+            logits[2809] = 4.0f // <en-GB>
+          } else if (frame == 0 && stepInFrame0 == 1) {
+            stepInFrame0++
+            logits[519] = 9.0f // "▁Hallo"
+          } else {
+            logits[tokenizer.blankTokenId] = 10.0f
+          }
+          return logits
+        }
+      }
+
+    val transcriber =
+      NemotronStreamingTfliteAudioTranscriber(
+        backend = customBackend,
+        tokenizer = tokenizer,
+        promptConfig = NemotronPromptConfig.default(),
+      )
+    transcriber.setLanguageCode(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE)
+    transcriber.setCandidateLanguageCodes(listOf("de-DE", "en-US"))
+
+    val speechWave =
+      FloatArray(4_500) { i -> (0.25 * sin(2.0 * PI * 440.0 * i / 16_000.0)).toFloat() }
+    val interim = transcriber.transcribe(speechWave, endOfStream = false)
+    assertEquals("Hallo", interim.segments().single().transcript())
+
+    // Verify auto one_hot[101] and masked <fr-FR>, feeding <de-DE> (518) to predict.
+    assertEquals(1.0f, customBackend.observedOneHots.first()[101], 0f)
+    assertTrue(518 in customBackend.observedPredictTokens)
+    assertFalse(993 in customBackend.observedPredictTokens)
+
+    val detected = transcriber.latestDetectedLanguage()
+    assertEquals("de", detected?.languageCode)
+    // Softmax over {de-DE=8.0, en-US=5.0, en-GB=4.0}: exp(0) / (1 + exp(-3) + exp(-4)) ≈ 0.936
+    assertEquals(0.936f, detected?.confidence ?: 0f, 0.01f)
+
+    // finishStream() preserves detected language for post-finish consumer, prewarm() clears it.
+    val finalRes = transcriber.finishStream()
+    assertEquals("Hallo", finalRes.segments().single().transcript())
+    assertEquals("de", transcriber.latestDetectedLanguage()?.languageCode)
+    transcriber.prewarm()
+    assertEquals(null, transcriber.latestDetectedLanguage())
+
+    // Check aggregated English base probability across <en-US> + <en-GB>.
+    val splitLogits = FloatArray(13_088) { -20f }
+    splitLogits[518] = 7.2f  // de
+    splitLogits[2947] = 7.0f // en-US
+    splitLogits[2809] = 6.9f // en-GB
+    val agg =
+      NemotronStreamingTfliteAudioTranscriber.computeDetectedLanguageConfidence(
+        logits = splitLogits,
+        candidateTokenIds = allowed,
+        tokenizer = tokenizer,
+      )
+    assertEquals("en", agg?.languageCode)
+    assertTrue((agg?.confidence ?: 0f) > 0.60f)
+
+    // Verify new utterance auto-clears stale completed language even without explicit prewarm().
+    transcriber.setCandidateLanguageCodes(listOf("en-US", "fr-FR"))
+    transcriber.transcribe(speechWave, endOfStream = false)
+    assertEquals("fr", transcriber.latestDetectedLanguage()?.languageCode)
+    assertEquals("Hallo", transcriber.finishStream().segments().single().transcript())
+    transcriber.prewarm()
+  }
+
+  @Test
   fun fallbackConformerRunner_switchesToCpuOnRuntimeFailureOrNonFiniteOutputWithCacheContinuity() {
     var cpuCalls = 0
     val gpuRunner =

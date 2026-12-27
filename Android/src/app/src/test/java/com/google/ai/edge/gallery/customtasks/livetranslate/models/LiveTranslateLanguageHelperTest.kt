@@ -16,7 +16,10 @@
 
 package com.google.ai.edge.gallery.customtasks.livetranslate.models
 
+import com.google.ai.edge.gallery.customtasks.livetranslate.services.resolveLiveTranslateAsrLanguageConfig
 import com.google.ai.edge.gallery.proto.Language
+import com.google.ai.edge.gallery.services.asr.AsrDefaults
+import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Locale
@@ -163,5 +166,107 @@ class LiveTranslateLanguageHelperTest {
       "First sentence transcribed in full. Second line continues with a detailed explanation that spans multiple lines.",
       LiveTranslateLanguageHelper.buildSessionTitle(longUtterance),
     )
+  }
+
+  @Test
+  fun resolveDirection_hybridPrefersConfidentAcousticLidEvenOnNeutralShortUtterance() {
+    val dir =
+      LiveTranslateLanguageHelper.resolveDirection(
+        utterance = "Guten Morgen",
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        mode = LiveTranslateMode.CONVERSATION,
+        lastSpeakerSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE, // opposite alternation!
+        asrDetectedLanguageCode = "de",
+        asrDetectedConfidence = 0.91f,
+      )
+    assertEquals(Language.LANGUAGE_GERMAN, dir.sourceLanguage)
+    assertEquals(Language.LANGUAGE_ENGLISH, dir.targetLanguage)
+    assertEquals(LiveTranslateSpeakerSide.THEIR_LANGUAGE, dir.speakerSide)
+  }
+
+  @Test
+  fun resolveDirection_hybridUsesMlKitCandidatePairAndIgnoresThirdLanguage() {
+    val dir =
+      LiveTranslateLanguageHelper.resolveDirection(
+        utterance = "Guten Morgen Berlin",
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        mode = LiveTranslateMode.CONVERSATION,
+        lastSpeakerSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE,
+        asrDetectedLanguageCode = "en",
+        asrDetectedConfidence = 0.52f, // borderline/low acoustic hint
+        textLanguageConfidences = mapOf("fr" to 0.95f, "de" to 0.84f, "en" to 0.11f),
+      )
+    assertEquals(Language.LANGUAGE_GERMAN, dir.sourceLanguage)
+    assertEquals(Language.LANGUAGE_ENGLISH, dir.targetLanguage)
+    assertEquals(LiveTranslateSpeakerSide.THEIR_LANGUAGE, dir.speakerSide)
+  }
+
+  @Test
+  fun resolveDirection_hybridExclusiveScriptOverridesBorderlineAcousticMismatch() {
+    val dir =
+      LiveTranslateLanguageHelper.resolveDirection(
+        utterance = "你好，请帮我翻译一下。",
+        theirLanguage = Language.LANGUAGE_CHINESE,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        mode = LiveTranslateMode.CONVERSATION,
+        asrDetectedLanguageCode = "en",
+        asrDetectedConfidence = 0.70f,
+      )
+    assertEquals(Language.LANGUAGE_CHINESE, dir.sourceLanguage)
+    assertEquals(Language.LANGUAGE_ENGLISH, dir.targetLanguage)
+  }
+
+  @Test
+  fun resolveAsrLanguageConfig_wiresAutoAndCandidatePairForMultilingualConversation() {
+    val convConfig =
+      resolveLiveTranslateAsrLanguageConfig(
+        controlMode = AsrLanguageControlMode.AUTO_OR_FORCED,
+        isSingleLocaleEngine = false,
+        mode = LiveTranslateMode.CONVERSATION,
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        activeListeningLanguage = Language.LANGUAGE_GERMAN,
+      )
+    assertEquals(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE, convConfig.languageCode)
+    assertEquals(listOf("de-DE", "en-US"), convConfig.candidateLanguageCodes)
+
+    val listeningConfig =
+      resolveLiveTranslateAsrLanguageConfig(
+        controlMode = AsrLanguageControlMode.AUTO_OR_FORCED,
+        isSingleLocaleEngine = false,
+        mode = LiveTranslateMode.LISTENING,
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        activeListeningLanguage = Language.LANGUAGE_GERMAN,
+      )
+    assertEquals("de-DE", listeningConfig.languageCode)
+    assertTrue(listeningConfig.candidateLanguageCodes.isEmpty())
+
+    val forcedSingleConfig =
+      resolveLiveTranslateAsrLanguageConfig(
+        controlMode = AsrLanguageControlMode.FORCED_SINGLE,
+        isSingleLocaleEngine = true,
+        mode = LiveTranslateMode.CONVERSATION,
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        activeListeningLanguage = Language.LANGUAGE_ENGLISH,
+      )
+    assertEquals("en-US", forcedSingleConfig.languageCode)
+    assertTrue(forcedSingleConfig.candidateLanguageCodes.isEmpty())
+
+    // Any arbitrary chosen language pair (e.g. Japanese <-> French) passes both candidate locales.
+    val jaFrConfig =
+      resolveLiveTranslateAsrLanguageConfig(
+        controlMode = AsrLanguageControlMode.AUTO_OR_FORCED,
+        isSingleLocaleEngine = false,
+        mode = LiveTranslateMode.TEXT_ONLY,
+        theirLanguage = Language.LANGUAGE_JAPANESE,
+        yourLanguage = Language.LANGUAGE_FRENCH,
+        activeListeningLanguage = Language.LANGUAGE_JAPANESE,
+      )
+    assertEquals(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE, jaFrConfig.languageCode)
+    assertEquals(listOf("ja-JP", "fr-FR"), jaFrConfig.candidateLanguageCodes)
   }
 }

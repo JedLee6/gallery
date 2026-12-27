@@ -27,11 +27,15 @@ import com.google.ai.edge.gallery.data.Accelerator
  *   selection (e.g. LiteRT models). Null for system-managed engines like ML Kit and System Speech.
  * @property modelId Optional canonical [AsrModelIdentifier] or allowlist model name / ID specifying
  *   which model file to load (for example when multiple `.litertlm` ASR models are registered).
+ * @property candidateLanguageCodes Optional subset of BCP-47 language codes to constrain automatic
+ *   language identification to (for example the two languages active in Live Translate). Empty
+ *   allows all languages supported by the model.
  */
 data class AsrPreparationConfig(
   val languageCode: String = AsrDefaults.LANGUAGE_CODE,
   val backend: Accelerator? = null,
   val modelId: String? = null,
+  val candidateLanguageCodes: List<String> = emptyList(),
 ) {
   companion object {
     val DEFAULT: AsrPreparationConfig = AsrPreparationConfig()
