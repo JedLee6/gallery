@@ -60,9 +60,11 @@ class ModelAllowlistBundledModelsTest {
     val allowlist = loadAllowlist(bundledFile)
     val expectedNames =
       listOf(
-        // LLMs
+        // LLMs & Vision
         "Gemma-4-E2B-it",
         "Gemma-4-E4B-it",
+        "Gemma-4-12B-it",
+        "Gemma-4-26B-A4B-it",
         "Gemma-3n-E2B-it",
         "Gemma-3n-E4B-it",
         "Gemma3-1B-IT",
@@ -70,6 +72,17 @@ class ModelAllowlistBundledModelsTest {
         "Qwen3.5-2B",
         "Qwen3.5-4B",
         "Hy-MT3-1.8B",
+        // Offline Lens OCR
+        "PaddleOCR-VL-1.6",
+        "PaddleOCR-VL-1.6 (INT8)",
+        "PP-OCRv6_small",
+        "PP-OCRv6_tiny",
+        "PP-OCRv6_medium",
+        // Specialized tasks
+        "EmbeddingGemma-2",
+        "TinyGarden-270M",
+        "MobileActions-270M",
+        "Magic touch",
         // ASR
         "ML Kit ASR (Basic)",
         "Parakeet TDT 0.6B ASR",
@@ -103,19 +116,8 @@ class ModelAllowlistBundledModelsTest {
 
     val removedNames =
       listOf(
-        "Gemma-4-12B-it",
-        "Gemma-4-26B-A4B-it",
         "Qwen3.5-0.8B-VL",
         "Qwen3.5-0.8B",
-        "PaddleOCR-VL-1.6",
-        "PaddleOCR-VL-1.6 (INT8)",
-        "PP-OCRv6_small",
-        "PP-OCRv6_tiny",
-        "PP-OCRv6_medium",
-        "EmbeddingGemma-2",
-        "TinyGarden-270M",
-        "MobileActions-270M",
-        "Magic touch",
         "Cohere Transcribe 2 Nano ASR",
         "Cohere Transcribe 2.0 ASR",
         "Parakeet Primeline DE (ONNX)",
@@ -131,6 +133,33 @@ class ModelAllowlistBundledModelsTest {
     val gemmaE4b = byName["Gemma-4-E4B-it"]!!
     assertNull(gemmaE4b.toModel(soc = "")!!.minDeviceMemoryInGb)
     assertNull(gemmaE4b.copy(minDeviceMemoryInGb = 12).toModel(soc = "")!!.minDeviceMemoryInGb)
+    val gemma12b = byName["Gemma-4-12B-it"]!!.toModel(soc = "")!!
+    assertNull(gemma12b.minDeviceMemoryInGb)
+    assertTrue(gemma12b.supportImage)
+    assertTrue(gemma12b.supportAudio)
+    val gemma26b = byName["Gemma-4-26B-A4B-it"]!!.toModel(soc = "")!!
+    assertNull(gemma26b.minDeviceMemoryInGb)
+    assertTrue(gemma26b.supportImage)
+
+    val offlineLensModels =
+      listOf(
+        "PaddleOCR-VL-1.6",
+        "PaddleOCR-VL-1.6 (INT8)",
+        "PP-OCRv6_small",
+        "PP-OCRv6_tiny",
+        "PP-OCRv6_medium",
+      )
+    for (ocrName in offlineLensModels) {
+      val ocrEntry = byName[ocrName]!!
+      val ocrModel = ocrEntry.toModel(soc = "")!!
+      assertTrue(ocrModel.supportImage)
+      assertTrue(BuiltInTaskId.LLM_OFFLINE_LENS in ocrEntry.taskTypes.orEmpty())
+    }
+    val embeddingGemma2 = byName["EmbeddingGemma-2"]!!.toModel(soc = "")!!
+    assertTrue(BuiltInTaskId.DECISION_LAB in embeddingGemma2.bestForTaskIds)
+    assertNotNull(byName["TinyGarden-270M"]!!.toModel(soc = ""))
+    assertNotNull(byName["MobileActions-270M"]!!.toModel(soc = ""))
+    assertNotNull(byName["Magic touch"]!!.toModel(soc = ""))
 
     val qwenVl = byName["Qwen3.5-2B-VL"]!!.toModel(soc = "")!!
     assertTrue(qwenVl.supportImage)
@@ -253,7 +282,7 @@ class ModelAllowlistBundledModelsTest {
           listOfNotNull(
             bundled.models.find { it.name == "Qwen3.5-4B" },
             bundled.models.find { it.name == "Gemma-4-E2B-it" },
-            bundled.models.find { it.name == "Gemma-4-E2B-it" }!!.copy(name = "Gemma-4-12B-it"),
+            bundled.models.find { it.name == "Qwen3.5-2B-VL" }!!.copy(name = "Qwen3.5-0.8B-VL"),
             bundled.models.find { it.name == "Qwen3.5-2B" }!!.copy(name = "Qwen3.5-0.8B"),
           )
       )
@@ -264,7 +293,7 @@ class ModelAllowlistBundledModelsTest {
         bundledAllowlist = bundled,
       )
     assertEquals(bundled.models.map { it.name }, merged.models.map { it.name })
-    assertFalse(merged.models.any { it.name == "Gemma-4-12B-it" })
+    assertFalse(merged.models.any { it.name == "Qwen3.5-0.8B-VL" })
     assertFalse(merged.models.any { it.name == "Qwen3.5-0.8B" })
   }
 }
