@@ -135,4 +135,56 @@ class LiveTranslateScreenLayoutHelperTest {
       )
     assertTrue(translation.text.startsWith("I would like to buy"))
   }
+
+  @Test
+  fun bottomScrollDecision_neverInterruptsActiveUserScrollOrTouch() {
+    val activeDrag =
+      computeLiveTranslateBottomScrollDecision(
+        totalItems = 4,
+        lastVisibleIndex = 3,
+        overhangPx = 42,
+        canScrollForward = true,
+        autoFollowBottom = true,
+        isUserInteracting = true,
+      )
+    assertFalse(activeDrag.shouldScrollToLastItem)
+    assertEquals(0, activeDrag.scrollDeltaPx)
+  }
+
+  @Test
+  fun scrollFollowTracker_allowsScrollingUpToHistoryAndStaysUnpinnedUntilReturningToBottom() {
+    val notifications = mutableListOf<Boolean>()
+    val tracker = LiveTranslateScrollFollowTracker(onAutoFollowChanged = { notifications += it })
+    assertTrue(tracker.autoFollowBottom)
+
+    // User touches the screen at the bottom (canScrollBackward=true, canScrollForward=false)
+    // and starts dragging down to scroll UP into historical cards.
+    tracker.onPointerPressedChanged(true)
+    assertTrue(tracker.isPointerDown)
+
+    // First upward pixel: must synchronously unpin BEFORE LazyColumn moves forward or races.
+    tracker.onUserPreScroll(deltaY = 2.5f, canScrollBackward = true, canScrollForward = false)
+    assertFalse(tracker.autoFollowBottom)
+    assertEquals(listOf(false), notifications)
+
+    // Finger lifts while fling settles up in history cards (canScrollForward=true).
+    tracker.onPointerPressedChanged(false)
+    tracker.onScrollSettled(isUserScrolling = false, canScrollForward = true)
+    assertFalse(tracker.autoFollowBottom)
+
+    // Partial downward drag still leaving cards below: stays unpinned.
+    tracker.onUserPreScroll(deltaY = -20f, canScrollBackward = true, canScrollForward = true)
+    assertFalse(tracker.autoFollowBottom)
+
+    // Downward scroll reaches very bottom (canScrollForward=false): repins cleanly.
+    tracker.onUserPreScroll(deltaY = -10f, canScrollBackward = true, canScrollForward = false)
+    assertTrue(tracker.autoFollowBottom)
+
+    // Scrolling up again and tapping Jump-to-Bottom FAB repins immediately.
+    tracker.onPointerPressedChanged(true)
+    tracker.onUserPreScroll(deltaY = 8f, canScrollBackward = true, canScrollForward = false)
+    assertFalse(tracker.autoFollowBottom)
+    tracker.onJumpToBottomClicked()
+    assertTrue(tracker.autoFollowBottom)
+  }
 }

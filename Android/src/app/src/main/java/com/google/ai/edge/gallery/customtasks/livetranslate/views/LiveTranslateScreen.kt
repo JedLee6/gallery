@@ -117,6 +117,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -162,6 +167,7 @@ import com.google.ai.edge.gallery.ui.common.PermissionAccessKind
 import com.google.ai.edge.gallery.ui.common.RotationalLoader
 import com.google.ai.edge.gallery.ui.common.rememberOpenAppPermissionSettings
 import com.google.ai.edge.gallery.ui.common.rememberPermissionAccessState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -731,33 +737,57 @@ private fun LiveTranslateConversationContent(
 
   val totalItems = cards.size
   var autoFollowBottom by remember { mutableStateOf(true) }
+  var isPointerDown by remember { mutableStateOf(false) }
   var isProgrammaticScroll by remember { mutableStateOf(false) }
+  var activeAutoScrollJob by remember { mutableStateOf<Job?>(null) }
+
+  val scrollTracker =
+    remember(listState) {
+      LiveTranslateScrollFollowTracker(
+        onAutoFollowChanged = { autoFollow -> autoFollowBottom = autoFollow }
+      )
+    }
+
+  val userScrollConnection =
+    remember(listState, scrollTracker) {
+      object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+          if (source == NestedScrollSource.UserInput) {
+            scrollTracker.onUserPreScroll(
+              deltaY = available.y,
+              canScrollBackward = listState.canScrollBackward,
+              canScrollForward = listState.canScrollForward,
+            )
+            if (available.y > 0f) {
+              activeAutoScrollJob?.cancel()
+            }
+          }
+          return Offset.Zero
+        }
+      }
+    }
 
   LaunchedEffect(totalItems) {
     if (totalItems == 0) {
-      autoFollowBottom = true
+      scrollTracker.resetOnEmpty()
     }
   }
 
-  LaunchedEffect(listState) {
+  LaunchedEffect(listState, scrollTracker) {
     snapshotFlow {
-      Triple(
-        listState.isScrollInProgress,
-        listState.canScrollForward,
-        isProgrammaticScroll,
-      )
+      val isUserScrolling = listState.isScrollInProgress && !isProgrammaticScroll
+      isUserScrolling to listState.canScrollForward
     }
       .distinctUntilChanged()
-      .collect { (inProgress, canScrollFwd, programmatic) ->
-        if (inProgress && !programmatic && canScrollFwd) {
-          autoFollowBottom = false
-        } else if (!canScrollFwd) {
-          autoFollowBottom = true
-        }
+      .collect { (isUserScrolling, canScrollFwd) ->
+        scrollTracker.onScrollSettled(
+          isUserScrolling = isUserScrolling,
+          canScrollForward = canScrollFwd,
+        )
       }
   }
 
-  LaunchedEffect(listState) {
+  LaunchedEffect(listState, scrollTracker) {
     snapshotFlow {
       val info = listState.layoutInfo
       val total = info.totalItemsCount
@@ -765,12 +795,14 @@ private fun LiveTranslateConversationContent(
       val viewportBottom = info.viewportEndOffset - info.afterContentPadding
       val overhang =
         if (lastVisible == null) 0 else (lastVisible.offset + lastVisible.size) - viewportBottom
+      val userInteracting = isPointerDown || (listState.isScrollInProgress && !isProgrammaticScroll)
       LiveTranslateListScrollSnapshot(
         totalItems = total,
         lastVisibleIndex = lastVisible?.index ?: -1,
         overhangPx = overhang,
         canScrollForward = listState.canScrollForward,
-        autoFollowBottom = autoFollowBottom,
+        autoFollowBottom = autoFollowBottom && !userInteracting,
+        isUserInteracting = userInteracting,
       )
     }
       .distinctUntilChanged()
@@ -782,34 +814,46 @@ private fun LiveTranslateConversationContent(
             overhangPx = snap.overhangPx,
             canScrollForward = snap.canScrollForward,
             autoFollowBottom = snap.autoFollowBottom,
+            isUserInteracting = snap.isUserInteracting,
           )
         if (decision.shouldScrollToLastItem || decision.scrollDeltaPx > 0) {
-          isProgrammaticScroll = true
-          try {
-            if (decision.shouldScrollToLastItem) {
-              listState.scrollToItem(snap.totalItems - 1)
-            }
-            val postInfo = listState.layoutInfo
-            val postLast = postInfo.visibleItemsInfo.lastOrNull()
-            val postViewportBottom = postInfo.viewportEndOffset - postInfo.afterContentPadding
-            val postOverhang =
-              if (postLast != null && postLast.index == snap.totalItems - 1) {
-                (postLast.offset + postLast.size) - postViewportBottom
-              } else {
-                0
+          val job =
+            coroutineScope.launch {
+              isProgrammaticScroll = true
+              try {
+                if (!scrollTracker.autoFollowBottom || scrollTracker.isPointerDown) {
+                  return@launch
+                }
+                if (decision.shouldScrollToLastItem) {
+                  listState.scrollToItem(snap.totalItems - 1)
+                }
+                if (!scrollTracker.autoFollowBottom || scrollTracker.isPointerDown) {
+                  return@launch
+                }
+                val postInfo = listState.layoutInfo
+                val postLast = postInfo.visibleItemsInfo.lastOrNull()
+                val postViewportBottom = postInfo.viewportEndOffset - postInfo.afterContentPadding
+                val postOverhang =
+                  if (postLast != null && postLast.index == snap.totalItems - 1) {
+                    (postLast.offset + postLast.size) - postViewportBottom
+                  } else {
+                    0
+                  }
+                if (postOverhang > 1 && listState.canScrollForward) {
+                  listState.scrollBy(postOverhang.toFloat())
+                }
+              } finally {
+                isProgrammaticScroll = false
               }
-            if (postOverhang > 1 && listState.canScrollForward) {
-              listState.scrollBy(postOverhang.toFloat())
             }
-          } finally {
-            isProgrammaticScroll = false
-          }
+          activeAutoScrollJob = job
+          job.join()
         }
       }
   }
 
   val showScrollToBottomButton by remember {
-    derivedStateOf { totalItems > 0 && !autoFollowBottom && listState.canScrollForward }
+    derivedStateOf { totalItems > 0 && (!autoFollowBottom || listState.canScrollForward) }
   }
 
   Column(
@@ -911,8 +955,25 @@ private fun LiveTranslateConversationContent(
       }
     }
 
-    // Main viewport showing chronological utterance cards inserted at the bottom like Live Chat.
-    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+    // Main viewport showing chronological utterance cards inserted at the bottom like Google Live Translate.
+    BoxWithConstraints(
+      modifier =
+        Modifier.weight(1f)
+          .fillMaxWidth()
+          .pointerInput(scrollTracker) {
+            awaitPointerEventScope {
+              while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val pressed = event.changes.any { it.pressed }
+                isPointerDown = pressed
+                scrollTracker.onPointerPressedChanged(pressed)
+                if (pressed) {
+                  activeAutoScrollJob?.cancel()
+                }
+              }
+            }
+          },
+    ) {
       val availableViewportHeight = maxHeight
       if (cards.isEmpty()) {
         val hintText =
@@ -948,7 +1009,7 @@ private fun LiveTranslateConversationContent(
           state = listState,
           contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp),
-          modifier = Modifier.fillMaxSize(),
+          modifier = Modifier.fillMaxSize().nestedScroll(userScrollConnection),
         ) {
           items(items = cards, key = { it.cardId }) { card ->
             LiveTranslateUtteranceCard(
@@ -976,29 +1037,31 @@ private fun LiveTranslateConversationContent(
       ) {
         SmallFloatingActionButton(
           onClick = {
-            autoFollowBottom = true
-            coroutineScope.launch {
-              if (totalItems > 0) {
-                isProgrammaticScroll = true
-                try {
-                  listState.animateScrollToItem(totalItems - 1)
-                  val postInfo = listState.layoutInfo
-                  val postLast = postInfo.visibleItemsInfo.lastOrNull()
-                  val postViewportBottom = postInfo.viewportEndOffset - postInfo.afterContentPadding
-                  val postOverhang =
-                    if (postLast != null && postLast.index == totalItems - 1) {
-                      (postLast.offset + postLast.size) - postViewportBottom
-                    } else {
-                      0
+            scrollTracker.onJumpToBottomClicked()
+            activeAutoScrollJob?.cancel()
+            activeAutoScrollJob =
+              coroutineScope.launch {
+                if (totalItems > 0) {
+                  isProgrammaticScroll = true
+                  try {
+                    listState.animateScrollToItem(totalItems - 1)
+                    val postInfo = listState.layoutInfo
+                    val postLast = postInfo.visibleItemsInfo.lastOrNull()
+                    val postViewportBottom = postInfo.viewportEndOffset - postInfo.afterContentPadding
+                    val postOverhang =
+                      if (postLast != null && postLast.index == totalItems - 1) {
+                        (postLast.offset + postLast.size) - postViewportBottom
+                      } else {
+                        0
+                      }
+                    if (postOverhang > 1 && listState.canScrollForward) {
+                      listState.animateScrollBy(postOverhang.toFloat())
                     }
-                  if (postOverhang > 1 && listState.canScrollForward) {
-                    listState.animateScrollBy(postOverhang.toFloat())
+                  } finally {
+                    isProgrammaticScroll = false
                   }
-                } finally {
-                  isProgrammaticScroll = false
                 }
               }
-            }
           },
           shape = CircleShape,
           containerColor = LIVE_TRANSLATE_CHIP_BG,
@@ -1127,6 +1190,7 @@ private data class LiveTranslateListScrollSnapshot(
   val overhangPx: Int,
   val canScrollForward: Boolean,
   val autoFollowBottom: Boolean,
+  val isUserInteracting: Boolean = false,
 )
 
 internal data class LiveTranslateBottomScrollDecision(
@@ -1140,8 +1204,9 @@ internal fun computeLiveTranslateBottomScrollDecision(
   overhangPx: Int,
   canScrollForward: Boolean,
   autoFollowBottom: Boolean,
+  isUserInteracting: Boolean = false,
 ): LiveTranslateBottomScrollDecision {
-  if (totalItems <= 0 || !autoFollowBottom) {
+  if (totalItems <= 0 || !autoFollowBottom || isUserInteracting) {
     return LiveTranslateBottomScrollDecision(
       shouldScrollToLastItem = false,
       scrollDeltaPx = 0,
@@ -1160,6 +1225,70 @@ internal fun computeLiveTranslateBottomScrollDecision(
     shouldScrollToLastItem = false,
     scrollDeltaPx = delta,
   )
+}
+
+/**
+ * Pure state machine governing Google Live Translate auto-follow vs free history scrolling.
+ * Unpins synchronously whenever user drags upward (`deltaY > 0f`) and keeps auto-follow disabled
+ * until the user scrolls back down to the bottom or taps the Jump-to-Bottom action.
+ */
+internal class LiveTranslateScrollFollowTracker(
+  private val onAutoFollowChanged: ((Boolean) -> Unit)? = null,
+) {
+  var autoFollowBottom: Boolean = true
+    private set(value) {
+      if (field != value) {
+        field = value
+        onAutoFollowChanged?.invoke(value)
+      }
+    }
+
+  var isPointerDown: Boolean = false
+    private set
+
+  private var lastUserScrollDeltaY: Float = 0f
+
+  fun resetOnEmpty() {
+    lastUserScrollDeltaY = 0f
+    autoFollowBottom = true
+  }
+
+  fun onPointerPressedChanged(pressed: Boolean) {
+    isPointerDown = pressed
+    if (pressed) {
+      lastUserScrollDeltaY = 0f
+    }
+  }
+
+  fun onUserPreScroll(
+    deltaY: Float,
+    canScrollBackward: Boolean,
+    canScrollForward: Boolean,
+  ) {
+    if (deltaY > 0f && (canScrollBackward || canScrollForward)) {
+      lastUserScrollDeltaY = deltaY
+      autoFollowBottom = false
+    } else if (deltaY < 0f) {
+      lastUserScrollDeltaY = deltaY
+      if (!canScrollForward) {
+        autoFollowBottom = true
+      }
+    }
+  }
+
+  fun onScrollSettled(
+    isUserScrolling: Boolean,
+    canScrollForward: Boolean,
+  ) {
+    if (!isUserScrolling && !canScrollForward && lastUserScrollDeltaY <= 0f) {
+      autoFollowBottom = true
+    }
+  }
+
+  fun onJumpToBottomClicked() {
+    lastUserScrollDeltaY = -1f
+    autoFollowBottom = true
+  }
 }
 
 private suspend fun ScrollState.scrollToEndSmoothly(snapThresholdPx: Int = 180) {
@@ -1227,8 +1356,8 @@ private fun LiveTranslateUtteranceCard(
   modifier: Modifier = Modifier,
 ) {
   var isExpanded by rememberSaveable(card.cardId) { mutableStateOf(false) }
+  var hasSourceTextOverflow by remember(card.cardId) { mutableStateOf(false) }
   val sourceScrollState = rememberScrollState()
-  val translationScrollState = rememberScrollState()
 
   val finishedParts =
     buildList {
@@ -1353,13 +1482,12 @@ private fun LiveTranslateUtteranceCard(
     } else {
       heightSpec.transcribeMaxHeightDp.dp
     }
-  val translationFoldedMaxHeight = heightSpec.translationMaxHeightDp.dp
 
   val latestSourceText by rememberUpdatedState(annotatedSourceText.text)
   val latestTranslationText by rememberUpdatedState(annotatedTranslationText.text)
 
-  LaunchedEffect(card.cardId, isExpanded, showTranslationSection) {
-    if (isExpanded) return@LaunchedEffect
+  LaunchedEffect(card.cardId, card.isLiveActive, isExpanded, showTranslationSection) {
+    if (!card.isLiveActive || isExpanded) return@LaunchedEffect
     snapshotFlow {
       Triple(latestSourceText, latestTranslationText, sourceScrollState.maxValue)
     }
@@ -1369,19 +1497,8 @@ private fun LiveTranslateUtteranceCard(
       }
   }
 
-  LaunchedEffect(card.cardId, isExpanded, showTranslationSection) {
-    if (isExpanded || !showTranslationSection) return@LaunchedEffect
-    snapshotFlow {
-      latestTranslationText to translationScrollState.maxValue
-    }
-      .distinctUntilChanged()
-      .collect { (_, _) ->
-        translationScrollState.scrollToEndSmoothly()
-      }
-  }
-
   val canExpandOrCollapse =
-    isExpanded || sourceScrollState.maxValue > 0 || translationScrollState.maxValue > 0
+    isExpanded || sourceScrollState.maxValue > 0 || hasSourceTextOverflow
 
   Surface(
     color = LIVE_TRANSLATE_CARD_SURFACE,
@@ -1469,7 +1586,7 @@ private fun LiveTranslateUtteranceCard(
 
         ScrollableFoldedTextBox(
           scrollState = sourceScrollState,
-          isFolded = !isExpanded,
+          isFolded = card.isLiveActive && !isExpanded,
           maxHeight = sourceFoldedMaxHeight,
           fadeColor = LIVE_TRANSLATE_CARD_SURFACE,
         ) {
@@ -1480,6 +1597,13 @@ private fun LiveTranslateUtteranceCard(
             fontSize = sourceFontSize,
             lineHeight = sourceLineHeight,
             color = finishedSourceColor,
+            maxLines = if (!card.isLiveActive && !isExpanded) 4 else Int.MAX_VALUE,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { result ->
+              if (result.hasVisualOverflow) {
+                hasSourceTextOverflow = true
+              }
+            },
             modifier = Modifier.fillMaxWidth(),
           )
         }
@@ -1490,22 +1614,15 @@ private fun LiveTranslateUtteranceCard(
         HorizontalDivider(color = LIVE_TRANSLATE_DIVIDER, thickness = 1.dp)
         Spacer(modifier = Modifier.height(8.dp))
 
-        ScrollableFoldedTextBox(
-          scrollState = translationScrollState,
-          isFolded = !isExpanded,
-          maxHeight = translationFoldedMaxHeight,
-          fadeColor = LIVE_TRANSLATE_CARD_SURFACE,
-        ) {
-          SelectableOrStreamingText(
-            text = annotatedTranslationText,
-            inlineContent = inlineContent,
-            disableSelection = showTranslationLoading,
-            fontSize = 23.sp,
-            lineHeight = 31.sp,
-            color = LIVE_TRANSLATE_WHITE,
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
+        SelectableOrStreamingText(
+          text = annotatedTranslationText,
+          inlineContent = inlineContent,
+          disableSelection = showTranslationLoading,
+          fontSize = 23.sp,
+          lineHeight = 31.sp,
+          color = LIVE_TRANSLATE_WHITE,
+          modifier = Modifier.fillMaxWidth(),
+        )
       }
     }
   }

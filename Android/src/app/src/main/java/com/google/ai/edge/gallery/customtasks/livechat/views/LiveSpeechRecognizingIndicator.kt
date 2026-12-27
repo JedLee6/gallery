@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -252,6 +253,7 @@ internal fun SelectableOrStreamingText(
   maxLines: Int = Int.MAX_VALUE,
   overflow: TextOverflow = TextOverflow.Clip,
   style: TextStyle = LocalTextStyle.current,
+  onTextLayout: (TextLayoutResult) -> Unit = {},
 ) {
   val keepInlineVisible =
     disableSelection || (inlineContent.isNotEmpty() && text.hasLiveSpeechInlineContent())
@@ -266,6 +268,7 @@ internal fun SelectableOrStreamingText(
       maxLines = maxLines,
       overflow = overflow,
       style = style,
+      onTextLayout = onTextLayout,
     )
   } else {
     SelectionContainer {
@@ -278,6 +281,7 @@ internal fun SelectableOrStreamingText(
         maxLines = maxLines,
         overflow = overflow,
         style = style,
+        onTextLayout = onTextLayout,
       )
     }
   }
