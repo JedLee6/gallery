@@ -198,7 +198,12 @@ data class AllowedModel(
           BuiltInTaskId.LLM_ASK_AUDIO in safeTaskTypes ||
           BuiltInTaskId.LLM_ASK_IMAGE in safeTaskTypes ||
           BuiltInTaskId.LLM_MOBILE_ACTIONS in safeTaskTypes ||
-          BuiltInTaskId.LLM_TINY_GARDEN in safeTaskTypes)
+          BuiltInTaskId.LLM_TINY_GARDEN in safeTaskTypes ||
+          BuiltInTaskId.LLM_LIVE_CHAT in safeTaskTypes ||
+          BuiltInTaskId.LLM_LIVE_TRANSLATE in safeTaskTypes ||
+          BuiltInTaskId.LLM_LIVE_CAPTION in safeTaskTypes ||
+          BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION in safeTaskTypes ||
+          BuiltInTaskId.LLM_OFFLINE_LENS in safeTaskTypes)
     var configs: MutableList<Config> = mutableListOf()
     var llmMaxToken = DEFAULT_MAX_TOKEN
     var accelerators: List<Accelerator> = DEFAULT_ACCELERATORS

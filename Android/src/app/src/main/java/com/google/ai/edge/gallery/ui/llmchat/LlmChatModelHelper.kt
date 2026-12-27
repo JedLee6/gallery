@@ -207,30 +207,19 @@ object LlmChatModelHelper : LlmModelHelper {
         Accelerator.TPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
         else -> Backend.GPU()
       }
-    val shouldEnableImage = supportImage
-    val shouldEnableAudio = supportAudio
-    val preferredBackend =
-      when (model.currentAccelerator ?: Accelerator.GPU) {
-        Accelerator.CPU -> Backend.CPU()
-        Accelerator.GPU -> Backend.GPU()
-        Accelerator.NPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
-        Accelerator.TPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
-      }
-    Log.d(TAG, "Preferred backend: $preferredBackend")
+    val preferredAccelerator = model.currentAccelerator ?: Accelerator.GPU
+    val candidateAccelerators =
+      resolveCandidateEngineAccelerators(
+        preferred = preferredAccelerator,
+        supportedAccelerators = model.backendSpec.accelerators,
+      )
+    Log.d(TAG, "Preferred accelerator: $preferredAccelerator candidates: $candidateAccelerators")
 
     val modelPath = model.getPath(context = context)
-    val engineConfig =
-      EngineConfig(
-        modelPath = modelPath,
-        backend = preferredBackend,
-        visionBackend = if (shouldEnableImage) visionBackend else null, // must be GPU for Gemma 3n
-        audioBackend = if (shouldEnableAudio) Backend.CPU() else null, // must be CPU for Gemma 3n
-        maxNumTokens = maxTokens,
-        cacheDir =
-          if (modelPath.startsWith("/data/local/tmp"))
-            context.getExternalFilesDir(null)?.absolutePath
-          else null,
-      )
+    val baseCacheDir =
+      if (modelPath.startsWith("/data/local/tmp"))
+        context.getExternalFilesDir(null)?.absolutePath
+      else null
 
     var supportsSpeculativeDecoding = false
     // Check if the model file supports speculative decoding and visual token budget selection.
@@ -263,45 +252,103 @@ object LlmChatModelHelper : LlmModelHelper {
         taskId = taskId,
         ioDispatcher = ioDispatcher,
       )
-    // Create an instance of LiteRT LM engine and conversation.
-    try {
-      val enableBenchmark = false
-      ExperimentalFlags.enableBenchmark = enableBenchmark
-      ExperimentalFlags.enableSpeculativeDecoding = speculativeDecoding
-      Log.d(TAG, "Speculative decoding enabled: $speculativeDecoding")
-      val engine = Engine(engineConfig)
+    var lastError: Exception? = null
+    for ((index, candidate) in candidateAccelerators.withIndex()) {
+      val backend = toLlmBackend(candidate, context)
+      val effectiveVisionBackend =
+        if (!supportImage) {
+          null
+        } else if (
+          index > 0 &&
+            candidate == Accelerator.CPU &&
+            model.currentVisionAccelerator == Accelerator.GPU &&
+            Accelerator.CPU in model.backendSpec.accelerators
+        ) {
+          Backend.CPU()
+        } else {
+          visionBackend
+        }
+      val engineConfig =
+        EngineConfig(
+          modelPath = modelPath,
+          backend = backend,
+          visionBackend = effectiveVisionBackend, // must be GPU for Gemma 3n
+          audioBackend = if (supportAudio) Backend.CPU() else null, // must be CPU for Gemma 3n
+          maxNumTokens = maxTokens,
+          cacheDir = baseCacheDir,
+        )
       try {
-        engine.initialize()
-      } finally {
-        ExperimentalFlags.enableSpeculativeDecoding = false
         ExperimentalFlags.enableBenchmark = false
-      }
-
-      val conversation =
+        ExperimentalFlags.enableSpeculativeDecoding = speculativeDecoding
+        Log.d(
+          TAG,
+          "Initializing LiteRT-LM engine for '${model.name}' on $candidate (speculative=$speculativeDecoding)",
+        )
+        val engine = Engine(engineConfig)
         try {
-          createInitialConversation?.invoke(engine)
+          engine.initialize()
         } catch (e: Exception) {
           try {
             engine.close()
           } catch (_: Exception) {}
           throw e
+        } finally {
+          ExperimentalFlags.enableSpeculativeDecoding = false
+          ExperimentalFlags.enableBenchmark = false
         }
-      model.markInitialized(
-        LlmModelInstance(
-          engine = engine,
-          conversation = conversation,
-          metricsTracker = metricsTracker,
+
+        val conversation =
+          try {
+            createInitialConversation?.invoke(engine)
+          } catch (e: Exception) {
+            try {
+              engine.close()
+            } catch (_: Exception) {}
+            throw e
+          }
+        model.markInitialized(
+          LlmModelInstance(
+            engine = engine,
+            conversation = conversation,
+            metricsTracker = metricsTracker,
+          )
         )
-      )
-    } catch (e: Exception) {
-      val errorMsg = cleanUpMediapipeTaskErrorMessage(e.message ?: "Unknown error")
-      model.markInitializationFailed(errorMsg)
-      metricsTracker.onModelInitialized()
-      return errorMsg
+        metricsTracker.onModelInitialized()
+        return null
+      } catch (e: Exception) {
+        lastError = e
+        if (index + 1 < candidateAccelerators.size) {
+          Log.w(
+            TAG,
+            "LiteRT-LM initialization failed on $candidate for '${model.name}'; falling back to ${candidateAccelerators[index + 1]}",
+            e,
+          )
+        }
+      }
     }
+    val errorMsg = cleanUpMediapipeTaskErrorMessage(lastError?.message ?: "Unknown error")
+    model.markInitializationFailed(errorMsg)
     metricsTracker.onModelInitialized()
-    return null
+    return errorMsg
   }
+
+  internal fun resolveCandidateEngineAccelerators(
+    preferred: Accelerator,
+    supportedAccelerators: List<Accelerator>,
+  ): List<Accelerator> =
+    if (preferred == Accelerator.GPU && Accelerator.CPU in supportedAccelerators) {
+      listOf(Accelerator.GPU, Accelerator.CPU)
+    } else {
+      listOf(preferred)
+    }
+
+  private fun toLlmBackend(accelerator: Accelerator, context: Context): Backend =
+    when (accelerator) {
+      Accelerator.CPU -> Backend.CPU()
+      Accelerator.GPU -> Backend.GPU()
+      Accelerator.NPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
+      Accelerator.TPU -> Backend.NPU(nativeLibraryDir = context.applicationInfo.nativeLibraryDir)
+    }
 
   override fun resetConversation(
     model: Model,

@@ -16,9 +16,11 @@
 
 package com.google.ai.edge.gallery.services.asr
 
+import com.google.ai.edge.gallery.data.Accelerator
 import com.google.ai.edge.gallery.data.AsrProfile
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelType
+import com.google.ai.edge.gallery.ui.llmchat.LlmChatModelHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -236,5 +238,53 @@ class AsrLanguageControlModeTest {
     assertTrue(AsrModelRegistry.isCanaryOnnxModel("Canary 180M Flash (ONNX)"))
     assertTrue(AsrModelRegistry.isCanaryOnnxModel("istupakov/canary-180m-flash-onnx"))
     assertFalse(AsrModelRegistry.isCanaryOnnxModel("Buttermilk03/parakeet-primeline-onnx"))
+
+    val nemotron =
+      Model(
+        name = "Nemotron 3.5 Streaming 0.6B (LiteRT)",
+        modelId = "litert-community/nemotron-3.5-asr-streaming-0.6b",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = AsrModelRegistry.NEMOTRON_3_5_SUPPORTED_LOCALES),
+      )
+    val whisperLargeV3Int8 =
+      Model(
+        name = "Whisper Large v3 (int8)",
+        modelId = "litert-community/whisper-large-v3",
+        declaredModelType = ModelType.ASR,
+        asrProfile = AsrProfile(languages = listOf("en-US", "de-DE", "ja-JP")),
+      )
+    assertEquals(
+      AsrLanguageControlMode.AUTO_OR_FORCED,
+      AsrModelRegistry.languageControlMode(nemotron.modelId, nemotron),
+    )
+    assertEquals(
+      AsrLanguageControlMode.AUTO_OR_FORCED,
+      AsrModelRegistry.languageControlMode(whisperLargeV3Int8.modelId, whisperLargeV3Int8),
+    )
+    assertTrue(AsrModelRegistry.isNemotronTfliteModel("nemotron_asr_conformer_f16.tflite"))
+    assertFalse(AsrModelRegistry.isWhisperTfliteModel("nemotron_asr_conformer_f16.tflite"))
+    assertTrue(AsrModelRegistry.isWhisperTfliteModel("whisper_large_v3_30s_i8.tflite"))
+
+    assertEquals(
+      listOf(Accelerator.GPU, Accelerator.CPU),
+      LlmChatModelHelper.resolveCandidateEngineAccelerators(
+        preferred = Accelerator.GPU,
+        supportedAccelerators = listOf(Accelerator.GPU, Accelerator.CPU),
+      ),
+    )
+    assertEquals(
+      listOf(Accelerator.GPU),
+      LlmChatModelHelper.resolveCandidateEngineAccelerators(
+        preferred = Accelerator.GPU,
+        supportedAccelerators = listOf(Accelerator.GPU),
+      ),
+    )
+    assertEquals(
+      listOf(Accelerator.CPU),
+      LlmChatModelHelper.resolveCandidateEngineAccelerators(
+        preferred = Accelerator.CPU,
+        supportedAccelerators = listOf(Accelerator.GPU, Accelerator.CPU),
+      ),
+    )
   }
 }

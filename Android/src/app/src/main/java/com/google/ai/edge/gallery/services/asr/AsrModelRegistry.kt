@@ -94,6 +94,7 @@ object AsrModelRegistry {
     listOf(
       "parakeet_tdt_0.6b_v3_5s_i8_stateful.litertlm",
       "parakeet-tdt-0.6b-v3.litertlm",
+      "nemotron_asr_conformer_f16.tflite",
     )
 
   /**
@@ -190,7 +191,14 @@ object AsrModelRegistry {
         val isWhisperTflite =
           file.name.endsWith(".tflite", ignoreCase = true) &&
             file.name.contains("whisper", ignoreCase = true)
-        if (file.isFile && file.length() > 0L && (isLitertlmSpeech || isWhisperTflite)) {
+        val isNemotronTflite =
+          file.name.endsWith(".tflite", ignoreCase = true) &&
+            file.name.contains("nemotron_asr_conformer", ignoreCase = true)
+        if (
+          file.isFile &&
+            file.length() > 0L &&
+            (isLitertlmSpeech || isWhisperTflite || isNemotronTflite)
+        ) {
           return file
         }
       }
@@ -412,6 +420,54 @@ object AsrModelRegistry {
   val CANARY_180M_SUPPORTED_LOCALES: List<String> =
     listOf("en-US", "de-DE", "es-ES", "fr-FR")
 
+  /**
+   * Official BCP-47 language-locales supported by `nvidia/nemotron-3.5-asr-streaming-0.6b` (40
+   * language-locales plus auto-detect prompt).
+   */
+  val NEMOTRON_3_5_SUPPORTED_LOCALES: List<String> =
+    listOf(
+      "en-US",
+      "en-GB",
+      "de-DE",
+      "fr-FR",
+      "fr-CA",
+      "es-ES",
+      "es-US",
+      "zh-CN",
+      "zh-TW",
+      "ja-JP",
+      "ko-KR",
+      "pt-BR",
+      "pt-PT",
+      "it-IT",
+      "ru-RU",
+      "ar-SA",
+      "hi-IN",
+      "nl-NL",
+      "pl-PL",
+      "tr-TR",
+      "uk-UA",
+      "vi-VN",
+      "th-TH",
+      "he-IL",
+      "el-GR",
+      "cs-CZ",
+      "ro-RO",
+      "hu-HU",
+      "da-DK",
+      "sv-SE",
+      "fi-FI",
+      "nb-NO",
+      "nn-NO",
+      "sk-SK",
+      "hr-HR",
+      "bg-BG",
+      "et-EE",
+      "lv-LV",
+      "lt-LT",
+      "sl-SI",
+    )
+
   /** Official BCP-47 locales supported by the multilingual Gemma ASR model. */
   val MULTILINGUAL_ASR_SUPPORTED_LOCALES: List<String> =
     listOf(
@@ -537,6 +593,7 @@ object AsrModelRegistry {
     allowlistLanguages(modelName).ifEmpty {
       when {
         isCohereOnnxModel(modelName) -> COHERE_2_SUPPORTED_LOCALES
+        isNemotronTfliteModel(modelName) -> NEMOTRON_3_5_SUPPORTED_LOCALES
         isCanaryOnnxModel(modelName) ->
           if (modelName.contains("180m", ignoreCase = true)) CANARY_180M_SUPPORTED_LOCALES
           else PARAKEET_TDT_06B_SUPPORTED_LOCALES
@@ -595,14 +652,13 @@ object AsrModelRegistry {
         it.contains("funasr", ignoreCase = true)
     } == true
 
+  /** Returns `true` if [nameOrId] refers to NVIDIA Nemotron 3.5 streaming `.tflite` ASR. */
+  fun isNemotronTfliteModel(nameOrId: String?): Boolean =
+    nameOrId?.contains("nemotron", ignoreCase = true) == true
+
   /** Returns `true` if [nameOrId] refers to a standalone Whisper TFLite model (`.tflite`). */
   fun isWhisperTfliteModel(nameOrId: String?): Boolean =
-    nameOrId?.let {
-      it.endsWith(".tflite", ignoreCase = true) ||
-        it.contains("whisper-large-v3", ignoreCase = true) ||
-        it.contains("whisper_large_v3", ignoreCase = true) ||
-        it.contains("Whisper Large v3 Turbo", ignoreCase = true)
-    } == true
+    nameOrId?.contains("whisper", ignoreCase = true) == true
 
   /** Returns `true` if [nameOrId] refers to a Cohere Transcribe 2.0 / 2.0 Nano ONNX model. */
   fun isCohereOnnxModel(nameOrId: String?): Boolean =
@@ -631,7 +687,8 @@ object AsrModelRegistry {
       isQwen3Asr17bModel(nameOrId) ||
       isFunAsrNanoModel(nameOrId) ||
       isWhisperTfliteModel(nameOrId) ||
-      isCohereOnnxModel(nameOrId)
+      isCohereOnnxModel(nameOrId) ||
+      isNemotronTfliteModel(nameOrId)
 
   /**
    * Resolves how language selection works for an ASR [model] or identifier ([modelIdOrName]).

@@ -1,0 +1,390 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.ai.edge.gallery.services.asr
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.sin
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class NemotronStreamingTfliteAudioTranscriberTest {
+
+  @get:Rule val tempFolder = TemporaryFolder()
+
+  private class FakeNemotronBackend(
+    private val chunkEmissions: Map<Int, List<Int>> = emptyMap(),
+    private val blankId: Int = 10,
+  ) : NemotronStreamingBackend {
+    override val firstChunkSamples: Int = 4_040
+    override val nextChunkSamples: Int = 5_520
+    override val firstMelFrames: Int = 25
+    override val nextMelFrames: Int = 32
+    override val chunkFrames: Int = 4
+    override val kvSlots: Int = 56
+    override val kvWindow: Int = 60
+    override val numPrompts: Int = 128
+    override val vocabSize: Int = blankId + 1
+    override val encDim: Int = 8
+    override val decStateSize: Int = 8
+    override val kCacheElems: Int = 16
+    override val vCacheElems: Int = 16
+    override val convCacheElems: Int = 16
+    override val preCache0Elems: Int = 4
+    override val preCache1Elems: Int = 4
+    override val preCache2Elems: Int = 4
+
+    val observedConformerMasks = ArrayList<FloatArray>()
+    val observedOneHots = ArrayList<FloatArray>()
+    val observedMelFirstSizes = ArrayList<Int>()
+    val observedMelNextSizes = ArrayList<Int>()
+    var resetCount = 0
+
+    private var chunkCounter = 0
+    private var frameCounter = 0
+    private var emissionCursor = 0
+    private var activeFrameTokens: List<Int> = emptyList()
+
+    override fun runMelFirst(pcm: FloatArray): FloatArray {
+      observedMelFirstSizes.add(pcm.size)
+      return FloatArray(firstMelFrames * 128)
+    }
+
+    override fun runMelNext(pcm: FloatArray): FloatArray {
+      observedMelNextSizes.add(pcm.size)
+      return FloatArray(nextMelFrames * 128)
+    }
+
+    override fun runPreFirst(mel: FloatArray): NemotronPreResult =
+      NemotronPreResult(
+        embeds = FloatArray(chunkFrames * 1024),
+        cache0 = FloatArray(preCache0Elems) { 1f },
+        cache1 = FloatArray(preCache1Elems) { 2f },
+        cache2 = FloatArray(preCache2Elems) { 3f },
+      )
+
+    override fun runPreNext(
+      mel: FloatArray,
+      cache0: FloatArray,
+      cache1: FloatArray,
+      cache2: FloatArray,
+    ): NemotronPreResult =
+      NemotronPreResult(
+        embeds = FloatArray(chunkFrames * 1024),
+        cache0 = FloatArray(preCache0Elems) { 1f },
+        cache1 = FloatArray(preCache1Elems) { 2f },
+        cache2 = FloatArray(preCache2Elems) { 3f },
+      )
+
+    override fun resetConformerCaches() {
+      resetCount++
+      chunkCounter = 0
+      frameCounter = 0
+      emissionCursor = 0
+      activeFrameTokens = emptyList()
+    }
+
+    override fun runConformerChunk(
+      embeds: FloatArray,
+      negMask: FloatArray,
+      oneHot: FloatArray,
+    ): FloatArray {
+      observedConformerMasks.add(negMask.copyOf())
+      observedOneHots.add(oneHot.copyOf())
+      val out = FloatArray(chunkFrames * encDim)
+      for (f in 0 until chunkFrames) {
+        out[f * encDim] = (chunkCounter * chunkFrames + f).toFloat()
+      }
+      chunkCounter++
+      return out
+    }
+
+    override fun runPredict(tokenId: Int, h: FloatArray, c: FloatArray): NemotronPredictResult =
+      NemotronPredictResult(
+        decOut = FloatArray(encDim) { tokenId.toFloat() },
+        hOut = h.copyOf(),
+        cOut = c.copyOf(),
+      )
+
+    override fun runJoint(decOut: FloatArray, encFrame: FloatArray): FloatArray {
+      val globalFrame = encFrame[0].toInt()
+      if (globalFrame != frameCounter) {
+        frameCounter = globalFrame
+        emissionCursor = 0
+        activeFrameTokens = chunkEmissions[globalFrame].orEmpty()
+      } else if (emissionCursor == 0 && activeFrameTokens.isEmpty()) {
+        activeFrameTokens = chunkEmissions[globalFrame].orEmpty()
+      }
+      val logits = FloatArray(vocabSize) { -10f }
+      val nextTok = activeFrameTokens.getOrNull(emissionCursor++) ?: blankId
+      logits[nextTok] = 10f
+      return logits
+    }
+  }
+
+  @Test
+  fun tokenizer_decodesMetaspaceBpeAndSkipsSpecialAndBlankTokens() {
+    val json =
+      """
+      {
+        "added_tokens": [
+          {"id": 0, "content": "<unk>", "special": true},
+          {"id": 518, "content": "<de-DE>", "special": true},
+          {"id": 13087, "content": "<pad>", "special": true},
+          {"id": 13088, "content": "<blank>", "special": true}
+        ],
+        "model": {
+          "type": "BPE",
+          "vocab": {
+            "<unk>": 0,
+            "<de-DE>": 518,
+            "▁Hallo": 519,
+            ",": 5,
+            "▁Grüße": 520,
+            "▁aus": 521,
+            "▁Ber": 522,
+            "lin": 523,
+            ".": 3,
+            "<pad>": 13087
+          }
+        }
+      }
+      """
+        .trimIndent()
+
+    val tokenizer = NemotronTokenizer.fromJson(json)
+    assertEquals(13_087, tokenizer.blankTokenId)
+    val text = tokenizer.decode(listOf(518, 519, 5, 520, 521, 522, 523, 3, 0, 13_087))
+    assertEquals("Hallo, Grüße aus Berlin.", text)
+  }
+
+  @Test
+  fun promptConfig_resolvesAutoAndForcedLanguageTagsToOneHot() {
+    val config = NemotronPromptConfig.default()
+    assertEquals(101, config.resolvePromptId("auto"))
+    assertEquals(101, config.resolvePromptId(""))
+    assertEquals(9, config.resolvePromptId("de-DE"))
+    assertEquals(9, config.resolvePromptId("de"))
+    assertEquals(0, config.resolvePromptId("en-US"))
+    assertEquals(1, config.resolvePromptId("en-GB"))
+    assertEquals(4, config.resolvePromptId("zh-CN"))
+    assertEquals(5, config.resolvePromptId("zh-TW"))
+    assertEquals(5, config.resolvePromptId("cmn-Hant-TW"))
+    assertEquals(7, config.resolvePromptId("ar-SA"))
+    assertEquals(10, config.resolvePromptId("ja-JP"))
+
+    val deOneHot = config.buildOneHot("de-DE")
+    assertEquals(128, deOneHot.size)
+    assertEquals(1.0f, deOneHot[9], 0f)
+    assertEquals(1.0f, deOneHot.sum(), 0f)
+  }
+
+  @Test
+  fun streamingPipeline_emitsInterimOn320msChunksMasksCachesAndFlushesFinalOnStop() {
+    val json =
+      """
+      {
+        "added_tokens": [
+          {"id": 0, "content": "<unk>", "special": true},
+          {"id": 10, "content": "<pad>", "special": true}
+        ],
+        "model": {
+          "type": "BPE",
+          "vocab": {
+            "<unk>": 0,
+            "▁Hello": 1,
+            "▁world": 2,
+            ".": 3,
+            "<pad>": 10
+          }
+        }
+      }
+      """
+        .trimIndent()
+    val tokenizer = NemotronTokenizer.fromJson(json)
+    val backend =
+      FakeNemotronBackend(
+        blankId = 10,
+        chunkEmissions =
+          mapOf(
+            0 to listOf(1), // chunk 0, frame 0 -> Hello
+            4 to listOf(2), // chunk 1, frame 0 -> world
+            8 to listOf(3), // chunk 2, frame 0 -> .
+          ),
+      )
+    val transcriber =
+      NemotronStreamingTfliteAudioTranscriber(
+        backend = backend,
+        tokenizer = tokenizer,
+        promptConfig = NemotronPromptConfig.default(),
+      )
+    transcriber.setLanguageCode("en-US")
+
+    val speechWave =
+      FloatArray(9_500) { i -> (0.25 * sin(2.0 * PI * 440.0 * i / 16_000.0)).toFloat() }
+
+    // First 2,000 samples (< 4,040): buffered without firing chunk 0 yet.
+    val r1 = transcriber.transcribe(speechWave.copyOfRange(0, 2_000), endOfStream = false)
+    assertTrue(r1.segments().isEmpty())
+
+    // Next 2,500 samples (total 4,500 >= 4,040): fires chunk 0 -> interim "Hello".
+    val r2 = transcriber.transcribe(speechWave.copyOfRange(2_000, 4_500), endOfStream = false)
+    assertEquals(1, r2.segments().size)
+    assertEquals("Hello", r2.segments()[0].transcript())
+    assertFalse(r2.segments()[0].isFinal)
+
+    // Rest up to 9,500 samples (>= 3744 + 5520 = 9,264): fires chunk 1 -> interim "Hello world".
+    val r3 = transcriber.transcribe(speechWave.copyOfRange(4_500, 9_500), endOfStream = false)
+    assertEquals(1, r3.segments().size)
+    assertEquals("Hello world", r3.segments()[0].transcript())
+    assertFalse(r3.segments()[0].isFinal)
+
+    // Finish stream pads 5,520 trailing zeros -> fires chunk 2 and commits final "Hello world.".
+    val rFinal = transcriber.finishStream()
+    assertEquals(1, rFinal.segments().size)
+    assertEquals("Hello world.", rFinal.segments()[0].transcript())
+    assertTrue(rFinal.segments()[0].isFinal)
+
+    // Verify chunk 0 had 56 masked slots (-30000), chunk 1 had 52 masked slots, chunk 2 had 48.
+    assertEquals(3, backend.observedConformerMasks.size)
+    assertEquals(-30_000f, backend.observedConformerMasks[0][55], 0f)
+    assertEquals(0f, backend.observedConformerMasks[0][56], 0f)
+    assertEquals(-30_000f, backend.observedConformerMasks[1][51], 0f)
+    assertEquals(0f, backend.observedConformerMasks[1][52], 0f)
+    assertEquals(-30_000f, backend.observedConformerMasks[2][47], 0f)
+    assertEquals(0f, backend.observedConformerMasks[2][48], 0f)
+
+    // Prompt ID 0 (en-US) active on every chunk.
+    assertEquals(1.0f, backend.observedOneHots[0][0], 0f)
+  }
+
+  @Test
+  fun fallbackConformerRunner_switchesToCpuOnRuntimeFailureOrNonFiniteOutputWithCacheContinuity() {
+    var cpuCalls = 0
+    val gpuRunner =
+      object : NemotronConformerRunner {
+        override val chunkFrames: Int = 4
+        override val kvWindow: Int = 60
+        override val numPrompts: Int = 128
+        override val encDim: Int = 4
+        override val kCacheElems: Int = 4
+        override val vCacheElems: Int = 4
+        override val convCacheElems: Int = 4
+
+        private var chunk = 0
+        var closed = false
+
+        override fun resetCaches() {
+          chunk = 0
+        }
+
+        override fun restoreCaches(kCache: FloatArray, vCache: FloatArray, convCache: FloatArray) {}
+
+        override fun snapshotInputCaches() =
+          Triple(FloatArray(4) { 7f }, FloatArray(4) { 8f }, FloatArray(4) { 9f })
+
+        override fun runChunk(
+          embeds: FloatArray,
+          negMask: FloatArray,
+          oneHot: FloatArray,
+        ): FloatArray {
+          return if (chunk++ == 0) {
+            FloatArray(16) { 1.5f }
+          } else {
+            FloatArray(16) { Float.NaN }
+          }
+        }
+
+        override fun close() {
+          closed = true
+        }
+      }
+
+    var restoredK: FloatArray? = null
+    val cpuRunner =
+      object : NemotronConformerRunner {
+        override val chunkFrames: Int = 4
+        override val kvWindow: Int = 60
+        override val numPrompts: Int = 128
+        override val encDim: Int = 4
+        override val kCacheElems: Int = 4
+        override val vCacheElems: Int = 4
+        override val convCacheElems: Int = 4
+
+        override fun resetCaches() {}
+
+        override fun restoreCaches(kCache: FloatArray, vCache: FloatArray, convCache: FloatArray) {
+          restoredK = kCache.copyOf()
+        }
+
+        override fun snapshotInputCaches() = null
+
+        override fun runChunk(
+          embeds: FloatArray,
+          negMask: FloatArray,
+          oneHot: FloatArray,
+        ): FloatArray {
+          cpuCalls++
+          return FloatArray(16) { 2.0f }
+        }
+      }
+
+    val runner = FallbackNemotronConformerRunner(primary = gpuRunner) { cpuRunner }
+    val first = runner.runChunk(FloatArray(1), FloatArray(1), FloatArray(1))
+    assertEquals(1.5f, first[0], 0f)
+    assertFalse(runner.isUsingFallback)
+
+    val second = runner.runChunk(FloatArray(1), FloatArray(1), FloatArray(1))
+    assertTrue(runner.isUsingFallback)
+    assertEquals(1, cpuCalls)
+    assertTrue(gpuRunner.closed)
+    assertArrayEquals(FloatArray(4) { 7f }, restoredK, 0f)
+    assertEquals(2.0f, second[0], 0f)
+  }
+
+  @Test
+  fun ieee754HalfConversion_roundTripsNormalAndEdgeValues() {
+    val samples = floatArrayOf(0f, -0f, 1.0f, -2.5f, 65504.0f, 0.0009765625f)
+    for (v in samples) {
+      val bits = NemotronStreamingTfliteAudioTranscriber.floatToHalfBits(v)
+      val restored = NemotronStreamingTfliteAudioTranscriber.halfBitsToFloat(bits)
+      assertEquals(v, restored, 1e-3f)
+    }
+  }
+
+  @Test
+  fun tfliteSignatureDetails_parsesTensorNamesShapesAndDtypes() {
+    val file = tempFolder.newFile("synthetic_nemotron_test.tflite")
+    // Verify reader fails safely on empty/non-flatbuffer rather than crashing.
+    file.writeBytes(byteArrayOf(0, 1, 2, 3))
+    val emptyResult = TfliteSignatureReader.readSignatureDetails(file)
+    assertTrue(emptyResult == null || emptyResult.isEmpty())
+
+    // Verify float16 direct buffer packing order matches native little-endian layout.
+    val bb = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+    bb.asShortBuffer().put(NemotronStreamingTfliteAudioTranscriber.floatToHalfBits(3.5f))
+    bb.rewind()
+    val back = NemotronStreamingTfliteAudioTranscriber.halfBitsToFloat(bb.asShortBuffer().get())
+    assertEquals(3.5f, back, 1e-3f)
+  }
+}

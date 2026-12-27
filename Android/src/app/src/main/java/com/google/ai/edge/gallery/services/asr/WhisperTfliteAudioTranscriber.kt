@@ -18,12 +18,19 @@ package com.google.ai.edge.gallery.services.asr
 
 import android.content.Context
 import android.util.Log
+import com.google.ai.edge.litert.Accelerator
+import com.google.ai.edge.litert.CompiledModel
+import com.google.ai.edge.litert.Environment
+import com.google.ai.edge.litert.TensorBuffer
+import com.google.ai.edge.litert.TensorType
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult
+import com.google.mediapipe.tasks.core.Delegate
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.PushbackInputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -39,6 +46,16 @@ import org.tensorflow.lite.Interpreter
 
 private const val TAG = "AGWhisperTfliteAsr"
 
+private fun logInfo(message: String) {
+  runCatching { Log.i(TAG, message) }
+}
+
+private fun logWarn(message: String, cause: Throwable? = null) {
+  runCatching {
+    if (cause != null) Log.w(TAG, message, cause) else Log.w(TAG, message)
+  }
+}
+
 /** Backend interface for running 30 s Whisper TFLite encode + decode passes on 16 kHz PCM. */
 internal interface WhisperTfliteBackend : AutoCloseable {
   val nMels: Int
@@ -51,6 +68,544 @@ internal interface WhisperTfliteBackend : AutoCloseable {
   fun decodeStep(audioEmbed: ByteBuffer, tokenIds: IntArray, maskBuffer: ByteBuffer): FloatArray
 
   override fun close() {}
+}
+
+internal data class TfliteSignatureNames(
+  val signatureKey: String,
+  val inputs: List<String>,
+  val outputs: List<String>,
+)
+
+internal data class TfliteTensorDetails(
+  val name: String,
+  val shape: IntArray,
+  val dtype: Int,
+) {
+  companion object {
+    const val DTYPE_FLOAT32 = 0
+    const val DTYPE_FLOAT16 = 1
+    const val DTYPE_INT32 = 2
+    const val DTYPE_INT64 = 4
+    const val DTYPE_INT8 = 9
+  }
+}
+
+internal data class TfliteSignatureDetails(
+  val signatureKey: String,
+  val subgraphIndex: Int,
+  val inputs: List<TfliteTensorDetails>,
+  val outputs: List<TfliteTensorDetails>,
+)
+
+/**
+ * Lightweight TFLite FlatBuffer reader extracting `Model.signature_defs` (`inputs`/`outputs`
+ * tensor names, shapes, and dtypes) directly from the `.tflite` file without loading weights or
+ * allocating native interpreter buffers.
+ */
+internal object TfliteSignatureReader {
+  private const val MODEL_FIELD_SUBGRAPHS = 2
+  private const val MODEL_FIELD_SIGNATURE_DEFS = 7
+  private const val SUBGRAPH_FIELD_TENSORS = 0
+  private const val TENSOR_FIELD_SHAPE = 0
+  private const val TENSOR_FIELD_TYPE = 1
+  private const val SIG_FIELD_INPUTS = 0
+  private const val SIG_FIELD_OUTPUTS = 1
+  private const val SIG_FIELD_KEY = 2
+  private const val SIG_FIELD_SUBGRAPH_INDEX = 4
+  private const val TENSOR_MAP_FIELD_NAME = 0
+  private const val TENSOR_MAP_FIELD_TENSOR_INDEX = 1
+  private const val MAX_COUNT = 65_536L
+
+  fun readSignatures(modelFile: File): Map<String, TfliteSignatureNames>? =
+    readSignatureDetails(modelFile)?.mapValues { (_, details) ->
+      TfliteSignatureNames(
+        signatureKey = details.signatureKey,
+        inputs = details.inputs.map { it.name },
+        outputs = details.outputs.map { it.name },
+      )
+    }
+
+  fun readSignatureDetails(modelFile: File): Map<String, TfliteSignatureDetails>? =
+    runCatching {
+      RandomAccessFile(modelFile, "r").use { raf ->
+        val fileLen = raf.length()
+        if (fileLen < 12L) return@use null
+        val rootPos = readUInt32LE(raf, 0L, fileLen) ?: return@use null
+        val sgVecField = fieldAbsPos(raf, rootPos, MODEL_FIELD_SUBGRAPHS, fileLen)
+        val subgraphTables =
+          if (sgVecField >= 0L) readTableVector(raf, sgVecField, fileLen).orEmpty() else emptyList()
+        val sigVecField = fieldAbsPos(raf, rootPos, MODEL_FIELD_SIGNATURE_DEFS, fileLen)
+        if (sigVecField < 0L) return@use emptyMap()
+        val sigTables = readTableVector(raf, sigVecField, fileLen) ?: return@use null
+        val cachedSubgraphTensors = HashMap<Int, List<Long>>()
+        val result = LinkedHashMap<String, TfliteSignatureDetails>(sigTables.size)
+        for (sigPos in sigTables) {
+          val keyField = fieldAbsPos(raf, sigPos, SIG_FIELD_KEY, fileLen)
+          if (keyField < 0L) continue
+          val key = readString(raf, keyField, fileLen) ?: continue
+          val sgIdxField = fieldAbsPos(raf, sigPos, SIG_FIELD_SUBGRAPH_INDEX, fileLen)
+          val sgIdx =
+            if (sgIdxField >= 0L) (readUInt32LE(raf, sgIdxField, fileLen)?.toInt() ?: 0) else 0
+          val tensors =
+            cachedSubgraphTensors.getOrPut(sgIdx) {
+              val sgPos = subgraphTables.getOrNull(sgIdx) ?: return@getOrPut emptyList()
+              val tensorsField = fieldAbsPos(raf, sgPos, SUBGRAPH_FIELD_TENSORS, fileLen)
+              if (tensorsField < 0L) emptyList()
+              else readTableVector(raf, tensorsField, fileLen).orEmpty()
+            }
+          val inputSpecs = readTensorMapDetails(raf, sigPos, SIG_FIELD_INPUTS, tensors, fileLen)
+          val outputSpecs = readTensorMapDetails(raf, sigPos, SIG_FIELD_OUTPUTS, tensors, fileLen)
+          result[key] =
+            TfliteSignatureDetails(
+              signatureKey = key,
+              subgraphIndex = sgIdx,
+              inputs = inputSpecs,
+              outputs = outputSpecs,
+            )
+        }
+        result
+      }
+    }
+      .getOrNull()
+
+  private fun readTensorMapDetails(
+    raf: RandomAccessFile,
+    sigPos: Long,
+    fieldIndex: Int,
+    subgraphTensors: List<Long>,
+    fileLen: Long,
+  ): List<TfliteTensorDetails> {
+    val vecField = fieldAbsPos(raf, sigPos, fieldIndex, fileLen)
+    if (vecField < 0L) return emptyList()
+    val entries = readTableVector(raf, vecField, fileLen) ?: return emptyList()
+    val specs = ArrayList<TfliteTensorDetails>(entries.size)
+    for (tmPos in entries) {
+      val nameField = fieldAbsPos(raf, tmPos, TENSOR_MAP_FIELD_NAME, fileLen)
+      val name = if (nameField >= 0L) readString(raf, nameField, fileLen) else null
+      if (name == null) continue
+      val idxField = fieldAbsPos(raf, tmPos, TENSOR_MAP_FIELD_TENSOR_INDEX, fileLen)
+      val tensorIdx =
+        if (idxField >= 0L) (readUInt32LE(raf, idxField, fileLen)?.toInt() ?: 0) else 0
+      val tensorPos = subgraphTensors.getOrNull(tensorIdx)
+      val shape =
+        if (tensorPos != null) {
+          val shapeField = fieldAbsPos(raf, tensorPos, TENSOR_FIELD_SHAPE, fileLen)
+          if (shapeField >= 0L) readInt32Vector(raf, shapeField, fileLen) ?: intArrayOf()
+          else intArrayOf()
+        } else {
+          intArrayOf()
+        }
+      val dtype =
+        if (tensorPos != null) {
+          val typeField = fieldAbsPos(raf, tensorPos, TENSOR_FIELD_TYPE, fileLen)
+          if (typeField >= 0L) (readUInt8(raf, typeField, fileLen) ?: 0) else 0
+        } else {
+          0
+        }
+      specs.add(TfliteTensorDetails(name = name, shape = shape, dtype = dtype))
+    }
+    return specs
+  }
+
+  private fun readInt32Vector(raf: RandomAccessFile, vecFieldPos: Long, fileLen: Long): IntArray? {
+    val rel = readUInt32LE(raf, vecFieldPos, fileLen) ?: return null
+    val vecStart = vecFieldPos + rel
+    val count = readUInt32LE(raf, vecStart, fileLen) ?: return null
+    if (count !in 0L..1024L) return null
+    val result = IntArray(count.toInt())
+    for (i in 0 until result.size) {
+      result[i] = readInt32LE(raf, vecStart + 4L + i * 4L, fileLen) ?: return null
+    }
+    return result
+  }
+
+  private fun readUInt8(raf: RandomAccessFile, pos: Long, fileLen: Long): Int? {
+    if (pos < 0L || pos + 1L > fileLen) return null
+    raf.seek(pos)
+    val b = raf.read()
+    return if (b < 0) null else (b and 0xFF)
+  }
+
+  private fun fieldAbsPos(
+    raf: RandomAccessFile,
+    tablePos: Long,
+    fieldIndex: Int,
+    fileLen: Long,
+  ): Long {
+    val vtableRel = readInt32LE(raf, tablePos, fileLen) ?: return -1L
+    val vtablePos = tablePos - vtableRel.toLong()
+    val vtableSize = readUInt16LE(raf, vtablePos, fileLen) ?: return -1L
+    val slotOffset = 4 + fieldIndex * 2
+    if (slotOffset + 2 > vtableSize) return -1L
+    val fieldRel = readUInt16LE(raf, vtablePos + slotOffset, fileLen) ?: return -1L
+    return if (fieldRel == 0) -1L else tablePos + fieldRel.toLong()
+  }
+
+  private fun readTableVector(
+    raf: RandomAccessFile,
+    vecFieldPos: Long,
+    fileLen: Long,
+  ): List<Long>? {
+    val rel = readUInt32LE(raf, vecFieldPos, fileLen) ?: return null
+    val vecStart = vecFieldPos + rel
+    val count = readUInt32LE(raf, vecStart, fileLen) ?: return null
+    if (count !in 0L..MAX_COUNT) return null
+    val list = ArrayList<Long>(count.toInt())
+    for (i in 0 until count.toInt()) {
+      val elemSlot = vecStart + 4L + i * 4L
+      val elemRel = readUInt32LE(raf, elemSlot, fileLen) ?: return null
+      list.add(elemSlot + elemRel)
+    }
+    return list
+  }
+
+  private fun readString(raf: RandomAccessFile, strFieldPos: Long, fileLen: Long): String? {
+    val rel = readUInt32LE(raf, strFieldPos, fileLen) ?: return null
+    val strPos = strFieldPos + rel
+    val len = readUInt32LE(raf, strPos, fileLen) ?: return null
+    if (len !in 0L..MAX_COUNT) return null
+    val dataStart = strPos + 4L
+    if (dataStart + len > fileLen) return null
+    val bytes = ByteArray(len.toInt())
+    raf.seek(dataStart)
+    raf.readFully(bytes)
+    return String(bytes, Charsets.UTF_8)
+  }
+
+  private fun readUInt16LE(raf: RandomAccessFile, pos: Long, fileLen: Long): Int? {
+    if (pos < 0L || pos + 2L > fileLen) return null
+    val buf = ByteArray(2)
+    raf.seek(pos)
+    raf.readFully(buf)
+    return (buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8)
+  }
+
+  private fun readInt32LE(raf: RandomAccessFile, pos: Long, fileLen: Long): Int? {
+    if (pos < 0L || pos + 4L > fileLen) return null
+    val buf = ByteArray(4)
+    raf.seek(pos)
+    raf.readFully(buf)
+    return (buf[0].toInt() and 0xFF) or
+      ((buf[1].toInt() and 0xFF) shl 8) or
+      ((buf[2].toInt() and 0xFF) shl 16) or
+      ((buf[3].toInt() and 0xFF) shl 24)
+  }
+
+  private fun readUInt32LE(raf: RandomAccessFile, pos: Long, fileLen: Long): Long? {
+    val v = readInt32LE(raf, pos, fileLen) ?: return null
+    return v.toLong() and 0xFFFF_FFFFL
+  }
+}
+
+/**
+ * LiteRT [CompiledModel]-backed implementation of [WhisperTfliteBackend] targeting GPU acceleration
+ * (with automatic CPU partitioning for unsupported integer ops).
+ */
+private class CompiledModelWhisperBackend(
+  private val env: Environment,
+  private val model: CompiledModel,
+  override val nMels: Int,
+  override val nFrames: Int,
+  override val seqLen: Int,
+  override val vocabSize: Int,
+  private val encodeInputName: String,
+  private val encodeOutputName: String,
+  private val decodeAudioName: String,
+  private val decodeTokensName: String,
+  private val decodeMaskName: String,
+  private val decodeOutputName: String,
+  private val decodeTokenElementCount: Int,
+  encodeOutputBytes: Int,
+) : WhisperTfliteBackend {
+
+  private val encodeInputBuffer: TensorBuffer =
+    model.createInputBuffer(encodeInputName, SIGNATURE_ENCODE)
+  private val encodeOutputBuffer: TensorBuffer =
+    model.createOutputBuffer(encodeOutputName, SIGNATURE_ENCODE)
+  private val decodeAudioBuffer: TensorBuffer =
+    model.createInputBuffer(decodeAudioName, SIGNATURE_DECODE)
+  private val decodeTokensBuffer: TensorBuffer =
+    model.createInputBuffer(decodeTokensName, SIGNATURE_DECODE)
+  private val decodeMaskBuffer: TensorBuffer =
+    model.createInputBuffer(decodeMaskName, SIGNATURE_DECODE)
+  private val decodeOutputBuffer: TensorBuffer =
+    model.createOutputBuffer(decodeOutputName, SIGNATURE_DECODE)
+
+  private val encodeInputs = mapOf(encodeInputName to encodeInputBuffer)
+  private val encodeOutputs = mapOf(encodeOutputName to encodeOutputBuffer)
+  private val decodeInputs =
+    mapOf(
+      decodeAudioName to decodeAudioBuffer,
+      decodeTokensName to decodeTokensBuffer,
+      decodeMaskName to decodeMaskBuffer,
+    )
+  private val decodeOutputs = mapOf(decodeOutputName to decodeOutputBuffer)
+
+  private val encodeOutputByteBuffer: ByteBuffer =
+    ByteBuffer.allocateDirect(encodeOutputBytes).order(ByteOrder.nativeOrder())
+
+  override fun encode(melSpectrogram: ByteBuffer): ByteBuffer {
+    melSpectrogram.rewind()
+    encodeInputBuffer.write(melSpectrogram)
+    model.run(encodeInputs, encodeOutputs, SIGNATURE_ENCODE)
+    encodeOutputByteBuffer.clear()
+    encodeOutputBuffer.read(encodeOutputByteBuffer)
+    encodeOutputByteBuffer.rewind()
+    checkFloatBufferFinite(encodeOutputByteBuffer, "encode output")
+    return encodeOutputByteBuffer
+  }
+
+  override fun decodeStep(
+    audioEmbed: ByteBuffer,
+    tokenIds: IntArray,
+    maskBuffer: ByteBuffer,
+  ): FloatArray {
+    audioEmbed.rewind()
+    maskBuffer.rewind()
+    val tokensForTensor =
+      if (tokenIds.size == decodeTokenElementCount) {
+        tokenIds
+      } else {
+        tokenIds.copyOf(decodeTokenElementCount)
+      }
+    decodeAudioBuffer.write(audioEmbed)
+    decodeTokensBuffer.writeInt(tokensForTensor)
+    decodeMaskBuffer.write(maskBuffer)
+    model.run(decodeInputs, decodeOutputs, SIGNATURE_DECODE)
+    val logits = decodeOutputBuffer.readFloat()
+    val expected = seqLen * vocabSize
+    check(logits.size == expected) {
+      "Whisper CompiledModel decode logits size mismatch: expected=$expected actual=${logits.size}"
+    }
+    checkFloatArrayFinite(logits, "decode logits")
+    return logits
+  }
+
+  override fun close() {
+    runCatching { encodeInputBuffer.close() }
+    runCatching { encodeOutputBuffer.close() }
+    runCatching { decodeAudioBuffer.close() }
+    runCatching { decodeTokensBuffer.close() }
+    runCatching { decodeMaskBuffer.close() }
+    runCatching { decodeOutputBuffer.close() }
+    runCatching { model.close() }
+    runCatching { env.close() }
+  }
+
+  companion object {
+    const val SIGNATURE_ENCODE = InterpreterWhisperBackend.SIGNATURE_ENCODE
+    const val SIGNATURE_DECODE = InterpreterWhisperBackend.SIGNATURE_DECODE
+
+    fun create(modelFile: File): CompiledModelWhisperBackend {
+      val signatures =
+        TfliteSignatureReader.readSignatures(modelFile)
+          ?: throw IllegalStateException("Unable to inspect .tflite signature definitions")
+      val encodeSig =
+        signatures[SIGNATURE_ENCODE]
+          ?: throw IllegalStateException("Missing '$SIGNATURE_ENCODE' signature in ${modelFile.name}")
+      val decodeSig =
+        signatures[SIGNATURE_DECODE]
+          ?: throw IllegalStateException("Missing '$SIGNATURE_DECODE' signature in ${modelFile.name}")
+
+      val env = Environment.create()
+      var model: CompiledModel? = null
+      var createdBackend: CompiledModelWhisperBackend? = null
+      try {
+        check(Accelerator.GPU in env.getAvailableAccelerators()) {
+          "LiteRT GPU accelerator is unavailable on this device"
+        }
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val options =
+          CompiledModel.Options(Accelerator.GPU, Accelerator.CPU).apply {
+            cpuOptions = CompiledModel.CpuOptions(threads, null, null)
+          }
+        model = CompiledModel.create(modelFile.absolutePath, options, env)
+
+        val encInTypes =
+          encodeSig.inputs.map { name -> name to model.getInputTensorType(name, SIGNATURE_ENCODE) }
+        val encOutTypes =
+          encodeSig.outputs.map { name -> name to model.getOutputTensorType(name, SIGNATURE_ENCODE) }
+        val (encodeInputName, encodeInputType) =
+          encInTypes.firstOrNull { (it.second.layout?.dimensions?.size ?: 0) == 3 } ?: encInTypes.first()
+        val (encodeOutputName, encodeOutputType) = encOutTypes.first()
+        val encodeInputShape = encodeInputType.layout?.dimensions.orEmpty()
+        val encodeOutputShape = encodeOutputType.layout?.dimensions.orEmpty()
+        require(encodeInputShape.size >= 3 && encodeOutputShape.isNotEmpty()) {
+          "Unexpected Whisper encode shapes: in=$encodeInputShape out=$encodeOutputShape"
+        }
+        val nMels = encodeInputShape[1]
+        val nFrames = encodeInputShape[2]
+        val encodeOutputBytes =
+          encodeOutputShape.fold(elementByteSize(encodeOutputType.elementType)) { acc, d -> acc * d }
+
+        val decInTypes =
+          decodeSig.inputs.map { name -> name to model.getInputTensorType(name, SIGNATURE_DECODE) }
+        val decOutTypes =
+          decodeSig.outputs.map { name -> name to model.getOutputTensorType(name, SIGNATURE_DECODE) }
+        var decodeAudioName: String? = null
+        var decodeMaskName: String? = null
+        var decodeTokensEntry: Pair<String, TensorType>? = null
+        for ((name, type) in decInTypes) {
+          val dims = type.layout?.dimensions.orEmpty()
+          when {
+            dims.size == 3 -> decodeAudioName = name
+            dims.size == 4 -> decodeMaskName = name
+            type.elementType == TensorType.ElementType.INT -> decodeTokensEntry = name to type
+          }
+        }
+        val (decodeOutputName, decodeOutputType) = decOutTypes.first()
+        val decodeOutputShape = decodeOutputType.layout?.dimensions.orEmpty()
+        require(decodeOutputShape.size >= 3) {
+          "Unexpected Whisper decode output rank: $decodeOutputShape"
+        }
+        val seqLen = decodeOutputShape[1]
+        val vocabSize = decodeOutputShape[2]
+        val resolvedTokensEntry =
+          requireNotNull(decodeTokensEntry) { "Missing decode INT32 token tensor" }
+        val tokenDims = resolvedTokensEntry.second.layout?.dimensions.orEmpty()
+        val decodeTokenElementCount =
+          if (tokenDims.isEmpty()) seqLen else tokenDims.fold(1) { acc, d -> acc * d }.coerceAtLeast(1)
+
+        createdBackend =
+          CompiledModelWhisperBackend(
+            env = env,
+            model = model,
+            nMels = nMels,
+            nFrames = nFrames,
+            seqLen = seqLen,
+            vocabSize = vocabSize,
+            encodeInputName = encodeInputName,
+            encodeOutputName = encodeOutputName,
+            decodeAudioName = requireNotNull(decodeAudioName) { "Missing decode 3D encoder tensor" },
+            decodeTokensName = resolvedTokensEntry.first,
+            decodeMaskName = requireNotNull(decodeMaskName) { "Missing decode 4D mask tensor" },
+            decodeOutputName = decodeOutputName,
+            decodeTokenElementCount = decodeTokenElementCount,
+            encodeOutputBytes = encodeOutputBytes,
+          )
+        return createdBackend
+      } catch (t: Throwable) {
+        if (createdBackend != null) {
+          runCatching { createdBackend.close() }
+        } else {
+          runCatching { model?.close() }
+          runCatching { env.close() }
+        }
+        throw t
+      }
+    }
+
+    private fun elementByteSize(elementType: TensorType.ElementType): Int =
+      when (elementType) {
+        TensorType.ElementType.FLOAT,
+        TensorType.ElementType.INT -> 4
+        TensorType.ElementType.INT16 -> 2
+        TensorType.ElementType.INT8,
+        TensorType.ElementType.BOOLEAN -> 1
+        TensorType.ElementType.INT64 -> 8
+      }
+  }
+}
+
+/**
+ * Decorator wrapping a GPU [WhisperTfliteBackend] that transparently transitions to a lazily
+ * constructed CPU [WhisperTfliteBackend] if GPU execution fails or produces non-finite outputs at
+ * runtime.
+ */
+internal class FallbackWhisperTfliteBackend(
+  primary: WhisperTfliteBackend,
+  private val fallbackFactory: () -> WhisperTfliteBackend,
+) : WhisperTfliteBackend {
+  private val lock = Any()
+  @Volatile private var activeBackend: WhisperTfliteBackend = primary
+  @Volatile private var fallenBack = false
+
+  val isUsingFallback: Boolean
+    get() = fallenBack
+
+  override val nMels: Int
+    get() = activeBackend.nMels
+
+  override val nFrames: Int
+    get() = activeBackend.nFrames
+
+  override val seqLen: Int
+    get() = activeBackend.seqLen
+
+  override val vocabSize: Int
+    get() = activeBackend.vocabSize
+
+  override fun encode(melSpectrogram: ByteBuffer): ByteBuffer =
+    synchronized(lock) {
+      val current = activeBackend
+      try {
+        val encoded = current.encode(melSpectrogram)
+        checkFloatBufferFinite(encoded, "encode output")
+        encoded
+      } catch (t: Throwable) {
+        if (fallenBack) throw t
+        val fallback = switchToFallbackLocked(current, t)
+        melSpectrogram.rewind()
+        fallback.encode(melSpectrogram)
+      }
+    }
+
+  override fun decodeStep(
+    audioEmbed: ByteBuffer,
+    tokenIds: IntArray,
+    maskBuffer: ByteBuffer,
+  ): FloatArray =
+    synchronized(lock) {
+      val current = activeBackend
+      try {
+        val logits = current.decodeStep(audioEmbed, tokenIds, maskBuffer)
+        checkFloatArrayFinite(logits, "decode logits")
+        logits
+      } catch (t: Throwable) {
+        if (fallenBack) throw t
+        val fallback = switchToFallbackLocked(current, t)
+        audioEmbed.rewind()
+        maskBuffer.rewind()
+        fallback.decodeStep(audioEmbed, tokenIds, maskBuffer)
+      }
+    }
+
+  override fun close() {
+    synchronized(lock) {
+      runCatching { activeBackend.close() }
+    }
+  }
+
+  private fun switchToFallbackLocked(
+    failedBackend: WhisperTfliteBackend,
+    cause: Throwable,
+  ): WhisperTfliteBackend {
+    logWarn("Whisper TFLite GPU backend failed at runtime; falling back to CPU", cause)
+    val fallback = fallbackFactory()
+    activeBackend = fallback
+    fallenBack = true
+    runCatching { failedBackend.close() }
+    return fallback
+  }
+}
+
+internal fun checkFloatBufferFinite(buffer: ByteBuffer, label: String) {
+  val fb = buffer.duplicate().order(ByteOrder.nativeOrder()).apply { rewind() }.asFloatBuffer()
+  for (i in 0 until fb.remaining()) {
+    val v = fb.get(i)
+    if (!v.isFinite()) {
+      throw IllegalStateException("Non-finite float at index $i in $label: $v")
+    }
+  }
+}
+
+internal fun checkFloatArrayFinite(values: FloatArray, label: String) {
+  for (i in values.indices) {
+    val v = values[i]
+    if (!v.isFinite()) {
+      throw IllegalStateException("Non-finite float at index $i in $label: $v")
+    }
+  }
 }
 
 /**
@@ -202,7 +757,7 @@ private class InterpreterWhisperBackend(
  * `whisper_large_v3_turbo_30s_i4.tflite`, 128-mel / vocab 51866).
  */
 internal class WhisperTfliteAudioTranscriber(
-  private val backend: WhisperTfliteBackend,
+  internal val backend: WhisperTfliteBackend,
   private val tokenizer: WhisperTokenizer,
   private val sampleRateHz: Int = SpeechProcessorAsrService.SAMPLE_RATE_HZ,
   private val maxSegmentSamples: Int = MAX_SEGMENT_SAMPLES,
@@ -355,14 +910,92 @@ internal class WhisperTfliteAudioTranscriber(
     private const val TRANSCRIBE_V3 = 50_360
     private const val NO_TIMESTAMPS_V3 = 50_364
 
-    fun open(context: Context, modelFile: File): WhisperTfliteAudioTranscriber {
+    fun open(
+      context: Context,
+      modelFile: File,
+      candidateBackends: List<Delegate> = listOf(Delegate.GPU, Delegate.CPU),
+    ): WhisperTfliteAudioTranscriber {
       val tokenizer = WhisperTokenizer.fromAsset(context, VOCAB_ASSET_PATH)
-      val backend = InterpreterWhisperBackend.create(modelFile)
-      Log.i(
-        TAG,
-        "Loaded Whisper TFLite model=${modelFile.name} mels=${backend.nMels} frames=${backend.nFrames} vocab=${backend.vocabSize}",
+      return openWithBackendFactories(
+        modelLabel = modelFile.name,
+        tokenizer = tokenizer,
+        candidateBackends = candidateBackends,
+        gpuFactory = { CompiledModelWhisperBackend.create(modelFile) },
+        cpuFactory = { InterpreterWhisperBackend.create(modelFile) },
+      )
+    }
+
+    internal fun openWithBackendFactories(
+      modelLabel: String,
+      tokenizer: WhisperTokenizer,
+      candidateBackends: List<Delegate>,
+      gpuFactory: () -> WhisperTfliteBackend,
+      cpuFactory: () -> WhisperTfliteBackend,
+    ): WhisperTfliteAudioTranscriber {
+      val preferGpu = Delegate.GPU in candidateBackends
+      val allowCpuFallback = Delegate.CPU in candidateBackends || candidateBackends.isEmpty()
+      val backend: WhisperTfliteBackend
+      val activeLabel: String
+      if (preferGpu) {
+        val gpuBackend =
+          runCatching {
+            val candidate = gpuFactory()
+            try {
+              verifyBackendWarmUp(candidate)
+              candidate
+            } catch (t: Throwable) {
+              runCatching { candidate.close() }
+              throw t
+            }
+          }
+        if (gpuBackend.isSuccess) {
+          val primary = gpuBackend.getOrThrow()
+          backend =
+            if (allowCpuFallback) {
+              FallbackWhisperTfliteBackend(primary = primary, fallbackFactory = cpuFactory)
+            } else {
+              primary
+            }
+          activeLabel = if (allowCpuFallback) "GPU (CPU fallback enabled)" else "GPU"
+        } else {
+          val gpuError = gpuBackend.exceptionOrNull()
+          if (!allowCpuFallback) {
+            throw gpuError ?: IllegalStateException("Whisper GPU initialization failed")
+          }
+          logWarn(
+            "Whisper TFLite GPU unavailable or failed warm-up for $modelLabel; falling back to CPU",
+            gpuError,
+          )
+          backend = cpuFactory()
+          activeLabel = "CPU (XNNPACK fallback)"
+        }
+      } else {
+        backend = cpuFactory()
+        activeLabel = "CPU (XNNPACK)"
+      }
+      logInfo(
+        "Loaded Whisper TFLite model=$modelLabel backend=$activeLabel mels=${backend.nMels} frames=${backend.nFrames} vocab=${backend.vocabSize}"
       )
       return WhisperTfliteAudioTranscriber(backend = backend, tokenizer = tokenizer)
+    }
+
+    internal fun verifyBackendWarmUp(backend: WhisperTfliteBackend) {
+      val melBuffer =
+        ByteBuffer.allocateDirect(backend.nMels * backend.nFrames * 4)
+          .order(ByteOrder.nativeOrder())
+      val audioEmbed = backend.encode(melBuffer)
+      check(audioEmbed.capacity() > 0) { "Whisper warm-up encode returned empty buffer" }
+      checkFloatBufferFinite(audioEmbed, "warm-up encode output")
+
+      val maskBuffer = buildCausalMaskBuffer(backend.seqLen)
+      val tokens = IntArray(backend.seqLen) { eotTokenId(backend.vocabSize) }
+      tokens[0] = sotTokenId(backend.vocabSize)
+      val logits = backend.decodeStep(audioEmbed, tokens, maskBuffer)
+      val expected = backend.seqLen * backend.vocabSize
+      check(logits.size == expected) {
+        "Whisper warm-up decode logits size mismatch: expected=$expected actual=${logits.size}"
+      }
+      checkFloatArrayFinite(logits, "warm-up decode logits")
     }
 
     internal fun eotTokenId(vocabSize: Int): Int =

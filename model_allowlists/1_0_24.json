@@ -275,6 +275,31 @@
       "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3.5-4B"
     },
     {
+      "name": "Hy-MT3-1.8B",
+      "modelId": "litert-community/Hy-MT3-1.8B",
+      "modelFile": "Hy-MT3-1.8B_int8_gpu_composite_v0200.litertlm",
+      "description": "Tencent Hy-MT3 1.8B multilingual translation model (INT8 GPU Composite, 2048-token context) for 102 languages. Available exclusively in translation features (Live Translate, Audio Live Caption, Audio/Video Translate & Transcribe, and Offline Lens).",
+      "sizeInBytes": 1828622336,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "8d7f0b21b453264482d1a44798fc4c44777f04d5",
+      "llmSupportImage": false,
+      "llmSupportAudio": false,
+      "defaultConfig": {
+        "topK": 20,
+        "topP": 0.6,
+        "temperature": 0.7,
+        "maxTokens": 2048,
+        "accelerators": "gpu,cpu"
+      },
+      "taskTypes": [
+        "llm_live_translate",
+        "llm_live_caption",
+        "llm_audio_transcribe_translation",
+        "llm_offline_lens"
+      ],
+      "learnMoreUrl": "https://huggingface.co/litert-community/Hy-MT3-1.8B"
+    },
+    {
       "name": "ML Kit ASR (Basic)",
       "modelId": "mlkit_asr_basic",
       "modelFile": "system-managed",
@@ -528,6 +553,102 @@
       },
       "learnMoreUrl": "https://huggingface.co/hpal007/cohere-transcribe-2.0-onnx-int8",
       "taskTypes": []
+    },
+    {
+      "name": "Nemotron 3.5 Streaming 0.6B (LiteRT)",
+      "modelId": "litert-community/nemotron-3.5-asr-streaming-0.6b",
+      "modelFile": "nemotron_asr_conformer_f16.tflite",
+      "description": "NVIDIA Nemotron 3.5 Streaming 0.6B FastConformer-RNNT speech recognition (split LiteRT FP16 GPU + CPU fallback, 320 ms chunks) supporting 40 languages/locales with auto-detect or forced language decoding.",
+      "sizeInBytes": 1182197680,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "49c343350343bf659d72455c5eeea2786fc0882f",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "en-GB",
+          "de-DE",
+          "fr-FR",
+          "fr-CA",
+          "es-ES",
+          "es-US",
+          "zh-CN",
+          "zh-TW",
+          "ja-JP",
+          "ko-KR",
+          "pt-BR",
+          "pt-PT",
+          "it-IT",
+          "ru-RU",
+          "ar-SA",
+          "hi-IN",
+          "nl-NL",
+          "pl-PL",
+          "tr-TR",
+          "uk-UA",
+          "vi-VN",
+          "th-TH",
+          "he-IL",
+          "el-GR",
+          "cs-CZ",
+          "ro-RO",
+          "hu-HU",
+          "da-DK",
+          "sv-SE",
+          "fi-FI",
+          "nb-NO",
+          "nn-NO",
+          "sk-SK",
+          "hr-HR",
+          "bg-BG",
+          "et-EE",
+          "lv-LV",
+          "lt-LT",
+          "sl-SI"
+        ]
+      },
+      "extraDataFiles": [
+        {
+          "name": "Nemotron mel front end",
+          "url": "https://huggingface.co/litert-community/nemotron-3.5-asr-streaming-0.6b/resolve/49c343350343bf659d72455c5eeea2786fc0882f/nemotron_asr_mel.tflite?download=true",
+          "downloadFileName": "nemotron_asr_mel.tflite",
+          "sizeInBytes": 964732
+        },
+        {
+          "name": "Nemotron pre-encode subsampling",
+          "url": "https://huggingface.co/litert-community/nemotron-3.5-asr-streaming-0.6b/resolve/49c343350343bf659d72455c5eeea2786fc0882f/nemotron_asr_pre.tflite?download=true",
+          "downloadFileName": "nemotron_asr_pre.tflite",
+          "sizeInBytes": 18402700
+        },
+        {
+          "name": "Nemotron RNN-T decoder (INT8)",
+          "url": "https://huggingface.co/litert-community/nemotron-3.5-asr-streaming-0.6b/resolve/49c343350343bf659d72455c5eeea2786fc0882f/nemotron_asr_decoder_i8.tflite?download=true",
+          "downloadFileName": "nemotron_asr_decoder_i8.tflite",
+          "sizeInBytes": 24267072
+        },
+        {
+          "name": "Nemotron tokenizer",
+          "url": "https://huggingface.co/litert-community/nemotron-3.5-asr-streaming-0.6b/resolve/49c343350343bf659d72455c5eeea2786fc0882f/tokenizer.json?download=true",
+          "downloadFileName": "tokenizer.json",
+          "sizeInBytes": 752051
+        },
+        {
+          "name": "Processor config",
+          "url": "https://huggingface.co/litert-community/nemotron-3.5-asr-streaming-0.6b/resolve/49c343350343bf659d72455c5eeea2786fc0882f/processor_config.json?download=true",
+          "downloadFileName": "processor_config.json",
+          "sizeInBytes": 2519
+        }
+      ],
+      "defaultConfig": {
+        "topK": 0,
+        "topP": 0.0,
+        "temperature": 0.0,
+        "maxTokens": 0,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/nemotron-3.5-asr-streaming-0.6b",
+      "taskTypes": [],
+      "visibleInLiveFeatures": true
     },
     {
       "name": "Fun-ASR-Nano-2512",
@@ -870,9 +991,74 @@
         "topP": 1.0,
         "temperature": 0.0,
         "maxTokens": 128,
-        "accelerators": "cpu"
+        "accelerators": "gpu,cpu"
       },
       "learnMoreUrl": "https://huggingface.co/litert-community/whisper-large-v3-turbo",
+      "taskTypes": [],
+      "visibleInLiveFeatures": false
+    },
+    {
+      "name": "Whisper Large v3 (int8)",
+      "modelId": "litert-community/whisper-large-v3",
+      "modelFile": "whisper_large_v3_30s_i8.tflite",
+      "description": "Whisper Large v3 (int8 channelwise, 30s window) high-accuracy multilingual on-device speech recognition model.",
+      "sizeInBytes": 1631684712,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "4182353a0c7607c3e1084ea29446e362a3000ae2",
+      "modelType": "asr",
+      "asrConfig": {
+        "languages": [
+          "en-US",
+          "zh-CN",
+          "yue-HK",
+          "ja-JP",
+          "ko-KR",
+          "de-DE",
+          "fr-FR",
+          "es-ES",
+          "pt-PT",
+          "ru-RU",
+          "it-IT",
+          "nl-NL",
+          "pl-PL",
+          "tr-TR",
+          "ar-SA",
+          "hi-IN",
+          "vi-VN",
+          "th-TH",
+          "id-ID",
+          "ms-MY",
+          "uk-UA",
+          "cs-CZ",
+          "ro-RO",
+          "hu-HU",
+          "el-GR",
+          "sv-SE",
+          "da-DK",
+          "fi-FI",
+          "nb-NO",
+          "he-IL",
+          "fa-IR",
+          "bn-BD",
+          "ta-IN",
+          "te-IN",
+          "ur-PK",
+          "bg-BG",
+          "hr-HR",
+          "sk-SK",
+          "sl-SI",
+          "ca-ES",
+          "sr-RS"
+        ]
+      },
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 128,
+        "accelerators": "gpu,cpu"
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/whisper-large-v3",
       "taskTypes": [],
       "visibleInLiveFeatures": false
     },
@@ -1220,7 +1406,7 @@
         "topP": 0.0,
         "temperature": 0.0,
         "maxTokens": 0,
-        "accelerators": "cpu"
+        "accelerators": "gpu,cpu"
       },
       "learnMoreUrl": "https://huggingface.co/Supertone/supertonic-3",
       "taskTypes": []

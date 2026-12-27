@@ -75,6 +75,20 @@ class SpeechModelVisibilityTest {
       declaredModelType = ModelType.ASR,
       visibleInLiveFeatures = false,
     )
+  private val whisperV3Int8 =
+    Model(
+      name = "Whisper Large v3 (int8)",
+      modelId = "litert-community/whisper-large-v3",
+      declaredModelType = ModelType.ASR,
+      visibleInLiveFeatures = false,
+    )
+  private val nemotron =
+    Model(
+      name = "Nemotron 3.5 Streaming 0.6B (LiteRT)",
+      modelId = "litert-community/nemotron-3.5-asr-streaming-0.6b",
+      declaredModelType = ModelType.ASR,
+      visibleInLiveFeatures = true,
+    )
   private val mlkitAdvanced =
     Model(
       name = AsrModelRegistry.MLKIT_ADVANCED_MODEL_NAME,
@@ -106,7 +120,8 @@ class SpeechModelVisibilityTest {
         tasks = emptyList(),
         tasksByCategory = emptyMap(),
         modelDownloadStatus = emptyMap(),
-        supplementaryModels = listOf(parakeet, whisper, mlkitAdvanced, kokoro, qwenTts),
+        supplementaryModels =
+          listOf(parakeet, nemotron, whisper, whisperV3Int8, mlkitAdvanced, kokoro, qwenTts),
       )
 
     val liveChatAsr =
@@ -115,7 +130,7 @@ class SpeechModelVisibilityTest {
         dummyTask(BuiltInTaskId.LLM_LIVE_CHAT),
         uiState,
       )
-    assertEquals(listOf(parakeet), liveChatAsr)
+    assertEquals(listOf(parakeet, nemotron), liveChatAsr)
 
     val liveTranslateAsr =
       candidatesFor(
@@ -125,7 +140,7 @@ class SpeechModelVisibilityTest {
         dummyTask(BuiltInTaskId.LLM_LIVE_TRANSLATE),
         uiState,
       )
-    assertEquals(listOf(parakeet), liveTranslateAsr)
+    assertEquals(listOf(parakeet, nemotron), liveTranslateAsr)
 
     val liveCaptionAsr =
       candidatesFor(
@@ -135,7 +150,7 @@ class SpeechModelVisibilityTest {
         dummyTask(BuiltInTaskId.LLM_LIVE_CAPTION),
         uiState,
       )
-    assertEquals(listOf(parakeet), liveCaptionAsr)
+    assertEquals(listOf(parakeet, nemotron), liveCaptionAsr)
 
     val xrAsr =
       candidatesFor(
@@ -145,7 +160,7 @@ class SpeechModelVisibilityTest {
         dummyTask(BuiltInTaskId.LLM_XR_LANGUAGE_TEACHER),
         uiState,
       )
-    assertEquals(listOf(parakeet), xrAsr)
+    assertEquals(listOf(parakeet, nemotron), xrAsr)
 
     val liveChatTts =
       candidatesFor(
@@ -185,7 +200,7 @@ class SpeechModelVisibilityTest {
         dummyTask(BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION),
         uiState,
       )
-    assertEquals(listOf(parakeet, whisper, mlkitAdvanced), transcribeAsr)
+    assertEquals(listOf(parakeet, nemotron, whisper, whisperV3Int8, mlkitAdvanced), transcribeAsr)
 
     val ttsFeatureModels =
       candidatesFor(

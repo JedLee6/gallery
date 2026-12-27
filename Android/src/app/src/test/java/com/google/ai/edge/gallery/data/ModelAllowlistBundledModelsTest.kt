@@ -69,12 +69,14 @@ class ModelAllowlistBundledModelsTest {
         "Qwen3.5-2B-VL",
         "Qwen3.5-2B",
         "Qwen3.5-4B",
+        "Hy-MT3-1.8B",
         // ASR
         "ML Kit ASR (Basic)",
         "Parakeet TDT 0.6B ASR",
         "Parakeet Ultra 0.6B (ONNX)",
         "Cohere Transcribe 2.0 Nano (ONNX)",
         "Cohere Transcribe 2.0 (ONNX)",
+        "Nemotron 3.5 Streaming 0.6B (LiteRT)",
         "Fun-ASR-Nano-2512",
         "Qwen3-ASR 0.6B",
         "Qwen3-ASR 1.7B",
@@ -82,6 +84,7 @@ class ModelAllowlistBundledModelsTest {
         "Canary 1B v2 (ONNX)",
         "Canary 180M Flash (ONNX)",
         "Whisper Large v3 Turbo (int4)",
+        "Whisper Large v3 (int8)",
         "ML Kit ASR (Advanced)",
         // TTS (Android System (Built-in) is prepended in TaskModelSelectionViewModel.kt)
         "ML Kit TTS",
@@ -148,6 +151,7 @@ class ModelAllowlistBundledModelsTest {
         "Canary 1B v2 (ONNX)",
         "Canary 180M Flash (ONNX)",
         "Whisper Large v3 Turbo (int4)",
+        "Whisper Large v3 (int8)",
         "ML Kit ASR (Advanced)",
         "Qwen3-TTS 0.6B (TTS)",
         "Ming-3.0-tts-0.5B (TTS)",
@@ -187,6 +191,52 @@ class ModelAllowlistBundledModelsTest {
     assertFalse(registry.isSatisfied("mlkit_asr_advanced", DeviceIdentity(model = "2304FPN6DC", soc = "")))
     assertTrue(registry.isSatisfied("mlkit_asr_advanced", DeviceIdentity(model = "Pixel 10", soc = "")))
     assertTrue(registry.isSatisfied("mlkit_tts", DeviceIdentity(model = "2304FPN6DC", soc = "")))
+
+    val hyMt3 = byName["Hy-MT3-1.8B"]!!
+    val hyMt3Model = hyMt3.toModel(soc = "")!!
+    assertTrue(hyMt3Model.isLlm)
+    assertEquals(ModelType.TASK, hyMt3Model.modelType)
+    assertEquals(listOf(Accelerator.GPU, Accelerator.CPU), hyMt3Model.backendSpec.accelerators)
+    assertEquals(2048, hyMt3Model.llmProfile?.maxTokens)
+    assertEquals(
+      listOf(
+        BuiltInTaskId.LLM_LIVE_TRANSLATE,
+        BuiltInTaskId.LLM_LIVE_CAPTION,
+        BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION,
+        BuiltInTaskId.LLM_OFFLINE_LENS,
+      ),
+      hyMt3.taskTypes,
+    )
+    assertFalse(BuiltInTaskId.LLM_CHAT in hyMt3.taskTypes.orEmpty())
+    assertFalse(BuiltInTaskId.LLM_LIVE_CHAT in hyMt3.taskTypes.orEmpty())
+    assertFalse(BuiltInTaskId.LLM_PROMPT_LAB in hyMt3.taskTypes.orEmpty())
+
+    val nemotron = byName["Nemotron 3.5 Streaming 0.6B (LiteRT)"]!!
+    val nemotronModel = nemotron.toModel(soc = "")!!
+    assertEquals(ModelType.ASR, nemotronModel.modelType)
+    assertTrue(nemotronModel.visibleInLiveFeatures)
+    assertEquals(40, nemotronModel.asrProfile?.languages?.size)
+    assertEquals(listOf(Accelerator.GPU, Accelerator.CPU), nemotronModel.backendSpec.accelerators)
+    assertEquals("nemotron_asr_conformer_f16.tflite", nemotronModel.downloadInfo.downloadFileName)
+    assertEquals(1_182_197_680L, nemotronModel.downloadInfo.sizeInBytes)
+    assertEquals(
+      listOf(
+        "nemotron_asr_mel.tflite" to 964_732L,
+        "nemotron_asr_pre.tflite" to 18_402_700L,
+        "nemotron_asr_decoder_i8.tflite" to 24_267_072L,
+        "tokenizer.json" to 752_051L,
+        "processor_config.json" to 2_519L,
+      ),
+      nemotronModel.downloadInfo.extraDataFiles.map { it.downloadFileName to it.sizeInBytes },
+    )
+
+    val whisperV3Int8 = byName["Whisper Large v3 (int8)"]!!
+    val whisperV3Int8Model = whisperV3Int8.toModel(soc = "")!!
+    assertEquals(ModelType.ASR, whisperV3Int8Model.modelType)
+    assertFalse(whisperV3Int8Model.visibleInLiveFeatures)
+    assertEquals("whisper_large_v3_30s_i8.tflite", whisperV3Int8Model.downloadInfo.downloadFileName)
+    assertEquals(1_631_684_712L, whisperV3Int8Model.downloadInfo.sizeInBytes)
+    assertEquals(listOf(Accelerator.GPU, Accelerator.CPU), whisperV3Int8Model.backendSpec.accelerators)
   }
 
   @Test

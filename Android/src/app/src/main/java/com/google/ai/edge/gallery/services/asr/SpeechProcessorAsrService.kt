@@ -102,8 +102,11 @@ internal constructor(
   private val genericLlmTranscriberFactory:
     suspend (File, File, Delegate, AudioLlmPromptStyle) -> AudioTranscribing =
     { file, cacheDir, delegate, style -> LiteRtLmAudioTranscriber.open(file, cacheDir, delegate, style) },
-  private val whisperTranscriberFactory: suspend (Context, File) -> AudioTranscribing =
-    { ctx, file -> WhisperTfliteAudioTranscriber.open(ctx, file) },
+  private val whisperTranscriberFactory:
+    suspend (Context, File, List<Delegate>) -> AudioTranscribing =
+    { ctx, file, delegates -> WhisperTfliteAudioTranscriber.open(ctx, file, delegates) },
+  private val nemotronTranscriberFactory: suspend (File, List<Delegate>) -> AudioTranscribing =
+    { file, delegates -> NemotronStreamingTfliteAudioTranscriber.open(file, delegates) },
   private val cohereOnnxTranscriberFactory: suspend (File) -> AudioTranscribing =
     { file -> CohereOnnxAudioTranscriber.open(file) },
   private val nemoTdtOnnxTranscriberFactory: suspend (File) -> AudioTranscribing =
@@ -309,13 +312,22 @@ internal constructor(
   ): AudioTranscribing {
     val candidateBackends = resolveCandidateBackends(config, modelMetadata)
     val cacheDir = File(context.cacheDir, CACHE_DIRECTORY_NAME).apply { mkdirs() }
+    if (isNemotronTfliteModel(modelFile, modelMetadata)) {
+      return instantiateSingleBackendTranscriber(
+        engineLabel = "Nemotron Streaming TFLite",
+        languageCode = config.languageCode,
+        currentGeneration = currentGeneration,
+      ) {
+        nemotronTranscriberFactory(modelFile, candidateBackends)
+      }
+    }
     if (isWhisperTfliteModel(modelFile, modelMetadata)) {
       return instantiateSingleBackendTranscriber(
         engineLabel = "Whisper TFLite",
         languageCode = config.languageCode,
         currentGeneration = currentGeneration,
       ) {
-        whisperTranscriberFactory(context, modelFile)
+        whisperTranscriberFactory(context, modelFile, candidateBackends)
       }
     }
     if (isCohereOnnxModel(modelFile, modelMetadata)) {
@@ -500,6 +512,16 @@ internal constructor(
     }
     throw AsrServiceError.ModelInitializationFailed()
   }
+
+  private fun isNemotronTfliteModel(modelFile: File, modelMetadata: AsrModelMetadata): Boolean =
+    AsrModelRegistry.isNemotronTfliteModel(modelMetadata.name) ||
+      AsrModelRegistry.isNemotronTfliteModel(modelMetadata.modelId) ||
+      AsrModelRegistry.isNemotronTfliteModel(modelFile.name) ||
+      (modelFile.name.endsWith(".tflite", ignoreCase = true) &&
+        modelFile.parentFile?.let { dir ->
+          File(dir, NemotronModelFiles.FILE_MEL).isFile &&
+            File(dir, NemotronModelFiles.FILE_PRE).isFile
+        } == true)
 
   private fun isWhisperTfliteModel(modelFile: File, modelMetadata: AsrModelMetadata): Boolean =
     AsrModelRegistry.isWhisperTfliteModel(modelFile.name) ||
