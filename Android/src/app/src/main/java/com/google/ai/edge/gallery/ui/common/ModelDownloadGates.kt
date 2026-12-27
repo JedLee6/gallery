@@ -28,14 +28,31 @@ import androidx.activity.result.ActivityResult
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -50,18 +67,110 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.common.ProjectConfig
 import com.google.ai.edge.gallery.data.DownloadAuthError
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.ui.modelmanager.DownloadClickAction
 import com.google.ai.edge.gallery.ui.modelmanager.ModelManagerViewModel
+import com.google.ai.edge.gallery.ui.modelmanager.TokenRequestResult
 import com.google.ai.edge.gallery.ui.modelmanager.TokenRequestResultType
 
 private const val TAG = "AGModelDownloadGates"
+private const val HF_TOKENS_SETTINGS_URL = "https://huggingface.co/settings/tokens"
+private const val MANUAL_TOKEN_TTL_MS = 315_360_000_000L
+
+private fun logDebug(message: String) {
+  runCatching { Log.d(TAG, message) }
+}
+
+private fun logWarn(message: String, cause: Throwable) {
+  runCatching { Log.w(TAG, message, cause) }
+}
+
+internal interface DownloadAuthGateway {
+  fun downloadClickAction(model: Model): DownloadClickAction
+
+  fun validStoredAccessToken(): String?
+
+  fun saveManualAccessToken(accessToken: String, expiresAt: Long)
+
+  fun isOAuthConfigured(): Boolean
+
+  fun launchOAuth(launcher: ActivityResultLauncher<Intent>?): Boolean
+
+  fun handleAuthResult(result: ActivityResult, onTokenRequested: (TokenRequestResult) -> Unit)
+
+  fun onUserStartedDownload(model: Model, afterSignIn: Boolean) {}
+
+  fun isNotificationPermissionGranted(): Boolean = false
+}
+
+private class ViewModelDownloadAuthGateway(
+  private val context: Context,
+  private val modelManagerViewModel: ModelManagerViewModel,
+) : DownloadAuthGateway {
+  override fun downloadClickAction(model: Model): DownloadClickAction =
+    modelManagerViewModel.downloadClickAction(model)
+
+  override fun validStoredAccessToken(): String? = modelManagerViewModel.validStoredAccessToken()
+
+  override fun saveManualAccessToken(accessToken: String, expiresAt: Long) {
+    modelManagerViewModel.saveAccessToken(
+      accessToken = accessToken,
+      refreshToken = "",
+      expiresAt = expiresAt,
+    )
+  }
+
+  override fun isOAuthConfigured(): Boolean = ProjectConfig.isOAuthConfigured()
+
+  override fun launchOAuth(launcher: ActivityResultLauncher<Intent>?): Boolean {
+    if (launcher == null || !isOAuthConfigured()) return false
+    return runCatching {
+        val authRequest = modelManagerViewModel.getAuthorizationRequest()
+        val authIntent =
+          modelManagerViewModel.authService.getAuthorizationRequestIntent(authRequest)
+        launcher.launch(authIntent)
+      }
+      .onFailure { t ->
+        logWarn("Hugging Face OAuth launch failed; falling back to token sheet", t)
+      }
+      .isSuccess
+  }
+
+  override fun handleAuthResult(
+    result: ActivityResult,
+    onTokenRequested: (TokenRequestResult) -> Unit,
+  ) {
+    modelManagerViewModel.handleAuthResult(result, onTokenRequested)
+  }
+
+  override fun onUserStartedDownload(model: Model, afterSignIn: Boolean) {
+    modelManagerViewModel.onUserStartedDownload(model = model, afterSignIn = afterSignIn)
+  }
+
+  override fun isNotificationPermissionGranted(): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+      PackageManager.PERMISSION_GRANTED
+
+  val curAccessToken: String
+    get() = modelManagerViewModel.curAccessToken
+}
+
+/**
+ * Derives the repository overview page (where users accept gated model licenses) from a Hugging
+ * Face `/resolve/` download URL, falling back to Hugging Face's home page.
+ */
+internal fun resolveHuggingFaceRepoUrl(downloadUrl: String): String {
+  val index = downloadUrl.indexOf("/resolve/")
+  return if (index > 0) downloadUrl.substring(0, index) else "https://huggingface.co"
+}
 
 /**
  * The checks that run before a model download starts: the low-memory warning, Hugging Face
@@ -75,14 +184,36 @@ private const val TAG = "AGModelDownloadGates"
 class ModelDownloadGates
 internal constructor(
   private val context: Context,
-  private val modelManagerViewModel: ModelManagerViewModel,
+  private val authGateway: DownloadAuthGateway,
 ) {
+  internal constructor(
+    context: Context,
+    modelManagerViewModel: ModelManagerViewModel,
+  ) : this(
+    context = context,
+    authGateway =
+      ViewModelDownloadAuthGateway(
+        context = context,
+        modelManagerViewModel = modelManagerViewModel,
+      ),
+  )
   /** The low-memory warning waiting for the user's answer, or `null` if none is shown. */
   internal var memoryWarning by mutableStateOf<MemoryWarningRequest?>(null)
     private set
 
   /** The gated model whose user agreement sheet is shown, or `null` if none is shown. */
   internal var agreementSheetModel by mutableStateOf<Model?>(null)
+    private set
+
+  /**
+   * The Hugging Face model whose manual access token sheet is shown when OAuth is not configured,
+   * or `null` if none is shown.
+   */
+  internal var tokenSheetModel by mutableStateOf<Model?>(null)
+    private set
+
+  /** Whether a stored Hugging Face token already exists (and was rejected) for [tokenSheetModel]. */
+  internal var tokenSheetHasRejectedToken by mutableStateOf(false)
     private set
 
   internal var launchers: Launchers? = null
@@ -119,7 +250,7 @@ internal constructor(
     onAccessible: (accessToken: String?, afterSignIn: Boolean) -> Unit,
     onAborted: () -> Unit,
   ) {
-    when (val action = modelManagerViewModel.downloadClickAction(model)) {
+    when (val action = authGateway.downloadClickAction(model)) {
       is DownloadClickAction.Download -> onAccessible(action.accessToken, false)
       is DownloadClickAction.ResolveAuth ->
         resolveAuthError(
@@ -145,11 +276,11 @@ internal constructor(
     accessRequest = AccessRequest(model = model, onAccessible = onAccessible, onAborted = onAborted)
     when (authError) {
       DownloadAuthError.NEEDS_SIGN_IN -> {
-        Log.d(TAG, "Model '${model.name}' needs a Hugging Face token. Initiating OAuth exchange...")
-        startTokenExchange()
+        logDebug("Model '${model.name}' needs a Hugging Face token. Resolving auth...")
+        startTokenExchangeOrPrompt(model)
       }
       DownloadAuthError.NEEDS_LICENSE_ACCEPTANCE -> {
-        Log.d(TAG, "Model '${model.name}' is gated. Displaying license acknowledgment sheet.")
+        logDebug("Model '${model.name}' is gated. Displaying license acknowledgment sheet.")
         agreementSheetModel = model
       }
     }
@@ -165,8 +296,7 @@ internal constructor(
    */
   fun requestNotificationPermission(onDone: () -> Unit, onUnavailable: () -> Unit = {}) {
     when {
-      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-        PackageManager.PERMISSION_GRANTED -> onDone()
+      authGateway.isNotificationPermissionGranted() -> onDone()
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
         onNotificationPermissionResult = onDone
         launchers?.permission?.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -187,6 +317,7 @@ internal constructor(
   fun runAll(
     memoryCheckModel: Model?,
     modelsToDownload: List<Model>,
+    afterSignInOverrides: Map<String, Boolean> = emptyMap(),
     onPassed: () -> Unit,
     onAborted: () -> Unit,
   ) {
@@ -204,7 +335,10 @@ internal constructor(
         model = model,
         onAccessible = { accessToken, afterSignIn ->
           model.downloadInfo.accessToken = accessToken?.takeIf { it.isNotEmpty() }
-          modelManagerViewModel.onUserStartedDownload(model = model, afterSignIn = afterSignIn)
+          authGateway.onUserStartedDownload(
+            model = model,
+            afterSignIn = afterSignIn || (afterSignInOverrides[model.name] == true),
+          )
           checkAccessFrom(index + 1)
         },
         onAborted = onAborted,
@@ -242,27 +376,30 @@ internal constructor(
 
   /** Handles the result of the authentication flow, then continues with the new token. */
   internal fun onAuthResult(result: ActivityResult) {
-    modelManagerViewModel.handleAuthResult(
+    authGateway.handleAuthResult(
       result,
       onTokenRequested = { tokenRequestResult ->
         when (tokenRequestResult.status) {
           TokenRequestResultType.SUCCEEDED -> {
-            Log.d(TAG, "Token request succeeded. Restarting the download.")
+            logDebug("Token request succeeded. Restarting the download.")
             val request = accessRequest ?: fallback?.toAccessRequest() ?: return@handleAuthResult
             accessRequest = null
-            request.onAccessible(modelManagerViewModel.curAccessToken, true)
+            val token =
+              (authGateway as? ViewModelDownloadAuthGateway)?.curAccessToken
+                ?: authGateway.validStoredAccessToken()
+                ?: ""
+            request.onAccessible(token, true)
           }
 
           TokenRequestResultType.FAILED -> {
-            Log.d(
-              TAG,
-              "Token request done. Error message: ${tokenRequestResult.errorMessage ?: ""}",
+            logDebug(
+              "Token request done. Error message: ${tokenRequestResult.errorMessage ?: ""}"
             )
             abortAccessRequest()
           }
 
           TokenRequestResultType.USER_CANCELLED -> {
-            Log.d(TAG, "User cancelled. Do nothing")
+            logDebug("User cancelled. Do nothing")
             abortAccessRequest()
           }
         }
@@ -272,11 +409,17 @@ internal constructor(
 
   /** Continues the download once the user closes the user agreement tab. */
   internal fun onAgreementTabClosed() {
-    Log.d(TAG, "User closes the browser tab. Restarting the download.")
+    logDebug("User closes the browser tab. Restarting the download.")
     // The token may have expired while the tab was open; sign in again rather than retry with it.
-    val token = modelManagerViewModel.validStoredAccessToken()
+    val token = authGateway.validStoredAccessToken()
     if (token == null) {
-      startTokenExchange()
+      val request = accessRequest ?: fallback?.toAccessRequest()
+      if (request != null) {
+        accessRequest = request
+        startTokenExchangeOrPrompt(request.model)
+      } else {
+        abortAccessRequest()
+      }
     } else {
       val request = accessRequest ?: fallback?.toAccessRequest() ?: return
       accessRequest = null
@@ -286,14 +429,11 @@ internal constructor(
 
   /** Opens [model]'s user agreement in a custom tab and dismisses the agreement sheet. */
   internal fun openUserAgreement(model: Model) {
-    // Get agreement url from model url.
-    val index = model.downloadInfo.url.indexOf("/resolve/")
-    // Show it in a tab.
+    val repoUrl = resolveHuggingFaceRepoUrl(model.downloadInfo.url)
     val launcher = launchers?.agreement
-    if (index >= 0 && launcher != null) {
-      val agreementUrl = model.downloadInfo.url.substring(0, index)
+    if (model.downloadInfo.url.contains("/resolve/") && launcher != null) {
       val customTabsIntent = CustomTabsIntent.Builder().build()
-      customTabsIntent.intent.setData(agreementUrl.toUri())
+      customTabsIntent.intent.setData(repoUrl.toUri())
       launcher.launch(customTabsIntent.intent)
       agreementSheetModel = null
     } else {
@@ -307,11 +447,55 @@ internal constructor(
     abortAccessRequest()
   }
 
-  /** Kicks off the authentication and token exchange flow. */
-  private fun startTokenExchange() {
-    val authRequest = modelManagerViewModel.getAuthorizationRequest()
-    val authIntent = modelManagerViewModel.authService.getAuthorizationRequestIntent(authRequest)
-    launchers?.auth?.launch(authIntent)
+  /** Saves a manually pasted Hugging Face access token and continues the pending download. */
+  internal fun submitManualAccessToken(rawToken: String) {
+    val token = rawToken.trim()
+    if (token.isEmpty()) return
+    authGateway.saveManualAccessToken(
+      accessToken = token,
+      expiresAt = System.currentTimeMillis() + MANUAL_TOKEN_TTL_MS,
+    )
+    tokenSheetModel = null
+    tokenSheetHasRejectedToken = false
+    val request = accessRequest ?: fallback?.toAccessRequest() ?: return
+    accessRequest = null
+    request.onAccessible(token, true)
+  }
+
+  internal fun onTokenSheetDismissed() {
+    tokenSheetModel = null
+    tokenSheetHasRejectedToken = false
+    abortAccessRequest()
+  }
+
+  /** Opens an external browser tab (model license page or token settings) without closing the sheet. */
+  internal fun openExternalUrl(url: String) {
+    val customTabOpened =
+      runCatching {
+          val customTabsIntent = CustomTabsIntent.Builder().build()
+          customTabsIntent.launchUrl(context, url.toUri())
+        }
+        .isSuccess
+    if (!customTabOpened) {
+      runCatching {
+        val fallbackIntent =
+          Intent(Intent.ACTION_VIEW, url.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(fallbackIntent)
+      }
+    }
+  }
+
+  /**
+   * Launches Hugging Face OAuth PKCE when configured at build time, or falls back to an in-app
+   * manual Hugging Face access token prompt so builds without OAuth credentials never open an
+   * invalid `REPLACE_WITH_YOUR_...` authorize URL.
+   */
+  private fun startTokenExchangeOrPrompt(model: Model) {
+    if (authGateway.isOAuthConfigured() && authGateway.launchOAuth(launchers?.auth)) {
+      return
+    }
+    tokenSheetHasRejectedToken = authGateway.validStoredAccessToken() != null
+    tokenSheetModel = model
   }
 
   private fun abortAccessRequest() {
@@ -407,16 +591,14 @@ fun rememberModelDownloadGates(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelDownloadGatesHost(gates: ModelDownloadGates) {
-  // The agreement sheet is short, so it opens fully expanded without a partially expanded state.
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
   // A ModalBottomSheet composable that displays information about the user agreement
   // for a gated model and provides a button to open the agreement in a custom tab.
   val agreementSheetModel = gates.agreementSheetModel
   if (agreementSheetModel != null) {
+    val agreementSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
       onDismissRequest = { gates.onAgreementSheetDismissed() },
-      sheetState = sheetState,
+      sheetState = agreementSheetState,
       modifier = Modifier.wrapContentHeight(),
     ) {
       Column(
@@ -435,6 +617,105 @@ fun ModelDownloadGatesHost(gates: ModelDownloadGates) {
         Button(onClick = { gates.openUserAgreement(agreementSheetModel) }) {
           Text(stringResource(R.string.open_user_agreement))
         }
+      }
+    }
+  }
+
+  val tokenSheetModel = gates.tokenSheetModel
+  if (tokenSheetModel != null) {
+    val tokenSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var tokenInput by remember(tokenSheetModel.name) { mutableStateOf("") }
+    ModalBottomSheet(
+      onDismissRequest = { gates.onTokenSheetDismissed() },
+      sheetState = tokenSheetState,
+      modifier = Modifier.wrapContentHeight(),
+    ) {
+      Column(
+        modifier =
+          Modifier.fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Text(
+          stringResource(R.string.hf_token_sheet_title),
+          style = MaterialTheme.typography.titleLarge,
+        )
+        Text(
+          stringResource(R.string.hf_token_sheet_help, tokenSheetModel.name),
+          style = MaterialTheme.typography.bodyMedium,
+        )
+        if (gates.tokenSheetHasRejectedToken) {
+          Text(
+            stringResource(R.string.hf_token_sheet_rejected_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedButton(
+            onClick = {
+              gates.openExternalUrl(resolveHuggingFaceRepoUrl(tokenSheetModel.downloadInfo.url))
+            },
+            modifier = Modifier.weight(1f),
+          ) {
+            Text(stringResource(R.string.hf_token_open_model_page))
+          }
+          OutlinedButton(
+            onClick = { gates.openExternalUrl(HF_TOKENS_SETTINGS_URL) },
+            modifier = Modifier.weight(1f),
+          ) {
+            Text(stringResource(R.string.hf_token_get_token))
+          }
+        }
+        OutlinedTextField(
+          value = tokenInput,
+          onValueChange = { tokenInput = it },
+          singleLine = true,
+          label = { Text(stringResource(R.string.hf_token_input_label)) },
+          placeholder = { Text("hf_...") },
+          trailingIcon = {
+            if (tokenInput.isNotEmpty()) {
+              IconButton(onClick = { tokenInput = "" }) {
+                Icon(
+                  Icons.Rounded.Clear,
+                  contentDescription = stringResource(R.string.cancel),
+                )
+              }
+            }
+          },
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+          keyboardActions =
+            KeyboardActions(
+              onDone = {
+                if (tokenInput.trim().isNotEmpty()) {
+                  gates.submitManualAccessToken(tokenInput)
+                }
+              }
+            ),
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.End,
+        ) {
+          TextButton(onClick = { gates.onTokenSheetDismissed() }) {
+            Text(stringResource(R.string.cancel))
+          }
+          Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+          Button(
+            onClick = { gates.submitManualAccessToken(tokenInput) },
+            enabled = tokenInput.trim().isNotEmpty(),
+          ) {
+            Text(stringResource(R.string.hf_token_save_and_download))
+          }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
       }
     }
   }

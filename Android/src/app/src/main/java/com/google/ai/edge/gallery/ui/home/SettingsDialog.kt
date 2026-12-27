@@ -388,13 +388,17 @@ fun SettingsDialog(
                 Text("Clear")
               }
               val handleSaveToken = {
-                modelManagerViewModel.saveAccessToken(
-                  accessToken = customHfToken,
-                  refreshToken = "",
-                  expiresAt = System.currentTimeMillis() + 1000L * 60 * 60 * 24 * 365 * 10,
-                )
-                hfToken = modelManagerViewModel.getTokenStatusAndData().data
-                focusManager.clearFocus()
+                val trimmedToken = customHfToken.trim()
+                if (trimmedToken.isNotEmpty()) {
+                  modelManagerViewModel.saveAccessToken(
+                    accessToken = trimmedToken,
+                    refreshToken = "",
+                    expiresAt = System.currentTimeMillis() + 1000L * 60 * 60 * 24 * 365 * 10,
+                  )
+                  hfToken = modelManagerViewModel.getTokenStatusAndData().data
+                  customHfToken = ""
+                  focusManager.clearFocus()
+                }
               }
               BasicTextField(
                 value = customHfToken,

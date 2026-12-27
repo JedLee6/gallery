@@ -2224,6 +2224,17 @@ constructor(
   }
 
   /**
+   * Clears a previously refused Hugging Face [DownloadAuthError] on [model] once the user has
+   * supplied credentials or reviewed the license so a retry gate check proceeds with downloading.
+   */
+  @MainThread
+  fun clearDownloadAuthError(model: Model) {
+    val current = uiState.value.modelDownloadStatus[model.name] ?: return
+    if (current.authError == null) return
+    publishDownloadStatus(model = model, status = current.copy(authError = null))
+  }
+
+  /**
    * Decides what clicking [model]'s download button does: download, with the stored Hugging Face
    * token if the model is on Hugging Face, or first ask for the access the last attempt was refused
    * for.
@@ -2250,6 +2261,9 @@ constructor(
   }
 
   fun getAuthorizationRequest(): AuthorizationRequest {
+    check(ProjectConfig.isOAuthConfigured()) {
+      "Hugging Face OAuth is not configured; cannot start OAuth authorization request."
+    }
     return AuthorizationRequest.Builder(
         ProjectConfig.authServiceConfig,
         ProjectConfig.clientId,
@@ -2348,14 +2362,18 @@ constructor(
   }
 
   fun saveAccessToken(accessToken: String, refreshToken: String, expiresAt: Long) {
+    val sanitized = accessToken.trim()
+    if (sanitized.isEmpty()) return
+    curAccessToken = sanitized
     dataStoreRepository.saveAccessTokenData(
-      accessToken = accessToken,
+      accessToken = sanitized,
       refreshToken = refreshToken,
       expiresAt = expiresAt,
     )
   }
 
   fun clearAccessToken() {
+    curAccessToken = ""
     dataStoreRepository.clearAccessTokenData()
   }
 

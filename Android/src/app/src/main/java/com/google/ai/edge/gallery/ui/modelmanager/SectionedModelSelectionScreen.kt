@@ -61,6 +61,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -142,6 +143,7 @@ fun SectionedModelSelectionScreen(
   }
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val gates = rememberModelDownloadGates(modelManagerViewModel = modelManagerViewModel)
+  val pendingAfterSignInByModel = remember { mutableStateMapOf<String, Boolean>() }
 
   // Navigate up when a main-model task has no models left.
   val hasMainModelSection =
@@ -166,9 +168,12 @@ fun SectionedModelSelectionScreen(
   BackHandler { navigateUp() }
 
   val runDownloadGates: (ModelSelectionGateRequest) -> Unit = { request ->
+    val afterSignInOverrides = pendingAfterSignInByModel.toMap()
+    pendingAfterSignInByModel.clear()
     gates.runAll(
       memoryCheckModel = request.memoryCheckModel,
       modelsToDownload = request.modelsToDownload,
+      afterSignInOverrides = afterSignInOverrides,
       onPassed = { viewModel.onGatesPassed(request) },
       onAborted = { viewModel.onGatesAborted(request) },
     )
@@ -195,9 +200,11 @@ fun SectionedModelSelectionScreen(
         authError = error,
         onAccessible = { accessToken, afterSignIn ->
           model.downloadInfo.accessToken = accessToken?.takeIf { it.isNotEmpty() }
-          modelManagerViewModel.onUserStartedDownload(model = model, afterSignIn = afterSignIn)
+          pendingAfterSignInByModel[model.name] = afterSignIn
+          modelManagerViewModel.clearDownloadAuthError(model)
           viewModel.onTryItClicked()
         },
+        onAborted = { pendingAfterSignInByModel.remove(model.name) },
       )
       break
     }

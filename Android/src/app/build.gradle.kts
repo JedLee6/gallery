@@ -34,6 +34,33 @@ android {
   namespace = "com.google.ai.edge.gallery"
   compileSdk { this.version = release(37) { minorApiLevel = 1 } }
 
+  val keystoreProperties = Properties()
+  val keystorePropertiesFile = rootProject.file("keystore.properties")
+  if (keystorePropertiesFile.isFile) {
+    keystorePropertiesFile.reader(Charsets.UTF_8).use { keystoreProperties.load(it) }
+  }
+
+  val localProperties = Properties()
+  val localPropertiesFile = rootProject.file("local.properties")
+  if (localPropertiesFile.isFile) {
+    localPropertiesFile.reader(Charsets.UTF_8).use { localProperties.load(it) }
+  }
+
+  fun configValue(envKey: String, propKey: String): String? =
+    System.getenv(envKey)?.trim()?.takeIf { it.isNotBlank() }
+      ?: providers.gradleProperty(propKey).orNull?.trim()?.takeIf { it.isNotBlank() }
+      ?: keystoreProperties.getProperty(propKey)?.trim()?.takeIf { it.isNotBlank() }
+      ?: localProperties.getProperty(propKey)?.trim()?.takeIf { it.isNotBlank() }
+
+  val hfOauthClientId = configValue("HF_OAUTH_CLIENT_ID", "hf.oauth.clientId").orEmpty()
+  val hfOauthRedirectUri = configValue("HF_OAUTH_REDIRECT_URI", "hf.oauth.redirectUri").orEmpty()
+  val hfOauthRedirectScheme =
+    configValue("HF_OAUTH_REDIRECT_SCHEME", "hf.oauth.redirectScheme")
+      ?: hfOauthRedirectUri.substringBefore("://", "").takeIf {
+        hfOauthRedirectUri.contains("://") && it.isNotBlank()
+      }
+      ?: "com.google.ai.edge.gallery.jedlee.oauth"
+
   defaultConfig {
     applicationId = "com.google.ai.edge.gallery.jedlee"
     minSdk = 31
@@ -41,34 +68,33 @@ android {
     versionCode = 60
     versionName = "1.0.25"
 
-    // Needed for HuggingFace auth workflows.
-    // Use the scheme of the "Redirect URLs" in HuggingFace app.
-    manifestPlaceholders["appAuthRedirectScheme"] =
-        "REPLACE_WITH_YOUR_REDIRECT_SCHEME_IN_HUGGINGFACE_APP"
+    // Needed for HuggingFace OAuth workflows when HF_OAUTH_CLIENT_ID / HF_OAUTH_REDIRECT_URI
+    // are configured; otherwise the app prompts for a manual HuggingFace token without crashing.
+    manifestPlaceholders["appAuthRedirectScheme"] = hfOauthRedirectScheme
     manifestPlaceholders["applicationName"] = "com.google.ai.edge.gallery.GalleryApplication"
     manifestPlaceholders["appIcon"] = "@mipmap/ic_launcher"
 
     buildConfigField("String", "FEEDBACK_API_KEY", "\"\"")
+    buildConfigField(
+      "String",
+      "HF_OAUTH_CLIENT_ID",
+      "\"${hfOauthClientId.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+    )
+    buildConfigField(
+      "String",
+      "HF_OAUTH_REDIRECT_URI",
+      "\"${hfOauthRedirectUri.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+    )
 
     ndk { abiFilters += listOf("arm64-v8a") }
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
-  val keystoreProperties = Properties()
-  val keystorePropertiesFile = rootProject.file("keystore.properties")
-  if (keystorePropertiesFile.isFile) {
-    keystorePropertiesFile.reader(Charsets.UTF_8).use { keystoreProperties.load(it) }
-  }
-
-  fun signingValue(envKey: String, propKey: String): String? =
-    System.getenv(envKey)?.takeIf { it.isNotBlank() }
-      ?: keystoreProperties.getProperty(propKey)?.trim()?.takeIf { it.isNotBlank() }
-
-  val releaseStorePath = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")
-  val releaseStorePassword = signingValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
-  val releaseKeyAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
-  val releaseKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+  val releaseStorePath = configValue("ANDROID_KEYSTORE_PATH", "storeFile")
+  val releaseStorePassword = configValue("ANDROID_KEYSTORE_PASSWORD", "storePassword")
+  val releaseKeyAlias = configValue("ANDROID_KEY_ALIAS", "keyAlias")
+  val releaseKeyPassword = configValue("ANDROID_KEY_PASSWORD", "keyPassword")
   val releaseStoreFile =
     releaseStorePath?.let { path -> File(path).takeIf { it.isAbsolute } ?: rootProject.file(path) }
   val hasReleaseSigning =

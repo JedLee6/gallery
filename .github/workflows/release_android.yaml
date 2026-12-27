@@ -57,6 +57,9 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          HF_OAUTH_CLIENT_ID: ${{ secrets.HF_OAUTH_CLIENT_ID }}
+          HF_OAUTH_REDIRECT_URI: ${{ secrets.HF_OAUTH_REDIRECT_URI }}
+          HF_OAUTH_REDIRECT_SCHEME: ${{ secrets.HF_OAUTH_REDIRECT_SCHEME }}
         run: |
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease \

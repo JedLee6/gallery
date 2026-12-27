@@ -1059,6 +1059,13 @@
   <string name="acknowledge_user_agreement">确认用户协议</string>
   <string name="gated_model_agreement_help">这是一个门控模型。请点击下方按钮查看并同意用户协议。接受后，只需关闭该选项卡即可继续模型下载。</string>
   <string name="open_user_agreement">开放用户协议</string>
+  <string name="hf_token_sheet_title">需要 Hugging Face 访问令牌</string>
+  <string name="hf_token_sheet_help">下载 %1$s 需要先在 Hugging Face 上同意模型协议，并在下方粘贴一个具有读取（Read）权限的 Hugging Face 访问令牌。</string>
+  <string name="hf_token_sheet_rejected_hint">之前保存的访问令牌被拒绝（401）。请确认已同意模型协议并输入有效的 Read 访问令牌。</string>
+  <string name="hf_token_open_model_page">打开模型页面</string>
+  <string name="hf_token_get_token">获取访问令牌</string>
+  <string name="hf_token_input_label">Hugging Face 访问令牌</string>
+  <string name="hf_token_save_and_download">保存并下载</string>
   <string name="disabled_skill_dialog_title">\'%s\'技能目前已禁用</string>
   <string name="agent_skills_intro">通过加载不同的技能或 <![CDATA[<a href="%1$s"> 创建您自己的 </a>]]> 来使用专门的高阶推理。在 <![CDATA[<a href="%2$s">GitHub 讨论中探索社区贡献的技能</a>]]>.\n\n 尝试点击下面的示例提示来查看 %3$s 的实际效果！</string>
   <string name="aicore_agent_chat_only_intro">在此设备上直接与 Gemini Nano 聊天。</string>

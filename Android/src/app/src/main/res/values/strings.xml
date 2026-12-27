@@ -1221,6 +1221,20 @@
   <string name="gated_model_agreement_help" translatable="true" description="Instruction explaining that the model is gated and the user must agree to terms externally before downloading. [CHAR_LIMIT=264]">This is a gated model. Please click the button below to view and agree to the user agreement. After accepting, simply close that tab to proceed with the model download.</string>
   <!-- Button label to open user agreement in browser. -->
   <string name="open_user_agreement" translatable="true" description="Label for the button that opens the user agreement in a web browser. [CHAR_LIMIT=30]">Open user agreement</string>
+  <!-- Title of bottom sheet prompting user to enter a Hugging Face access token for gated downloads. -->
+  <string name="hf_token_sheet_title" translatable="true" description="Title of the sheet asking the user to provide a Hugging Face access token. [CHAR_LIMIT=45]">Hugging Face access required</string>
+  <!-- Body explanation inside the Hugging Face token prompt sheet. -->
+  <string name="hf_token_sheet_help" translatable="true" description="Explains how to accept the model license and paste a Hugging Face read token to download %1$s. [CHAR_LIMIT=260]">To download %1$s, accept its license on Hugging Face and paste a free Hugging Face Read access token below.</string>
+  <!-- Warning shown when a previously saved token returned HTTP 401. -->
+  <string name="hf_token_sheet_rejected_hint" translatable="true" description="Shown when an existing stored Hugging Face token was rejected by the server. [CHAR_LIMIT=140]">Your previously saved token was rejected (401). Please paste a valid Read token and ensure you accepted the model license.</string>
+  <!-- Button opening the Hugging Face model repository page to accept its license. -->
+  <string name="hf_token_open_model_page" translatable="true" description="Button label to open the model page on Hugging Face. [CHAR_LIMIT=24]">Open model page</string>
+  <!-- Button opening Hugging Face token creation settings page. -->
+  <string name="hf_token_get_token" translatable="true" description="Button label to open Hugging Face access tokens page. [CHAR_LIMIT=24]">Get access token</string>
+  <!-- Label for the Hugging Face access token text input field. -->
+  <string name="hf_token_input_label" translatable="true" description="Input field label for a Hugging Face access token. [CHAR_LIMIT=30]">Hugging Face access token</string>
+  <!-- Primary confirm button saving the Hugging Face token and resuming download. -->
+  <string name="hf_token_save_and_download" translatable="true" description="Button label to save the Hugging Face token and start downloading. [CHAR_LIMIT=24]">Save &amp; download</string>
   <!-- Title of dialog warning that a skill is disabled. %s is the skill name. -->
   <string name="disabled_skill_dialog_title" translatable="true" description="Title of the alert dialog indicating that a specific agent skill (passed as a parameter) is disabled. [CHAR_LIMIT=45]">The \'%s\' skill is currently disabled</string>
   <!-- Introductory text for Agent Skills screen. Contains HTML links. -->
