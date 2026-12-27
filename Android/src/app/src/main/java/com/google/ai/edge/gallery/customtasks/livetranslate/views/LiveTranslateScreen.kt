@@ -17,8 +17,8 @@
 package com.google.ai.edge.gallery.customtasks.livetranslate.views
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -26,16 +26,18 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -103,7 +105,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,7 +117,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -157,6 +162,7 @@ import com.google.ai.edge.gallery.ui.common.PermissionAccessKind
 import com.google.ai.edge.gallery.ui.common.RotationalLoader
 import com.google.ai.edge.gallery.ui.common.rememberOpenAppPermissionSettings
 import com.google.ai.edge.gallery.ui.common.rememberPermissionAccessState
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /** Main Live Translate screen hosting Setup (mode + language pair) and Active Conversation views. */
@@ -258,9 +264,7 @@ fun LiveTranslateScreen(
             micPermission.requestOrRun { viewModel.resumeListening() }
           }
         },
-        onReplayTurn = { turn -> viewModel.replayTurnTranslation(turn) },
         onReplayTurns = { turns -> viewModel.replayUtteranceTurns(turns) },
-        onToggleExpand = { turnId -> viewModel.toggleTurnExpanded(turnId) },
       )
     }
   }
@@ -678,6 +682,7 @@ private val LIVE_TRANSLATE_WHITE = Color(0xFFF3F4F6)
 private val LIVE_TRANSLATE_GREY = Color(0xFF9AA0A6)
 private val LIVE_TRANSLATE_MUTED = Color(0xFFC4C7C5)
 private val LIVE_TRANSLATE_ACCENT = Color(0xFF8AB4F8)
+private val LIVE_TRANSLATE_SOURCE_SOFT = Color(0xFFD8DEE9)
 
 @Composable
 private fun LiveTranslateConversationContent(
@@ -691,9 +696,7 @@ private fun LiveTranslateConversationContent(
   onSwitchSingleLocaleSide: (LiveTranslateSpeakerSide) -> Unit,
   onOpenModeSheet: () -> Unit,
   onToggleListening: () -> Unit,
-  onReplayTurn: (LiveTranslateTurn) -> Unit,
   onReplayTurns: (List<LiveTranslateTurn>) -> Unit,
-  onToggleExpand: (String) -> Unit,
 ) {
   val listState = rememberLazyListState()
   val coroutineScope = rememberCoroutineScope()
@@ -727,28 +730,86 @@ private fun LiveTranslateConversationContent(
     }
 
   val totalItems = cards.size
-  val isAtBottom by remember {
-    derivedStateOf {
-      val info = listState.layoutInfo
-      if (info.totalItemsCount == 0) true
-      else (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 2
+  var autoFollowBottom by remember { mutableStateOf(true) }
+  var isProgrammaticScroll by remember { mutableStateOf(false) }
+
+  LaunchedEffect(totalItems) {
+    if (totalItems == 0) {
+      autoFollowBottom = true
     }
   }
 
-  val lastCard = cards.lastOrNull()
-  val lastTurnKey =
-    lastCard?.turns?.joinToString("|") { "${it.sourceText}:${it.translatedText}:${it.isTranslating}" }.orEmpty()
-  LaunchedEffect(
-    totalItems,
-    lastTurnKey,
-    uiState.liveTranscript,
-    uiState.liveConfirmedTranscript,
-    uiState.liveInterimTranscript,
-    hasLiveSpeech,
-  ) {
-    if (totalItems > 0 && isAtBottom) {
-      listState.animateScrollToItem(totalItems - 1)
+  LaunchedEffect(listState) {
+    snapshotFlow {
+      Triple(
+        listState.isScrollInProgress,
+        listState.canScrollForward,
+        isProgrammaticScroll,
+      )
     }
+      .distinctUntilChanged()
+      .collect { (inProgress, canScrollFwd, programmatic) ->
+        if (inProgress && !programmatic && canScrollFwd) {
+          autoFollowBottom = false
+        } else if (!canScrollFwd) {
+          autoFollowBottom = true
+        }
+      }
+  }
+
+  LaunchedEffect(listState) {
+    snapshotFlow {
+      val info = listState.layoutInfo
+      val total = info.totalItemsCount
+      val lastVisible = info.visibleItemsInfo.lastOrNull()
+      val viewportBottom = info.viewportEndOffset - info.afterContentPadding
+      val overhang =
+        if (lastVisible == null) 0 else (lastVisible.offset + lastVisible.size) - viewportBottom
+      LiveTranslateListScrollSnapshot(
+        totalItems = total,
+        lastVisibleIndex = lastVisible?.index ?: -1,
+        overhangPx = overhang,
+        canScrollForward = listState.canScrollForward,
+        autoFollowBottom = autoFollowBottom,
+      )
+    }
+      .distinctUntilChanged()
+      .collect { snap ->
+        val decision =
+          computeLiveTranslateBottomScrollDecision(
+            totalItems = snap.totalItems,
+            lastVisibleIndex = snap.lastVisibleIndex,
+            overhangPx = snap.overhangPx,
+            canScrollForward = snap.canScrollForward,
+            autoFollowBottom = snap.autoFollowBottom,
+          )
+        if (decision.shouldScrollToLastItem || decision.scrollDeltaPx > 0) {
+          isProgrammaticScroll = true
+          try {
+            if (decision.shouldScrollToLastItem) {
+              listState.scrollToItem(snap.totalItems - 1)
+            }
+            val postInfo = listState.layoutInfo
+            val postLast = postInfo.visibleItemsInfo.lastOrNull()
+            val postViewportBottom = postInfo.viewportEndOffset - postInfo.afterContentPadding
+            val postOverhang =
+              if (postLast != null && postLast.index == snap.totalItems - 1) {
+                (postLast.offset + postLast.size) - postViewportBottom
+              } else {
+                0
+              }
+            if (postOverhang > 1 && listState.canScrollForward) {
+              listState.scrollBy(postOverhang.toFloat())
+            }
+          } finally {
+            isProgrammaticScroll = false
+          }
+        }
+      }
+  }
+
+  val showScrollToBottomButton by remember {
+    derivedStateOf { totalItems > 0 && !autoFollowBottom && listState.canScrollForward }
   }
 
   Column(
@@ -851,7 +912,8 @@ private fun LiveTranslateConversationContent(
     }
 
     // Main viewport showing chronological utterance cards inserted at the bottom like Live Chat.
-    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+    BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+      val availableViewportHeight = maxHeight
       if (cards.isEmpty()) {
         val hintText =
           when {
@@ -889,37 +951,53 @@ private fun LiveTranslateConversationContent(
           modifier = Modifier.fillMaxSize(),
         ) {
           items(items = cards, key = { it.cardId }) { card ->
-            var isVisible by remember(card.cardId) { mutableStateOf(false) }
-            LaunchedEffect(card.cardId) { isVisible = true }
-            androidx.compose.animation.AnimatedVisibility(
-              visible = isVisible,
-              enter =
-                fadeIn(animationSpec = tween(220)) +
-                  slideInVertically(animationSpec = tween(240)) { it / 4 } +
-                  expandVertically(animationSpec = tween(220)),
-              modifier = Modifier.animateItem(),
-            ) {
-              LiveTranslateUtteranceCard(
-                card = card,
-                uiState = uiState,
-                hasLiveSpeech = hasLiveSpeech,
-                onReplayTurns = onReplayTurns,
-              )
-            }
+            LiveTranslateUtteranceCard(
+              card = card,
+              uiState = uiState,
+              hasLiveSpeech = hasLiveSpeech,
+              availableViewportHeight = availableViewportHeight,
+              onReplayTurns = onReplayTurns,
+              modifier =
+                Modifier.animateItem(
+                  fadeInSpec = null,
+                  placementSpec = tween(durationMillis = 90),
+                  fadeOutSpec = tween(durationMillis = 90),
+                ),
+            )
           }
         }
       }
 
-      this@Column.AnimatedVisibility(
-        visible = !isAtBottom && totalItems > 0,
+      androidx.compose.animation.AnimatedVisibility(
+        visible = showScrollToBottomButton,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
       ) {
         SmallFloatingActionButton(
           onClick = {
+            autoFollowBottom = true
             coroutineScope.launch {
-              if (totalItems > 0) listState.animateScrollToItem(totalItems - 1)
+              if (totalItems > 0) {
+                isProgrammaticScroll = true
+                try {
+                  listState.animateScrollToItem(totalItems - 1)
+                  val postInfo = listState.layoutInfo
+                  val postLast = postInfo.visibleItemsInfo.lastOrNull()
+                  val postViewportBottom = postInfo.viewportEndOffset - postInfo.afterContentPadding
+                  val postOverhang =
+                    if (postLast != null && postLast.index == totalItems - 1) {
+                      (postLast.offset + postLast.size) - postViewportBottom
+                    } else {
+                      0
+                    }
+                  if (postOverhang > 1 && listState.canScrollForward) {
+                    listState.animateScrollBy(postOverhang.toFloat())
+                  }
+                } finally {
+                  isProgrammaticScroll = false
+                }
+              }
             }
           },
           shape = CircleShape,
@@ -1020,14 +1098,137 @@ private fun buildUtteranceCards(
   return result
 }
 
+internal data class LiveTranslateCardHeightSpec(
+  val sourceFourLineMaxHeightDp: Float,
+  val translationMaxHeightDp: Float,
+  val transcribeMaxHeightDp: Float,
+)
+
+internal fun computeLiveTranslateCardHeightSpec(
+  availableViewportHeightDp: Float,
+  sourceLineHeightPx: Float,
+  density: Float,
+): LiveTranslateCardHeightSpec {
+  val safeDensity = density.coerceAtLeast(0.5f)
+  val sourceFourLineDp = (sourceLineHeightPx * 4f) / safeDensity + 2f
+  val remainingForTranslationDp =
+    (availableViewportHeightDp - 116f - sourceFourLineDp).coerceAtLeast(180f)
+  val remainingForTranscribeDp = (availableViewportHeightDp - 88f).coerceAtLeast(220f)
+  return LiveTranslateCardHeightSpec(
+    sourceFourLineMaxHeightDp = sourceFourLineDp,
+    translationMaxHeightDp = remainingForTranslationDp,
+    transcribeMaxHeightDp = remainingForTranscribeDp,
+  )
+}
+
+private data class LiveTranslateListScrollSnapshot(
+  val totalItems: Int,
+  val lastVisibleIndex: Int,
+  val overhangPx: Int,
+  val canScrollForward: Boolean,
+  val autoFollowBottom: Boolean,
+)
+
+internal data class LiveTranslateBottomScrollDecision(
+  val shouldScrollToLastItem: Boolean,
+  val scrollDeltaPx: Int,
+)
+
+internal fun computeLiveTranslateBottomScrollDecision(
+  totalItems: Int,
+  lastVisibleIndex: Int,
+  overhangPx: Int,
+  canScrollForward: Boolean,
+  autoFollowBottom: Boolean,
+): LiveTranslateBottomScrollDecision {
+  if (totalItems <= 0 || !autoFollowBottom) {
+    return LiveTranslateBottomScrollDecision(
+      shouldScrollToLastItem = false,
+      scrollDeltaPx = 0,
+    )
+  }
+  val lastIndex = totalItems - 1
+  if (lastVisibleIndex < lastIndex) {
+    return LiveTranslateBottomScrollDecision(
+      shouldScrollToLastItem = true,
+      scrollDeltaPx = 0,
+    )
+  }
+  val positiveOverhang = overhangPx.coerceAtLeast(0)
+  val delta = if (canScrollForward && positiveOverhang > 1) positiveOverhang else 0
+  return LiveTranslateBottomScrollDecision(
+    shouldScrollToLastItem = false,
+    scrollDeltaPx = delta,
+  )
+}
+
+private suspend fun ScrollState.scrollToEndSmoothly(snapThresholdPx: Int = 180) {
+  val target = maxValue
+  if (target <= 0 || value == target) return
+  if (target - value > snapThresholdPx) {
+    scrollTo(target)
+  } else {
+    animateScrollTo(
+      value = target,
+      animationSpec = tween(durationMillis = 70, easing = FastOutSlowInEasing),
+    )
+  }
+}
+
+@Composable
+private fun ScrollableFoldedTextBox(
+  scrollState: ScrollState,
+  isFolded: Boolean,
+  maxHeight: Dp,
+  fadeColor: Color,
+  content: @Composable () -> Unit,
+) {
+  if (!isFolded) {
+    content()
+    return
+  }
+  Box(modifier = Modifier.fillMaxWidth()) {
+    Box(
+      modifier =
+        Modifier.fillMaxWidth()
+          .heightIn(max = maxHeight)
+          .verticalScroll(scrollState),
+    ) {
+      content()
+    }
+    if (scrollState.canScrollBackward) {
+      Box(
+        modifier =
+          Modifier.fillMaxWidth()
+            .height(10.dp)
+            .align(Alignment.TopCenter)
+            .background(Brush.verticalGradient(listOf(fadeColor, Color.Transparent))),
+      )
+    }
+    if (scrollState.canScrollForward) {
+      Box(
+        modifier =
+          Modifier.fillMaxWidth()
+            .height(10.dp)
+            .align(Alignment.BottomCenter)
+            .background(Brush.verticalGradient(listOf(Color.Transparent, fadeColor))),
+      )
+    }
+  }
+}
+
 @Composable
 private fun LiveTranslateUtteranceCard(
   card: LiveTranslateUtteranceCardData,
   uiState: LiveTranslateUiState,
   hasLiveSpeech: Boolean,
+  availableViewportHeight: Dp,
   onReplayTurns: (List<LiveTranslateTurn>) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
-  var isExpanded by remember(card.cardId) { mutableStateOf(true) }
+  var isExpanded by rememberSaveable(card.cardId) { mutableStateOf(false) }
+  val sourceScrollState = rememberScrollState()
+  val translationScrollState = rememberScrollState()
 
   val finishedParts =
     buildList {
@@ -1074,24 +1275,6 @@ private fun LiveTranslateUtteranceCard(
       status = uiState.silenceEndpointStatus,
     )
 
-  val waitingLabel = stringResource(R.string.livetranslate_status_listening)
-  val annotatedSourceText =
-    remember(
-      finishedSourceText,
-      interimSourceText,
-      endpointPhase,
-      uiState.silenceEndpointStatus.remainingMs,
-      waitingLabel,
-    ) {
-      buildLiveTranslateSourceAnnotatedText(
-        finishedSourceText = finishedSourceText,
-        interimSourceText = interimSourceText,
-        endpointPhase = endpointPhase,
-        remainingMs = uiState.silenceEndpointStatus.remainingMs,
-        waitingLabel = waitingLabel,
-      )
-    }
-
   val speakableTurns = remember(card.turns) { card.turns.filter { it.translatedText.isNotBlank() } }
   val speakableIds = remember(speakableTurns) { speakableTurns.map { it.id }.toSet() }
   val isPlayingTts =
@@ -1118,6 +1301,29 @@ private fun LiveTranslateUtteranceCard(
   val showTranslationLoading =
     showTranslationSection &&
       (showAsrIndicator || card.turns.any { it.isTranslating })
+
+  val finishedSourceColor =
+    if (showTranslationSection) LIVE_TRANSLATE_SOURCE_SOFT else LIVE_TRANSLATE_WHITE
+  val waitingLabel = stringResource(R.string.livetranslate_status_listening)
+  val annotatedSourceText =
+    remember(
+      finishedSourceText,
+      interimSourceText,
+      endpointPhase,
+      uiState.silenceEndpointStatus.remainingMs,
+      waitingLabel,
+      finishedSourceColor,
+    ) {
+      buildLiveTranslateSourceAnnotatedText(
+        finishedSourceText = finishedSourceText,
+        interimSourceText = interimSourceText,
+        endpointPhase = endpointPhase,
+        remainingMs = uiState.silenceEndpointStatus.remainingMs,
+        waitingLabel = waitingLabel,
+        finishedTextColor = finishedSourceColor,
+      )
+    }
+
   val translatingPlaceholder = stringResource(R.string.livetranslate_status_translating)
   val annotatedTranslationText =
     remember(combinedTranslation, showTranslationLoading, translatingPlaceholder) {
@@ -1127,6 +1333,55 @@ private fun LiveTranslateUtteranceCard(
         translatingPlaceholder = translatingPlaceholder,
       )
     }
+
+  val sourceFontSize = if (showTranslationSection) 16.sp else 22.sp
+  val sourceLineHeight = if (showTranslationSection) 22.sp else 30.sp
+  val density = LocalDensity.current
+  val heightSpec =
+    remember(availableViewportHeight, sourceLineHeight, density.density, density.fontScale) {
+      with(density) {
+        computeLiveTranslateCardHeightSpec(
+          availableViewportHeightDp = availableViewportHeight.value,
+          sourceLineHeightPx = sourceLineHeight.toPx(),
+          density = density.density,
+        )
+      }
+    }
+  val sourceFoldedMaxHeight =
+    if (showTranslationSection) {
+      heightSpec.sourceFourLineMaxHeightDp.dp
+    } else {
+      heightSpec.transcribeMaxHeightDp.dp
+    }
+  val translationFoldedMaxHeight = heightSpec.translationMaxHeightDp.dp
+
+  val latestSourceText by rememberUpdatedState(annotatedSourceText.text)
+  val latestTranslationText by rememberUpdatedState(annotatedTranslationText.text)
+
+  LaunchedEffect(card.cardId, isExpanded, showTranslationSection) {
+    if (isExpanded) return@LaunchedEffect
+    snapshotFlow {
+      Triple(latestSourceText, latestTranslationText, sourceScrollState.maxValue)
+    }
+      .distinctUntilChanged()
+      .collect { (_, _, _) ->
+        sourceScrollState.scrollToEndSmoothly()
+      }
+  }
+
+  LaunchedEffect(card.cardId, isExpanded, showTranslationSection) {
+    if (isExpanded || !showTranslationSection) return@LaunchedEffect
+    snapshotFlow {
+      latestTranslationText to translationScrollState.maxValue
+    }
+      .distinctUntilChanged()
+      .collect { (_, _) ->
+        translationScrollState.scrollToEndSmoothly()
+      }
+  }
+
+  val canExpandOrCollapse =
+    isExpanded || sourceScrollState.maxValue > 0 || translationScrollState.maxValue > 0
 
   Surface(
     color = LIVE_TRANSLATE_CARD_SURFACE,
@@ -1138,10 +1393,10 @@ private fun LiveTranslateUtteranceCard(
           if (card.isLiveActive) LIVE_TRANSLATE_ACCENT.copy(alpha = 0.45f)
           else LIVE_TRANSLATE_DIVIDER,
       ),
-    modifier = Modifier.fillMaxWidth(),
+    modifier = modifier.fillMaxWidth(),
   ) {
     Column(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1184,57 +1439,73 @@ private fun LiveTranslateUtteranceCard(
               )
             }
           }
-          Spacer(modifier = Modifier.width(6.dp))
         }
-        Surface(
-          onClick = { isExpanded = !isExpanded },
-          shape = CircleShape,
-          color = LIVE_TRANSLATE_CHIP_BG,
-          modifier = Modifier.size(34.dp),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector =
-                if (isExpanded) Icons.Rounded.KeyboardArrowUp
-                else Icons.Rounded.KeyboardArrowDown,
-              contentDescription = expandCd,
-              tint = LIVE_TRANSLATE_WHITE,
-              modifier = Modifier.size(20.dp),
-            )
+        if (canExpandOrCollapse) {
+          if (showTranslationSection) {
+            Spacer(modifier = Modifier.width(6.dp))
+          }
+          Surface(
+            onClick = { isExpanded = !isExpanded },
+            shape = CircleShape,
+            color = LIVE_TRANSLATE_CHIP_BG,
+            modifier = Modifier.size(34.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector =
+                  if (isExpanded) Icons.Rounded.KeyboardArrowUp
+                  else Icons.Rounded.KeyboardArrowDown,
+                contentDescription = expandCd,
+                tint = LIVE_TRANSLATE_WHITE,
+                modifier = Modifier.size(20.dp),
+              )
+            }
           }
         }
       }
 
       if (annotatedSourceText.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        SelectableOrStreamingText(
-          text = annotatedSourceText,
-          inlineContent = inlineContent,
-          disableSelection = showAsrIndicator,
-          fontSize = if (showTranslationSection) 18.sp else 21.sp,
-          lineHeight = if (showTranslationSection) 25.sp else 29.sp,
-          color = LIVE_TRANSLATE_WHITE,
-          maxLines = if (isExpanded) Int.MAX_VALUE else 4,
-          overflow = TextOverflow.Ellipsis,
-        )
+        ScrollableFoldedTextBox(
+          scrollState = sourceScrollState,
+          isFolded = !isExpanded,
+          maxHeight = sourceFoldedMaxHeight,
+          fadeColor = LIVE_TRANSLATE_CARD_SURFACE,
+        ) {
+          SelectableOrStreamingText(
+            text = annotatedSourceText,
+            inlineContent = inlineContent,
+            disableSelection = showAsrIndicator,
+            fontSize = sourceFontSize,
+            lineHeight = sourceLineHeight,
+            color = finishedSourceColor,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
       }
 
       if (showTranslationSection && annotatedTranslationText.isNotEmpty()) {
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         HorizontalDivider(color = LIVE_TRANSLATE_DIVIDER, thickness = 1.dp)
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        SelectableOrStreamingText(
-          text = annotatedTranslationText,
-          inlineContent = inlineContent,
-          disableSelection = showTranslationLoading,
-          fontSize = 22.sp,
-          lineHeight = 30.sp,
-          color = LIVE_TRANSLATE_WHITE,
-          maxLines = if (isExpanded) Int.MAX_VALUE else 4,
-          overflow = TextOverflow.Ellipsis,
-        )
+        ScrollableFoldedTextBox(
+          scrollState = translationScrollState,
+          isFolded = !isExpanded,
+          maxHeight = translationFoldedMaxHeight,
+          fadeColor = LIVE_TRANSLATE_CARD_SURFACE,
+        ) {
+          SelectableOrStreamingText(
+            text = annotatedTranslationText,
+            inlineContent = inlineContent,
+            disableSelection = showTranslationLoading,
+            fontSize = 23.sp,
+            lineHeight = 31.sp,
+            color = LIVE_TRANSLATE_WHITE,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
       }
     }
   }
@@ -1246,9 +1517,10 @@ internal fun buildLiveTranslateSourceAnnotatedText(
   endpointPhase: LiveSpeechEndpointUiPhase,
   remainingMs: Long,
   waitingLabel: String,
+  finishedTextColor: Color = LIVE_TRANSLATE_WHITE,
 ): AnnotatedString = buildAnnotatedString {
   if (finishedSourceText.isNotEmpty()) {
-    withStyle(SpanStyle(color = LIVE_TRANSLATE_WHITE)) {
+    withStyle(SpanStyle(color = finishedTextColor)) {
       append(finishedSourceText)
     }
   }
@@ -1311,100 +1583,6 @@ private fun TopLanguagePillButton(
       color = if (highlighted) LIVE_TRANSLATE_ACCENT else LIVE_TRANSLATE_WHITE,
       modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
     )
-  }
-}
-
-@Composable
-private fun LiveTranslateTurnCard(
-  turn: LiveTranslateTurn,
-  isPlayingTts: Boolean,
-  onReplayClick: () -> Unit,
-  onToggleExpand: () -> Unit,
-) {
-  val replayCd =
-    stringResource(
-      if (isPlayingTts) R.string.livetranslate_stop_playback_cd
-      else R.string.livetranslate_replay_cd
-    )
-  val expandCd = stringResource(R.string.livetranslate_expand_cd)
-
-  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-      Text(
-        text =
-          if (turn.isTranscriptionOnly && turn.translatedText.isBlank()) {
-            stringResource(
-              R.string.livetranslate_transcribe_header,
-              getLanguageName(turn.sourceLanguage),
-            )
-          } else {
-            "${getLanguageName(turn.sourceLanguage)} \u2192 ${getLanguageName(turn.targetLanguage)}"
-          },
-        style = MaterialTheme.typography.titleSmall,
-        color = LIVE_TRANSLATE_MUTED,
-        modifier = Modifier.weight(1f),
-      )
-      if (!turn.isTranscriptionOnly || turn.translatedText.isNotBlank()) {
-        IconButton(
-          onClick = onReplayClick,
-          enabled = turn.translatedText.isNotBlank(),
-          modifier = Modifier.size(36.dp),
-        ) {
-          Icon(
-            imageVector =
-              if (isPlayingTts) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
-            contentDescription = replayCd,
-            tint = if (isPlayingTts) LIVE_TRANSLATE_ACCENT else LIVE_TRANSLATE_MUTED,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
-      IconButton(onClick = onToggleExpand, modifier = Modifier.size(36.dp)) {
-        Icon(
-          imageVector =
-            if (turn.isExpanded) Icons.Rounded.KeyboardArrowUp
-            else Icons.Rounded.KeyboardArrowDown,
-          contentDescription = expandCd,
-          tint = LIVE_TRANSLATE_MUTED,
-          modifier = Modifier.size(22.dp),
-        )
-      }
-    }
-
-    Spacer(modifier = Modifier.height(6.dp))
-
-    SelectionContainer {
-      Text(
-        text = turn.sourceText,
-        fontSize = 19.sp,
-        lineHeight = 26.sp,
-        color = LIVE_TRANSLATE_WHITE,
-        maxLines = if (turn.isExpanded) Int.MAX_VALUE else 4,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
-
-    if (turn.isTranslating && turn.translatedText.isBlank()) {
-      Spacer(modifier = Modifier.height(10.dp))
-      Text(
-        text = stringResource(R.string.livetranslate_status_translating),
-        fontSize = 22.sp,
-        fontStyle = FontStyle.Italic,
-        color = LIVE_TRANSLATE_GREY,
-      )
-    } else if (turn.translatedText.isNotBlank()) {
-      Spacer(modifier = Modifier.height(10.dp))
-      SelectionContainer {
-        Text(
-          text = turn.translatedText,
-          fontSize = 24.sp,
-          lineHeight = 32.sp,
-          color = LIVE_TRANSLATE_WHITE,
-          maxLines = if (turn.isExpanded) Int.MAX_VALUE else 4,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-    }
   }
 }
 
