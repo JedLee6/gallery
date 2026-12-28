@@ -658,4 +658,125 @@ class OnnxAsrEnginesTest {
       ),
     )
   }
+
+  @Test
+  fun cohereOnnxTranscriber_sharedEncoderDualDecoderProbesAndLocksWinnerByPureLogProb() {
+    val vocab =
+      OnnxAsrVocab.parse(
+        """
+        ▁ 0
+        <|startofcontext|> 1
+        <|startoftranscript|> 2
+        <|endoftext|> 3
+        <|pnc|> 4
+        <|verbatim|> 5
+        <|unklang|> 6
+        <|en|> 7
+        <|de|> 8
+        <|nospeech|> 9
+        ▁Hallo 10
+        ▁Ich 11
+        ▁bin 12
+        ▁Softwareentwickler 13
+        ▁heute 14
+        ▁Each 15
+        ▁bean 16
+        ▁soft 17
+        ▁way 18
+        """.trimIndent()
+      )
+    var dualCalls = 0
+    var singleCalls = 0
+    val singlePrompts = ArrayList<LongArray>()
+    val fakeBackend =
+      object : CohereOnnxBackend {
+        override fun supportsDualPromptScoring(): Boolean = true
+
+        override fun transcribe(
+          features: NemoMelFeatures,
+          promptIds: LongArray,
+          eosTokenId: Int,
+          noSpeechTokenId: Int?,
+        ): List<Int> {
+          singleCalls++
+          singlePrompts.add(promptIds.copyOf())
+          return listOf(11, 12, 13, 14) // "Ich bin Softwareentwickler heute"
+        }
+
+        override fun transcribeMultiplePrompts(
+          features: NemoMelFeatures,
+          promptIdsList: List<LongArray>,
+          eosTokenId: Int,
+          noSpeechTokenId: Int?,
+        ): List<com.google.ai.edge.gallery.services.asr.onnx.CohereDecodeResult> {
+          dualCalls++
+          assertEquals(2, promptIdsList.size)
+          return promptIdsList.map { prompt ->
+            val isGerman = prompt.last() == 8L
+            if (dualCalls == 1) {
+              // First interim (600 ms): identical cognate "Hallo" on both branches -> must NOT lock yet.
+              com.google.ai.edge.gallery.services.asr.onnx.CohereDecodeResult(
+                tokenIds = listOf(10),
+                tokenLogProbs = doubleArrayOf(if (isGerman) -0.25 else -0.45),
+              )
+            } else if (isGerman) {
+              // Second interim (~1.5 s): high-confidence German hypothesis.
+              com.google.ai.edge.gallery.services.asr.onnx.CohereDecodeResult(
+                tokenIds = listOf(11, 12, 13, 14),
+                tokenLogProbs = doubleArrayOf(-0.04, -0.05, -0.06, -0.05),
+              )
+            } else {
+              // Diffuse English hypothesis.
+              com.google.ai.edge.gallery.services.asr.onnx.CohereDecodeResult(
+                tokenIds = listOf(15, 16, 17, 18),
+                tokenLogProbs = doubleArrayOf(-0.65, -0.70, -0.60, -0.65),
+              )
+            }
+          }
+        }
+
+        override fun close() {}
+      }
+
+    var fakeNowMs = 0L
+    val transcriber =
+      CohereOnnxAudioTranscriber(
+        backend = fakeBackend,
+        vocab = vocab,
+        initialLanguageCode = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE,
+        monotonicClockMs = { fakeNowMs },
+      )
+    transcriber.setCandidateLanguageCodes(listOf("en-US", "de-DE"))
+
+    val speech = modulatedSpeechLikeWave(40_000)
+
+    // Pass 1 (600 ms): identical cognate "Hallo" -> probes both, emits interim, does NOT lock yet.
+    val interim1 = transcriber.transcribe(speech.copyOfRange(0, 9_600), endOfStream = false)
+    assertEquals("Hallo", interim1.segments().single().transcript())
+    assertEquals(1, dualCalls)
+    assertEquals(0, singleCalls)
+    assertEquals(null, transcriber.latestDetectedLanguage())
+
+    // Pass 2 (+800 ms -> 1.4 s): German wins with clear log-prob margin -> locks de-DE.
+    val interim2 = transcriber.transcribe(speech.copyOfRange(9_600, 22_400), endOfStream = false)
+    assertEquals("Ich bin Softwareentwickler heute", interim2.segments().single().transcript())
+    assertEquals(2, dualCalls)
+    assertEquals(0, singleCalls)
+    assertEquals("de", transcriber.latestDetectedLanguage()?.languageCode)
+    assertTrue((transcriber.latestDetectedLanguage()?.confidence ?: 0f) >= 0.65f)
+
+    // Final pass: reuses locked de-DE with single-decoder path only (no more dual probing).
+    val finalOut = transcriber.transcribe(speech.copyOfRange(22_400, 32_000), endOfStream = true)
+    assertEquals("Ich bin Softwareentwickler heute", finalOut.segments().single().transcript())
+    assertTrue(finalOut.segments().single().isFinal())
+    assertEquals(2, dualCalls)
+    assertEquals(1, singleCalls)
+    assertEquals(8L, singlePrompts.single().last()) // <|de|>
+    assertEquals("de", transcriber.latestDetectedLanguage()?.languageCode)
+
+    // Verify Cohere computeTokenLogProb numerical accuracy.
+    val sharpLogits = floatArrayOf(-10f, 10f, -10f)
+    val lp = CohereOnnxAudioTranscriber.computeTokenLogProb(sharpLogits, 0, 3, 1)
+    assertTrue(lp <= 0.0 && lp > -0.001)
+  }
 }

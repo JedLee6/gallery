@@ -90,6 +90,9 @@ internal abstract class OnnxBufferedAudioTranscriber(
 
   override fun transcribe(audioSamples: FloatArray, endOfStream: Boolean): AudioTranscriberResult {
     if (closed) return emptyResult()
+    if (bufferedCount == 0 && !hasEmittedInterimInStream && audioSamples.isNotEmpty()) {
+      onUtteranceStart()
+    }
     if (audioSamples.isNotEmpty()) {
       appendSamples(audioSamples)
       samplesSinceLastDecode += audioSamples.size
@@ -139,13 +142,18 @@ internal abstract class OnnxBufferedAudioTranscriber(
   override fun finishStream(): AudioTranscriberResult {
     if (closed || bufferedCount == 0) {
       resetStreamState()
+      onUtteranceReset(clearCompletedDetection = false)
       return emptyResult()
     }
     val segmentSamples = bufferedSamples.copyOf(bufferedCount)
     val prevCommittedTail = committedSeamTailWords
     resetStreamState()
 
-    val decoded = decodeWindowIfSpeech(segmentSamples) ?: return emptyResult()
+    val decoded = decodeWindowIfSpeech(segmentSamples, isFinal = true)
+    onUtteranceReset(clearCompletedDetection = false)
+    if (decoded == null) {
+      return emptyResult()
+    }
     val rawWords = splitWords(decoded.text)
     val finalWords = stripOverlapWords(prevCommittedTail, rawWords)
     val finalText = finalWords.joinToString(" ").trim()
@@ -160,19 +168,32 @@ internal abstract class OnnxBufferedAudioTranscriber(
 
   override fun discardStream(): AudioTranscriberResult? {
     resetStreamState()
+    onUtteranceReset(clearCompletedDetection = true)
     return null
   }
 
   override fun prewarm() {
     resetStreamState()
+    onUtteranceReset(clearCompletedDetection = true)
   }
 
   override fun close() {
     if (closed) return
     closed = true
     resetStreamState()
+    onUtteranceReset(clearCompletedDetection = true)
     closeBackend()
   }
+
+  protected open fun onUtteranceStart() {}
+
+  protected open fun onUtteranceReset(clearCompletedDetection: Boolean) {}
+
+  protected open fun transcribeSegment(
+    samples: FloatArray,
+    languageCode: String,
+    isFinal: Boolean,
+  ): String = transcribeSegment(samples, languageCode)
 
   protected abstract fun transcribeSegment(samples: FloatArray, languageCode: String): String
 
@@ -181,7 +202,7 @@ internal abstract class OnnxBufferedAudioTranscriber(
   private fun runInterimPass(): AudioTranscriberResult {
     val segmentSamples = bufferedSamples.copyOf(bufferedCount)
     samplesSinceLastDecode = 0
-    val decoded = decodeWindowIfSpeech(segmentSamples) ?: return emptyResult()
+    val decoded = decodeWindowIfSpeech(segmentSamples, isFinal = false) ?: return emptyResult()
     lastDecodeDurationMs = decoded.elapsedMs
     hasEmittedInterimInStream = true
 
@@ -204,7 +225,7 @@ internal abstract class OnnxBufferedAudioTranscriber(
     val previousWords = lastWindowNewWords
     val keepOverlap = interimConfig.seamOverlapSamples.coerceIn(0, (bufferedCount - 1).coerceAtLeast(0))
 
-    val decoded = decodeWindowIfSpeech(windowSamples)
+    val decoded = decodeWindowIfSpeech(windowSamples, isFinal = false)
     if (decoded != null) {
       lastDecodeDurationMs = decoded.elapsedMs
     }
@@ -266,14 +287,14 @@ internal abstract class OnnxBufferedAudioTranscriber(
 
   private data class DecodedWindow(val text: String, val elapsedMs: Long)
 
-  private fun decodeWindowIfSpeech(segmentSamples: FloatArray): DecodedWindow? {
+  private fun decodeWindowIfSpeech(segmentSamples: FloatArray, isFinal: Boolean): DecodedWindow? {
     if (!hasSufficientSignal(segmentSamples)) {
       return null
     }
     val startMs = monotonicClockMs()
     val transcript =
       try {
-        transcribeSegment(segmentSamples, forcedLanguageCode).trim()
+        transcribeSegment(segmentSamples, forcedLanguageCode, isFinal).trim()
       } catch (t: Throwable) {
         OnnxAsrRuntime.logE(
           "AGOnnxBufferedAsr",

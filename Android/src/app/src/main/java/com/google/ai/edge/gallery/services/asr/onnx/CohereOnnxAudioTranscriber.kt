@@ -23,12 +23,21 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.util.Log
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
+import com.google.ai.edge.gallery.services.asr.AsrDetectedLanguage
 import java.io.File
 import java.nio.FloatBuffer
+import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 
 private const val TAG = "AGCohereOnnxAsr"
+
+internal data class CohereDecodeResult(
+  val tokenIds: List<Int>,
+  val tokenLogProbs: DoubleArray,
+)
 
 internal interface CohereOnnxBackend : AutoCloseable {
   fun transcribe(
@@ -37,6 +46,24 @@ internal interface CohereOnnxBackend : AutoCloseable {
     eosTokenId: Int,
     noSpeechTokenId: Int?,
   ): List<Int>
+
+  /** Returns `true` when [transcribeMultiplePrompts] runs the encoder once and scores each prompt. */
+  fun supportsDualPromptScoring(): Boolean = false
+
+  /**
+   * Encodes [features] once and runs greedy decoding for each prompt in [promptIdsList], returning
+   * per-token log-probabilities alongside emitted token IDs.
+   */
+  fun transcribeMultiplePrompts(
+    features: NemoMelFeatures,
+    promptIdsList: List<LongArray>,
+    eosTokenId: Int,
+    noSpeechTokenId: Int?,
+  ): List<CohereDecodeResult> =
+    promptIdsList.map { promptIds ->
+      val ids = transcribe(features, promptIds, eosTokenId, noSpeechTokenId)
+      CohereDecodeResult(ids, DoubleArray(ids.size) { 0.0 })
+    }
 }
 
 /**
@@ -100,37 +127,58 @@ private class OrtCohereBackend(
     offsetInfo = OnnxAsrRuntime.tensorInfo(decoder, decOffsetName)
   }
 
+  override fun supportsDualPromptScoring(): Boolean = true
+
   override fun transcribe(
     features: NemoMelFeatures,
     promptIds: LongArray,
     eosTokenId: Int,
     noSpeechTokenId: Int?,
-  ): List<Int> {
+  ): List<Int> =
+    transcribeMultiplePrompts(
+        features = features,
+        promptIdsList = listOf(promptIds),
+        eosTokenId = eosTokenId,
+        noSpeechTokenId = noSpeechTokenId,
+      )
+      .first()
+      .tokenIds
+
+  override fun transcribeMultiplePrompts(
+    features: NemoMelFeatures,
+    promptIdsList: List<LongArray>,
+    eosTokenId: Int,
+    noSpeechTokenId: Int?,
+  ): List<CohereDecodeResult> {
+    if (promptIdsList.isEmpty()) return emptyList()
     val melShape = longArrayOf(1L, features.nMels.toLong(), features.numFrames.toLong())
     OnnxTensor.createTensor(env, FloatBuffer.wrap(features.data), melShape).use { melTensor ->
+      // Run the language-agnostic encoder once and reuse cross-attention KV for all prompts.
       encoder.run(mapOf(encoderInputName to melTensor)).use { encOut ->
         val crossK = encOut.get(encoderCrossKName).get() as OnnxTensor
         val crossV = encOut.get(encoderCrossVName).get() as OnnxTensor
-        return decodeGreedy(
-          crossK = crossK,
-          crossV = crossV,
-          promptIds = promptIds,
-          eosTokenId = eosTokenId,
-          noSpeechTokenId = noSpeechTokenId,
-          numFeatureFrames = features.validFrames,
-        )
+        return promptIdsList.map { promptIds ->
+          decodeGreedyWithScores(
+            crossK = crossK,
+            crossV = crossV,
+            promptIds = promptIds,
+            eosTokenId = eosTokenId,
+            noSpeechTokenId = noSpeechTokenId,
+            numFeatureFrames = features.validFrames,
+          )
+        }
       }
     }
   }
 
-  private fun decodeGreedy(
+  private fun decodeGreedyWithScores(
     crossK: OnnxTensor,
     crossV: OnnxTensor,
     promptIds: LongArray,
     eosTokenId: Int,
     noSpeechTokenId: Int?,
     numFeatureFrames: Int,
-  ): List<Int> {
+  ): CohereDecodeResult {
     val maxSteps =
       min(
         max(32, (numFeatureFrames * 12) / 100),
@@ -167,8 +215,11 @@ private class OrtCohereBackend(
       val firstLogits = OnnxAsrRuntime.readFloatArray(firstLogitsTensor)
       val firstOffset = OnnxAsrRuntime.lastTokenLogitOffset(firstLogits.size, vocabSize, firstShape)
       var nextToken = OnnxAsrRuntime.argmax(firstLogits, firstOffset, vocabSize)
+      var nextTokenLogProb =
+        CohereOnnxAudioTranscriber.computeTokenLogProb(firstLogits, firstOffset, vocabSize, nextToken)
 
       val outputIds = ArrayList<Int>(maxSteps)
+      val outputLogProbs = ArrayList<Double>(maxSteps)
       val singleShape = longArrayOf(1L, 1L)
       val singleToken = LongArray(1)
 
@@ -177,6 +228,7 @@ private class OrtCohereBackend(
           break
         }
         outputIds.add(nextToken)
+        outputLogProbs.add(nextTokenLogProb)
 
         singleToken[0] = nextToken.toLong()
         val prevResult = currentResult!!
@@ -204,14 +256,15 @@ private class OrtCohereBackend(
 
         val stepLogits =
           OnnxAsrRuntime.readFloatArray(nextResult.get(decLogitsOutName).get() as OnnxTensor)
-        nextToken =
-          OnnxAsrRuntime.argmax(
-            stepLogits,
-            OnnxAsrRuntime.lastTokenLogitOffset(stepLogits.size, vocabSize),
-            vocabSize,
-          )
+        val stepOffset = OnnxAsrRuntime.lastTokenLogitOffset(stepLogits.size, vocabSize)
+        nextToken = OnnxAsrRuntime.argmax(stepLogits, stepOffset, vocabSize)
+        nextTokenLogProb =
+          CohereOnnxAudioTranscriber.computeTokenLogProb(stepLogits, stepOffset, vocabSize, nextToken)
       }
-      return outputIds
+      return CohereDecodeResult(
+        tokenIds = outputIds,
+        tokenLogProbs = DoubleArray(outputLogProbs.size) { outputLogProbs[it] },
+      )
     } finally {
       runCatching { initialSelfK.close() }
       runCatching { initialSelfV.close() }
@@ -246,10 +299,61 @@ internal class CohereOnnxAudioTranscriber(
     monotonicClockMs = monotonicClockMs,
   ) {
 
+  private data class DualProbeCandidate(
+    val languageTag: String,
+    val baseLanguageCode: String,
+    val promptIds: LongArray,
+  )
+
+  private data class DualProbeEval(
+    val candidate: DualProbeCandidate,
+    val text: String,
+    val contentTokenCount: Int,
+    val avgLogProb: Double,
+    val combinedScore: Double,
+  )
+
   private val eosTokenId = vocab.tokenId("<|endoftext|>") ?: 3
   private val noSpeechTokenId = vocab.tokenId("<|nospeech|>")
 
-  override fun transcribeSegment(samples: FloatArray, languageCode: String): String {
+  @Volatile private var candidateLanguageCodes: List<String> = emptyList()
+  @Volatile private var activeDetectedLanguage: AsrDetectedLanguage? = null
+  @Volatile private var lastCompletedDetectedLanguage: AsrDetectedLanguage? = null
+  private var lockedProbeCandidate: DualProbeCandidate? = null
+
+  override fun setCandidateLanguageCodes(languageCodes: List<String>) {
+    val next = languageCodes.toList()
+    if (candidateLanguageCodes != next) {
+      candidateLanguageCodes = next
+      OnnxAsrRuntime.logI(TAG, "[LT-LID][Cohere] setCandidateLanguageCodes=$next")
+    }
+  }
+
+  override fun latestDetectedLanguage(): AsrDetectedLanguage? =
+    activeDetectedLanguage ?: lastCompletedDetectedLanguage
+
+  override fun onUtteranceStart() {
+    lockedProbeCandidate = null
+    activeDetectedLanguage = null
+    lastCompletedDetectedLanguage = null
+  }
+
+  override fun onUtteranceReset(clearCompletedDetection: Boolean) {
+    lockedProbeCandidate = null
+    activeDetectedLanguage = null
+    if (clearCompletedDetection) {
+      lastCompletedDetectedLanguage = null
+    }
+  }
+
+  override fun transcribeSegment(samples: FloatArray, languageCode: String): String =
+    transcribeSegment(samples = samples, languageCode = languageCode, isFinal = true)
+
+  override fun transcribeSegment(
+    samples: FloatArray,
+    languageCode: String,
+    isFinal: Boolean,
+  ): String {
     val features = melExtractor.extract(samples, includeTrailingFrame = false)
     if (features.maxAbsValue <= SILENCE_FEATURE_ABS_MAX) {
       OnnxAsrRuntime.logD(
@@ -258,6 +362,28 @@ internal class CohereOnnxAudioTranscriber(
       )
       return ""
     }
+
+    // Shared-encoder + dual-decoder pure log-prob probing when in auto mode with 2 candidates.
+    val dualCandidates = resolveDualProbeCandidates(languageCode)
+    if (dualCandidates != null) {
+      val locked = lockedProbeCandidate
+      if (locked != null) {
+        val tokenIds = backend.transcribe(features, locked.promptIds, eosTokenId, noSpeechTokenId)
+        val text = vocab.decode(tokenIds, stripSpaceBeforePunctuation = false)
+        OnnxAsrRuntime.logI(
+          TAG,
+          "[LT-LID][Cohere] LOCKED_SINGLE isFinal=$isFinal lang=${locked.languageTag} samples=${samples.size} text=\"${text.take(80)}\"",
+        )
+        return text
+      }
+      return runSharedEncoderDualDecoderProbe(
+        features = features,
+        samplesCount = samples.size,
+        candidates = dualCandidates,
+        isFinal = isFinal,
+      )
+    }
+
     val promptIds = buildPromptIds(vocab, languageCode)
     val tokenIds = backend.transcribe(features, promptIds, eosTokenId, noSpeechTokenId)
     val text = vocab.decode(tokenIds, stripSpaceBeforePunctuation = false)
@@ -268,6 +394,180 @@ internal class CohereOnnxAudioTranscriber(
     return text
   }
 
+  private fun runSharedEncoderDualDecoderProbe(
+    features: NemoMelFeatures,
+    samplesCount: Int,
+    candidates: Pair<DualProbeCandidate, DualProbeCandidate>,
+    isFinal: Boolean,
+  ): String {
+    val (c0, c1) = candidates
+    val results =
+      backend.transcribeMultiplePrompts(
+        features = features,
+        promptIdsList = listOf(c0.promptIds, c1.promptIds),
+        eosTokenId = eosTokenId,
+        noSpeechTokenId = noSpeechTokenId,
+      )
+    if (results.size < 2) return ""
+
+    val (text0, tokCount0, avgLp0) = scoreDecodeResult(results[0])
+    val (text1, tokCount1, avgLp1) = scoreDecodeResult(results[1])
+
+    if (tokCount0 == 0 && tokCount1 == 0) {
+      OnnxAsrRuntime.logI(
+        TAG,
+        "[LT-LID][Cohere] DUAL_PROBE_RUN isFinal=$isFinal samples=$samplesCount (leading silence/empty, waiting)",
+      )
+      return ""
+    }
+
+    val allowEmptyPenalty = isFinal || samplesCount >= DUAL_PROBE_LOCK_SAMPLES
+    val penalty0 = if (allowEmptyPenalty && tokCount0 == 0 && tokCount1 >= 3) -1.0 else 0.0
+    val penalty1 = if (allowEmptyPenalty && tokCount1 == 0 && tokCount0 >= 3) -1.0 else 0.0
+
+    val eval0 =
+      DualProbeEval(
+        candidate = c0,
+        text = text0,
+        contentTokenCount = tokCount0,
+        avgLogProb = avgLp0,
+        combinedScore = avgLp0 + penalty0,
+      )
+    val eval1 =
+      DualProbeEval(
+        candidate = c1,
+        text = text1,
+        contentTokenCount = tokCount1,
+        avgLogProb = avgLp1,
+        combinedScore = avgLp1 + penalty1,
+      )
+
+    val best = if (eval0.combinedScore >= eval1.combinedScore) eval0 else eval1
+    val other = if (best === eval0) eval1 else eval0
+    val rawMargin = (best.combinedScore - other.combinedScore).coerceAtLeast(0.0)
+    val bothHaveTokens = eval0.contentTokenCount > 0 && eval1.contentTokenCount > 0
+    val bothActive =
+      eval0.contentTokenCount >= DUAL_PROBE_MIN_TOKENS_OTHER_BRANCH &&
+        eval1.contentTokenCount >= DUAL_PROBE_MIN_TOKENS_OTHER_BRANCH
+    val norm0 = normalizeProbeText(eval0.text)
+    val norm1 = normalizeProbeText(eval1.text)
+    val textsIdentical = norm0.isNotEmpty() && norm0 == norm1
+    val winnerNonWsChars = nonWhitespaceLength(best.text)
+
+    val canEarlyLock =
+      bothActive &&
+        !textsIdentical &&
+        best.contentTokenCount >= DUAL_PROBE_MIN_TOKENS_FOR_EARLY_LOCK &&
+        winnerNonWsChars >= DUAL_PROBE_MIN_CHARS_FOR_EARLY_LOCK &&
+        rawMargin >= DUAL_PROBE_EARLY_LOCK_MARGIN
+    val reachedTargetDuration = samplesCount >= DUAL_PROBE_LOCK_SAMPLES
+    val reachedHardDuration = samplesCount >= DUAL_PROBE_HARD_LOCK_SAMPLES
+    val isAmbiguous = rawMargin < DUAL_PROBE_AMBIGUOUS_MARGIN || textsIdentical || !bothActive
+    val shouldLock =
+      isFinal || canEarlyLock || (reachedTargetDuration && !isAmbiguous) || reachedHardDuration
+
+    val effectiveMargin = if (bothHaveTokens) rawMargin else rawMargin.coerceAtMost(0.55)
+    val calibratedConfidence =
+      (1.0 / (1.0 + exp(-effectiveMargin * 3.5))).toFloat().coerceIn(0.55f, 0.99f)
+
+    if (shouldLock) {
+      lockedProbeCandidate = best.candidate
+      val detected =
+        AsrDetectedLanguage(
+          languageCode = best.candidate.baseLanguageCode,
+          confidence = calibratedConfidence,
+        )
+      activeDetectedLanguage = detected
+      lastCompletedDetectedLanguage = detected
+      val reason =
+        when {
+          isFinal -> "END_OF_STREAM"
+          canEarlyLock && !reachedTargetDuration -> "EARLY_STOP"
+          reachedHardDuration && isAmbiguous -> "DEADLINE_EXTENDED"
+          else -> "DEADLINE_2S"
+        }
+      OnnxAsrRuntime.logI(
+        TAG,
+        "[LT-LID][Cohere] DUAL_PROBE_LOCKED reason=$reason samples=$samplesCount " +
+          "winner=${best.candidate.languageTag}(conf=${formatConf(calibratedConfidence)}, margin=${formatScore(rawMargin)}) " +
+          "terminatedLoser=${other.candidate.languageTag} | " +
+          "${formatEval(eval0)} vs ${formatEval(eval1)}",
+      )
+    } else {
+      OnnxAsrRuntime.logI(
+        TAG,
+        "[LT-LID][Cohere] DUAL_PROBE_RUN isFinal=false samples=$samplesCount margin=${formatScore(rawMargin)} " +
+          "bothActive=$bothActive identical=$textsIdentical (continuing) | " +
+          "${formatEval(eval0)} vs ${formatEval(eval1)}",
+      )
+    }
+    return best.text
+  }
+
+  private fun scoreDecodeResult(result: CohereDecodeResult): Triple<String, Int, Double> {
+    var logProbSum = 0.0
+    var contentCount = 0
+    val n = min(result.tokenIds.size, result.tokenLogProbs.size)
+    for (i in 0 until n) {
+      val tok = result.tokenIds[i]
+      if (!vocab.isSpecialToken(tok)) {
+        val lp = result.tokenLogProbs[i]
+        if (lp.isFinite()) {
+          logProbSum += lp
+          contentCount++
+        }
+      }
+    }
+    val avgLp = if (contentCount > 0) logProbSum / contentCount else EMPTY_BRANCH_AVG_LOG_PROB
+    val text = vocab.decode(result.tokenIds, stripSpaceBeforePunctuation = false)
+    return Triple(text, contentCount, avgLp)
+  }
+
+  private fun resolveDualProbeCandidates(
+    languageCode: String,
+  ): Pair<DualProbeCandidate, DualProbeCandidate>? {
+    if (!AsrDefaults.isAutoDetectLanguageCode(languageCode)) return null
+    if (!backend.supportsDualPromptScoring()) return null
+    val rawCandidates = candidateLanguageCodes
+    if (rawCandidates.size < 2) return null
+
+    val resolved = ArrayList<DualProbeCandidate>(2)
+    val seenBases = HashSet<String>(4)
+    for (raw in rawCandidates) {
+      val iso = OnnxAsrRuntime.normalizeIso639_1(raw) ?: continue
+      if (iso in seenBases) continue
+      if (vocab.tokenId("<|$iso|>") == null) continue
+      seenBases.add(iso)
+      resolved.add(
+        DualProbeCandidate(
+          languageTag = raw,
+          baseLanguageCode = iso,
+          promptIds = buildPromptIds(vocab, raw),
+        )
+      )
+      if (resolved.size == 2) break
+    }
+    return if (resolved.size == 2) resolved[0] to resolved[1] else null
+  }
+
+  private fun normalizeProbeText(text: String): String =
+    text.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+
+  private fun nonWhitespaceLength(text: String): Int {
+    var count = 0
+    for (ch in text) {
+      if (!ch.isWhitespace()) count++
+    }
+    return count
+  }
+
+  private fun formatConf(confidence: Float): String = String.format(Locale.US, "%.3f", confidence)
+
+  private fun formatScore(value: Double): String = String.format(Locale.US, "%.3f", value)
+
+  private fun formatEval(eval: DualProbeEval): String =
+    "${eval.candidate.languageTag}(tok=${eval.contentTokenCount}, avgLp=${formatScore(eval.avgLogProb)}, score=${formatScore(eval.combinedScore)}, text=\"${eval.text.take(40)}\")"
+
   override fun closeBackend() {
     backend.close()
   }
@@ -276,6 +576,43 @@ internal class CohereOnnxAudioTranscriber(
     // Cohere v2 can hallucinate non-English text on digital silence; skip decoding below threshold.
     internal const val SILENCE_FEATURE_ABS_MAX = 1.0f
     internal const val DEFAULT_MAX_SEQ_LEN = 1024
+    private const val EMPTY_BRANCH_AVG_LOG_PROB = -10.0
+    private const val DUAL_PROBE_MIN_TOKENS_FOR_EARLY_LOCK = 4
+    private const val DUAL_PROBE_MIN_TOKENS_OTHER_BRANCH = 2
+    private const val DUAL_PROBE_MIN_CHARS_FOR_EARLY_LOCK = 8
+    private const val DUAL_PROBE_EARLY_LOCK_MARGIN = 0.25
+    private const val DUAL_PROBE_AMBIGUOUS_MARGIN = 0.15
+    private const val DUAL_PROBE_LOCK_SAMPLES = 32_000 // 2.0 s @ 16 kHz
+    private const val DUAL_PROBE_HARD_LOCK_SAMPLES = 48_000 // 3.0 s @ 16 kHz
+
+    internal fun computeTokenLogProb(
+      logits: FloatArray,
+      offset: Int,
+      vocabSize: Int,
+      tokenId: Int,
+    ): Double {
+      if (vocabSize <= 0 || tokenId < 0 || tokenId >= vocabSize) return EMPTY_BRANCH_AVG_LOG_PROB
+      val end = min(logits.size, offset + vocabSize)
+      val targetIdx = offset + tokenId
+      if (offset < 0 || targetIdx >= end) return EMPTY_BRANCH_AVG_LOG_PROB
+      val target = logits[targetIdx]
+      if (!target.isFinite()) return EMPTY_BRANCH_AVG_LOG_PROB
+      var maxLogit = Float.NEGATIVE_INFINITY
+      for (i in offset until end) {
+        val v = logits[i]
+        if (v.isFinite() && v > maxLogit) maxLogit = v
+      }
+      if (!maxLogit.isFinite()) return EMPTY_BRANCH_AVG_LOG_PROB
+      var sumExp = 0.0
+      for (i in offset until end) {
+        val v = logits[i]
+        if (v.isFinite()) {
+          sumExp += exp((v - maxLogit).toDouble())
+        }
+      }
+      if (sumExp <= 0.0) return EMPTY_BRANCH_AVG_LOG_PROB
+      return (target - maxLogit).toDouble() - ln(sumExp)
+    }
 
     /**
      * Resolves a 5D self KV cache tensor shape (`[layers, batch, kvHeads, maxSeqLen, headDim]`)
