@@ -549,4 +549,329 @@ class NemotronStreamingTfliteAudioTranscriberTest {
     val back = NemotronStreamingTfliteAudioTranscriber.halfBitsToFloat(bb.asShortBuffer().get())
     assertEquals(3.5f, back, 1e-3f)
   }
+
+  @Test
+  fun dualBranchForcedProbing_runsTwoKvCachesDecidesViaJointLogProbAndMlKitThenStreamsSingleBranch() {
+    val json =
+      """
+      {
+        "added_tokens": [
+          {"id": 0, "content": "<unk>", "special": true},
+          {"id": 10, "content": "<pad>", "special": true}
+        ],
+        "model": {
+          "type": "BPE",
+          "vocab": {
+            "<unk>": 0,
+            "▁Ich": 1,
+            "▁bin": 2,
+            "▁hier": 3,
+            "▁heute": 4,
+            "▁each": 5,
+            "▁bean": 6,
+            "▁hear": 7,
+            "<pad>": 10
+          }
+        }
+      }
+      """
+        .trimIndent()
+    val tokenizer = NemotronTokenizer.fromJson(json)
+
+    val dualBackend =
+      object : NemotronStreamingBackend {
+        override val firstChunkSamples: Int = 4_040
+        override val nextChunkSamples: Int = 5_520
+        override val firstMelFrames: Int = 25
+        override val nextMelFrames: Int = 32
+        override val chunkFrames: Int = 4
+        override val kvSlots: Int = 56
+        override val kvWindow: Int = 60
+        override val numPrompts: Int = 128
+        override val vocabSize: Int = 11
+        override val encDim: Int = 8
+        override val decStateSize: Int = 8
+        override val kCacheElems: Int = 4
+        override val vCacheElems: Int = 4
+        override val convCacheElems: Int = 4
+        override val preCache0Elems: Int = 4
+        override val preCache1Elems: Int = 4
+        override val preCache2Elems: Int = 4
+
+        private var curK = FloatArray(4)
+        private var curV = FloatArray(4)
+        private var curConv = FloatArray(4)
+        private var activePromptId = -1
+        private var activeChunkForPrompt = HashMap<Int, Int>()
+        private var emittedInFrame = false
+
+        val conformerPromptHistory = ArrayList<Int>()
+        val cacheContinuityErrors = ArrayList<String>()
+
+        override fun runMelFirst(pcm: FloatArray): FloatArray = FloatArray(firstMelFrames * 128)
+        override fun runMelNext(pcm: FloatArray): FloatArray = FloatArray(nextMelFrames * 128)
+        override fun runPreFirst(mel: FloatArray): NemotronPreResult =
+          NemotronPreResult(FloatArray(chunkFrames * 1024), FloatArray(4), FloatArray(4), FloatArray(4))
+        override fun runPreNext(
+          mel: FloatArray,
+          cache0: FloatArray,
+          cache1: FloatArray,
+          cache2: FloatArray,
+        ): NemotronPreResult =
+          NemotronPreResult(FloatArray(chunkFrames * 1024), FloatArray(4), FloatArray(4), FloatArray(4))
+
+        override fun resetConformerCaches() {
+          curK = FloatArray(4)
+          curV = FloatArray(4)
+          curConv = FloatArray(4)
+        }
+
+        override fun supportsConformerCacheSnapshotting(): Boolean = true
+
+        override fun snapshotConformerCaches(): NemotronConformerCacheSnapshot =
+          NemotronConformerCacheSnapshot(curK.copyOf(), curV.copyOf(), curConv.copyOf())
+
+        override fun restoreConformerCaches(snapshot: NemotronConformerCacheSnapshot) {
+          curK = snapshot.kCache.copyOf()
+          curV = snapshot.vCache.copyOf()
+          curConv = snapshot.convCache.copyOf()
+        }
+
+        override fun runConformerChunk(
+          embeds: FloatArray,
+          negMask: FloatArray,
+          oneHot: FloatArray,
+        ): FloatArray {
+          val promptId = oneHot.indexOfFirst { it > 0.5f }
+          val chunkForBranch = activeChunkForPrompt[promptId] ?: 0
+          // Verify KV cache matches this branch's previous chunk state (isolated per branch).
+          if (chunkForBranch > 0) {
+            if (curK[0] != promptId.toFloat() || curK[1] != chunkForBranch.toFloat()) {
+              cacheContinuityErrors.add(
+                "prompt=$promptId chunk=$chunkForBranch expected cache=[$promptId,$chunkForBranch] got=[${curK[0]},${curK[1]}]"
+              )
+            }
+          }
+          curK[0] = promptId.toFloat()
+          curK[1] = (chunkForBranch + 1).toFloat()
+          activeChunkForPrompt[promptId] = chunkForBranch + 1
+          activePromptId = promptId
+          conformerPromptHistory.add(promptId)
+
+          val out = FloatArray(chunkFrames * encDim)
+          for (f in 0 until chunkFrames) {
+            out[f * encDim] = promptId.toFloat()
+            out[f * encDim + 1] = chunkForBranch.toFloat()
+            out[f * encDim + 2] = f.toFloat()
+          }
+          return out
+        }
+
+        override fun runPredict(tokenId: Int, h: FloatArray, c: FloatArray): NemotronPredictResult =
+          NemotronPredictResult(FloatArray(encDim), h.copyOf(), c.copyOf())
+
+        override fun runJoint(decOut: FloatArray, encFrame: FloatArray): FloatArray {
+          val promptId = encFrame[0].toInt()
+          val chunkIdx = encFrame[1].toInt()
+          val frame = encFrame[2].toInt()
+          val logits = FloatArray(vocabSize) { -5f }
+          if (frame == 0 && !emittedInFrame) {
+            emittedInFrame = true
+            if (promptId == 9) {
+              // Forced German branch: sharp, high-confidence Joint logits.
+              val tok = when (chunkIdx) {
+                0 -> 1 // Ich
+                1 -> 2 // bin
+                2 -> 3 // hier
+                3 -> 4 // heute
+                else -> 10
+              }
+              logits[tok] = 10f
+            } else {
+              // Forced English branch: diffuse, uncertain Joint logits.
+              for (i in 0 until vocabSize) logits[i] = 1.0f
+              val tok = when (chunkIdx) {
+                0 -> 5 // each
+                1 -> 6 // bean
+                2 -> 7 // hear
+                else -> 10
+              }
+              logits[tok] = 1.4f
+            }
+          } else {
+            emittedInFrame = false
+            logits[10] = 10f // blank
+          }
+          return logits
+        }
+      }
+
+    val mlKitFake = NemotronTextLanguageIdentifier { text ->
+      when {
+        "Ich" in text -> mapOf("de" to 0.98f)
+        else -> mapOf("en" to 0.25f)
+      }
+    }
+
+    val transcriber =
+      NemotronStreamingTfliteAudioTranscriber(
+        backend = dualBackend,
+        tokenizer = tokenizer,
+        promptConfig = NemotronPromptConfig.default(),
+        textLanguageIdentifier = mlKitFake,
+        dualProbeMinChunks = 3,
+        dualProbeMaxChunks = 6,
+      )
+    transcriber.setLanguageCode(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE)
+    transcriber.setCandidateLanguageCodes(listOf("en-US", "de-DE"))
+
+    // 4 chunks worth of speech (~1.4s): chunks 0..2 probe both branches (6 conformer calls),
+    // early-stop locks de-DE (prompt 9) at chunk 3, then chunk 3 runs ONLY de-DE (1 conformer call).
+    val speechWave =
+      FloatArray(20_500) { i -> (0.25 * sin(2.0 * PI * 440.0 * i / 16_000.0)).toFloat() }
+    val interim = transcriber.transcribe(speechWave, endOfStream = false)
+    assertEquals("Ich bin hier heute", interim.segments().single().transcript())
+
+    // Zero KV cache cross-contamination between branches or after locking winner.
+    assertTrue("KV cache continuity errors: ${dualBackend.cacheContinuityErrors}", dualBackend.cacheContinuityErrors.isEmpty())
+
+    // Chunks 0, 1, 2 ran both prompt 0 (en-US) and prompt 9 (de-DE); chunk 3 ran ONLY prompt 9.
+    assertEquals(listOf(0, 9, 0, 9, 0, 9, 9), dualBackend.conformerPromptHistory)
+
+    val detected = transcriber.latestDetectedLanguage()
+    assertEquals("de", detected?.languageCode)
+    assertTrue((detected?.confidence ?: 0f) >= 0.65f)
+
+    val finalRes = transcriber.finishStream()
+    assertEquals("Ich bin hier heute", finalRes.segments().single().transcript())
+    assertTrue(finalRes.segments().single().isFinal)
+  }
+
+  @Test
+  fun dualBranchForcedProbing_worksForAnyLanguagePairAndCommitsAtEndOfStream() {
+    val json =
+      """
+      {
+        "added_tokens": [
+          {"id": 0, "content": "<unk>", "special": true},
+          {"id": 10, "content": "<pad>", "special": true}
+        ],
+        "model": {
+          "type": "BPE",
+          "vocab": {
+            "<unk>": 0,
+            "▁Bonjour": 1,
+            "▁こんにちは": 2,
+            "<pad>": 10
+          }
+        }
+      }
+      """
+        .trimIndent()
+    val tokenizer = NemotronTokenizer.fromJson(json)
+    val promptsSeen = ArrayList<Int>()
+
+    val backend =
+      object : NemotronStreamingBackend {
+        override val firstChunkSamples: Int = 4_040
+        override val nextChunkSamples: Int = 5_520
+        override val firstMelFrames: Int = 25
+        override val nextMelFrames: Int = 32
+        override val chunkFrames: Int = 4
+        override val kvSlots: Int = 56
+        override val kvWindow: Int = 60
+        override val numPrompts: Int = 128
+        override val vocabSize: Int = 11
+        override val encDim: Int = 8
+        override val decStateSize: Int = 8
+        override val kCacheElems: Int = 2
+        override val vCacheElems: Int = 2
+        override val convCacheElems: Int = 2
+        override val preCache0Elems: Int = 2
+        override val preCache1Elems: Int = 2
+        override val preCache2Elems: Int = 2
+
+        private var emitted = false
+
+        override fun runMelFirst(pcm: FloatArray): FloatArray = FloatArray(firstMelFrames * 128)
+        override fun runMelNext(pcm: FloatArray): FloatArray = FloatArray(nextMelFrames * 128)
+        override fun runPreFirst(mel: FloatArray): NemotronPreResult =
+          NemotronPreResult(FloatArray(chunkFrames * 1024), FloatArray(2), FloatArray(2), FloatArray(2))
+        override fun runPreNext(
+          mel: FloatArray,
+          cache0: FloatArray,
+          cache1: FloatArray,
+          cache2: FloatArray,
+        ): NemotronPreResult =
+          NemotronPreResult(FloatArray(chunkFrames * 1024), FloatArray(2), FloatArray(2), FloatArray(2))
+        override fun resetConformerCaches() {}
+        override fun supportsConformerCacheSnapshotting(): Boolean = true
+        override fun snapshotConformerCaches(): NemotronConformerCacheSnapshot =
+          NemotronConformerCacheSnapshot(FloatArray(2), FloatArray(2), FloatArray(2))
+        override fun restoreConformerCaches(snapshot: NemotronConformerCacheSnapshot) {}
+        override fun runConformerChunk(
+          embeds: FloatArray,
+          negMask: FloatArray,
+          oneHot: FloatArray,
+        ): FloatArray {
+          val promptId = oneHot.indexOfFirst { it > 0.5f }
+          promptsSeen.add(promptId)
+          val out = FloatArray(chunkFrames * encDim)
+          for (f in 0 until chunkFrames) {
+            out[f * encDim] = promptId.toFloat()
+            out[f * encDim + 1] = f.toFloat()
+          }
+          return out
+        }
+        override fun runPredict(tokenId: Int, h: FloatArray, c: FloatArray): NemotronPredictResult =
+          NemotronPredictResult(FloatArray(encDim), h.copyOf(), c.copyOf())
+        override fun runJoint(decOut: FloatArray, encFrame: FloatArray): FloatArray {
+          val promptId = encFrame[0].toInt()
+          val frame = encFrame[1].toInt()
+          val logits = FloatArray(vocabSize) { -5f }
+          if (frame == 0 && !emitted) {
+            emitted = true
+            if (promptId == 10) { // ja-JP
+              logits[2] = 9f
+            } else { // fr-FR (prompt 8)
+              for (i in 0 until vocabSize) logits[i] = 0f
+              logits[1] = 0.5f
+            }
+          } else {
+            emitted = false
+            logits[10] = 10f
+          }
+          return logits
+        }
+      }
+
+    val transcriber =
+      NemotronStreamingTfliteAudioTranscriber(
+        backend = backend,
+        tokenizer = tokenizer,
+        promptConfig = NemotronPromptConfig.default(),
+        textLanguageIdentifier = NemotronTextLanguageIdentifier { text ->
+          if ("こんにちは" in text) mapOf("ja" to 0.99f) else mapOf("fr" to 0.4f)
+        },
+        dualProbeMinChunks = 3,
+        dualProbeMaxChunks = 6,
+      )
+    transcriber.setLanguageCode(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE)
+    transcriber.setCandidateLanguageCodes(listOf("fr-FR", "ja-JP"))
+
+    // Short 1-chunk utterance: commits winner on finishStream() (END_OF_STREAM).
+    val shortWave =
+      FloatArray(4_500) { i -> (0.25 * sin(2.0 * PI * 440.0 * i / 16_000.0)).toFloat() }
+    transcriber.transcribe(shortWave, endOfStream = false)
+    val finalRes = transcriber.finishStream()
+
+    assertTrue(8 in promptsSeen && 10 in promptsSeen)
+    assertEquals("ja", transcriber.latestDetectedLanguage()?.languageCode)
+    assertTrue(finalRes.segments().single().transcript().contains("こんにちは"))
+
+    // Verify computeTokenLogProb numerical accuracy.
+    val sharp = floatArrayOf(-10f, 10f, -10f)
+    val lp = NemotronStreamingTfliteAudioTranscriber.computeTokenLogProb(sharp, 1)
+    assertTrue(lp <= 0.0 && lp > -0.001)
+  }
 }

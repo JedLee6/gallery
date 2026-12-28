@@ -24,12 +24,18 @@ import com.google.ai.edge.litert.TensorBuffer
 import com.google.gson.JsonParser
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult
 import com.google.mediapipe.tasks.core.Delegate
+import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
+import com.google.mlkit.nl.languageid.LanguageIdentifier
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.min
 import kotlin.math.sqrt
 import org.tensorflow.lite.DataType
@@ -147,6 +153,8 @@ internal class NemotronTokenizer(
     if (allowed.isEmpty()) return emptySet<Int>() to emptySet<Int>()
     return allowed to disallowed
   }
+
+  fun isSpecialToken(tokenId: Int): Boolean = tokenId == blankTokenId || tokenId in specialIds
 
   fun decode(tokenIds: List<Int>): String {
     if (tokenIds.isEmpty()) return ""
@@ -509,6 +517,12 @@ internal interface NemotronStreamingBackend : AutoCloseable {
 
   fun resetConformerCaches()
 
+  fun supportsConformerCacheSnapshotting(): Boolean = false
+
+  fun snapshotConformerCaches(): NemotronConformerCacheSnapshot? = null
+
+  fun restoreConformerCaches(snapshot: NemotronConformerCacheSnapshot) {}
+
   fun runConformerChunk(embeds: FloatArray, negMask: FloatArray, oneHot: FloatArray): FloatArray
 
   fun runPredict(tokenId: Int, h: FloatArray, c: FloatArray): NemotronPredictResult
@@ -516,6 +530,54 @@ internal interface NemotronStreamingBackend : AutoCloseable {
   fun runJoint(decOut: FloatArray, encFrame: FloatArray): FloatArray
 
   override fun close() {}
+}
+
+/** Text-level language ID callback (backed by ML Kit on Android) used during dual-branch probing. */
+internal fun interface NemotronTextLanguageIdentifier {
+  /** Returns normalized ISO 639-1 base language code -> confidence in `[0f, 1f]`. */
+  fun identifyPossibleLanguages(text: String): Map<String, Float>
+}
+
+private class MlKitNemotronTextLanguageIdentifier :
+  NemotronTextLanguageIdentifier, AutoCloseable {
+  private val client: LanguageIdentifier? =
+    runCatching {
+        LanguageIdentification.getClient(
+          LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.15f).build()
+        )
+      }
+      .getOrNull()
+
+  override fun identifyPossibleLanguages(text: String): Map<String, Float> {
+    val identifier = client ?: return emptyMap()
+    val sample = text.trim().take(260)
+    if (sample.length < 2) return emptyMap()
+    val latch = CountDownLatch(1)
+    val scores = HashMap<String, Float>(4)
+    runCatching {
+      identifier
+        .identifyPossibleLanguages(sample)
+        .addOnSuccessListener { list ->
+          for (item in list) {
+            val base = NemotronTokenizer.normalizeLanguageBase(item.languageTag)
+            if (base.isEmpty() || base == "und") continue
+            val prev = scores[base] ?: 0f
+            if (item.confidence > prev) {
+              scores[base] = item.confidence
+            }
+          }
+          latch.countDown()
+        }
+        .addOnFailureListener { latch.countDown() }
+        .addOnCanceledListener { latch.countDown() }
+      latch.await(150L, TimeUnit.MILLISECONDS)
+    }
+    return scores
+  }
+
+  override fun close() {
+    runCatching { client?.close() }
+  }
 }
 
 /** Stateful conformer execution contract allowing GPU -> CPU fallback with cache continuity. */
@@ -1394,6 +1456,25 @@ private class TfliteNemotronStreamingBackend private constructor(
     conformerRunner.resetCaches()
   }
 
+  override fun supportsConformerCacheSnapshotting(): Boolean = true
+
+  override fun snapshotConformerCaches(): NemotronConformerCacheSnapshot? {
+    val triple = conformerRunner.snapshotInputCaches() ?: return null
+    return NemotronConformerCacheSnapshot(
+      kCache = triple.first,
+      vCache = triple.second,
+      convCache = triple.third,
+    )
+  }
+
+  override fun restoreConformerCaches(snapshot: NemotronConformerCacheSnapshot) {
+    conformerRunner.restoreCaches(
+      kCache = snapshot.kCache,
+      vCache = snapshot.vCache,
+      convCache = snapshot.convCache,
+    )
+  }
+
   override fun runConformerChunk(
     embeds: FloatArray,
     negMask: FloatArray,
@@ -1704,7 +1785,42 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   private val nFft: Int = DEFAULT_N_FFT,
   private val maxSymbolsPerFrame: Int = DEFAULT_MAX_SYMBOLS_PER_FRAME,
   private val clockMs: () -> Long = { System.currentTimeMillis() },
+  private val textLanguageIdentifier: NemotronTextLanguageIdentifier =
+    NemotronTextLanguageIdentifier { emptyMap() },
+  private val dualProbeMinChunks: Int = DEFAULT_DUAL_PROBE_MIN_CHUNKS,
+  private val dualProbeMaxChunks: Int = DEFAULT_DUAL_PROBE_MAX_CHUNKS,
 ) : AudioTranscribing {
+
+  private data class DualProbeCandidate(
+    val languageTag: String,
+    val baseLanguageCode: String,
+    val promptId: Int,
+    val oneHot: FloatArray,
+  )
+
+  private class DualProbeBranchState(
+    val candidate: DualProbeCandidate,
+    var conformerCache: NemotronConformerCacheSnapshot? = null,
+    var hState: FloatArray,
+    var cState: FloatArray,
+    var decOut: FloatArray,
+    val emittedTokens: ArrayList<Int> = ArrayList(32),
+    var jointLogProbSum: Double = 0.0,
+    var contentTokenCount: Int = 0,
+    var lastDecodedText: String = "",
+    var lastMlKitScores: Map<String, Float> = emptyMap(),
+  ) {
+    fun avgJointLogProb(): Double =
+      if (contentTokenCount > 0) jointLogProbSum / contentTokenCount else EMPTY_BRANCH_AVG_LOG_PROB
+  }
+
+  private data class DualProbeBranchEvaluation(
+    val branch: DualProbeBranchState,
+    val avgLogProb: Double,
+    val mlKitSelf: Float,
+    val mlKitOther: Float,
+    val combinedScore: Double,
+  )
 
   @Volatile private var forcedLanguageCode: String = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE
   @Volatile private var candidateLanguageCodes: List<String> = emptyList()
@@ -1729,14 +1845,36 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   private var decoderPrimed = false
   private val emittedTokens = ArrayList<Int>(64)
   private var lastEmittedInterimText = ""
+  private var dualProbeBranches: Array<DualProbeBranchState>? = null
+  private var lockedForcedCandidate: DualProbeCandidate? = null
   private var closed = false
 
   override fun setLanguageCode(languageCode: String) {
+    val changed = forcedLanguageCode != languageCode
     forcedLanguageCode = languageCode
+    if (changed) {
+      val promptId = promptConfig.resolvePromptId(languageCode)
+      val isAuto = AsrDefaults.isAutoDetectLanguageCode(languageCode)
+      logTrace {
+        "[LT-LID][Nemotron] setLanguageCode=$languageCode -> promptId=$promptId (isAuto=$isAuto)"
+      }
+    }
   }
 
   override fun setCandidateLanguageCodes(languageCodes: List<String>) {
-    candidateLanguageCodes = languageCodes.toList()
+    val next = languageCodes.toList()
+    val changed = candidateLanguageCodes != next
+    candidateLanguageCodes = next
+    if (changed) {
+      val (allowed, disallowed) = tokenizer.resolveCandidateLanguageTokens(next)
+      val allowedDesc =
+        allowed.sorted().joinToString(", ") { id ->
+          "$id:<${tokenizer.languageTagByTokenId[id] ?: "?"}>"
+        }
+      logTrace {
+        "[LT-LID][Nemotron] setCandidateLanguageCodes=$next -> allowedTokens=[$allowedDesc] maskedOtherLangTokens=${disallowed.size}"
+      }
+    }
   }
 
   override fun latestDetectedLanguage(): AsrDetectedLanguage? =
@@ -1775,12 +1913,28 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     if (!emittedAnyNewToken && lastEmittedInterimText.isEmpty()) {
       return emptyResult()
     }
-    val text = tokenizer.decode(emittedTokens)
+    val activeBranches = dualProbeBranches
+    val text =
+      if (activeBranches != null) {
+        selectLeadingProbeBranch(activeBranches).lastDecodedText
+      } else {
+        tokenizer.decode(emittedTokens)
+      }
     if (text.isEmpty() || text == lastEmittedInterimText) {
       return emptyResult()
     }
     lastEmittedInterimText = text
     val durationMs = (totalUtteranceSamples * 1000L) / SAMPLE_RATE_HZ
+    val activeLang = activeDetectedLanguage
+    val modeLabel =
+      when {
+        activeBranches != null -> "dualProbe"
+        lockedForcedCandidate != null -> "lockedForced(${lockedForcedCandidate!!.languageTag})"
+        else -> "single"
+      }
+    logTrace {
+      "[LT-LID][Nemotron] interim mode=$modeLabel chunks=$chunksProcessed durMs=$durationMs detectedLang=${activeLang?.languageCode}(${formatConf(activeLang?.confidence)}) text=\"${text.take(80)}\""
+    }
     val segment = AudioTranscriberResult.Segment.create(text, false, 0L, durationMs)
     return AudioTranscriberResult.create(listOf(segment), clockMs())
   }
@@ -1809,10 +1963,27 @@ internal class NemotronStreamingTfliteAudioTranscriber(
       compactProcessedSamples(nextStartSample = chunkStartSample(chunksProcessed))
     }
 
+    dualProbeBranches?.let { pendingBranches ->
+      commitDualProbeWinner(
+        branches = pendingBranches,
+        chunksSoFar = chunksProcessed,
+        reason = "END_OF_STREAM",
+      )
+    }
+
     val finalText = tokenizer.decode(emittedTokens)
+    val finalChunks = chunksProcessed
+    val finalLang = activeDetectedLanguage ?: lastCompletedDetectedLanguage
+    val lockedTag = lockedForcedCandidate?.languageTag
     resetUtteranceState()
     if (finalText.isEmpty()) {
+      logTrace {
+        "[LT-LID][Nemotron] final(empty) chunks=$finalChunks durMs=$utteranceDurationMs lockedForced=$lockedTag detectedLang=${finalLang?.languageCode}(${formatConf(finalLang?.confidence)})"
+      }
       return emptyResult()
+    }
+    logTrace {
+      "[LT-LID][Nemotron] final chunks=$finalChunks durMs=$utteranceDurationMs lockedForced=$lockedTag detectedLang=${finalLang?.languageCode}(${formatConf(finalLang?.confidence)}) text=\"${finalText.take(100)}\""
     }
     val segment = AudioTranscriberResult.Segment.create(finalText, true, 0L, utteranceDurationMs)
     return AudioTranscriberResult.create(listOf(segment), clockMs())
@@ -1822,6 +1993,9 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     if (closed) return
     closed = true
     resetUtteranceState()
+    if (textLanguageIdentifier is AutoCloseable) {
+      runCatching { textLanguageIdentifier.close() }
+    }
     backend.close()
   }
 
@@ -1879,8 +2053,138 @@ internal class NemotronStreamingTfliteAudioTranscriber(
       }
     }
 
+    val activeBranches = dualProbeBranches
+    if (activeBranches != null) {
+      return runDualProbeChunk(
+        chunkIndex = chunkIndex,
+        embeds = preResult.embeds,
+        mask = mask,
+        q = q,
+        branches = activeBranches,
+      )
+    }
+
+    val locked = lockedForcedCandidate
+    if (locked != null) {
+      return runSingleForcedLockedChunk(
+        embeds = preResult.embeds,
+        mask = mask,
+        q = q,
+        candidate = locked,
+      )
+    }
+
+    return runSingleDefaultChunk(
+      chunkIndex = chunkIndex,
+      embeds = preResult.embeds,
+      mask = mask,
+      q = q,
+    )
+  }
+
+  private fun runDualProbeChunk(
+    chunkIndex: Int,
+    embeds: FloatArray,
+    mask: FloatArray,
+    q: Int,
+    branches: Array<DualProbeBranchState>,
+  ): Boolean {
+    val encDim = backend.encDim
+    val blankId = tokenizer.blankTokenId
+    val encFrame = FloatArray(encDim)
+    var emittedAny = false
+
+    for (branch in branches) {
+      val savedCache = branch.conformerCache
+      if (savedCache == null) {
+        backend.resetConformerCaches()
+      } else {
+        backend.restoreConformerCaches(savedCache)
+      }
+      val encProj = backend.runConformerChunk(embeds, mask, branch.candidate.oneHot)
+      branch.conformerCache = backend.snapshotConformerCaches()
+
+      for (frame in 0 until q) {
+        encProj.copyInto(
+          encFrame,
+          destinationOffset = 0,
+          startIndex = frame * encDim,
+          endIndex = (frame + 1) * encDim,
+        )
+        var symsThisFrame = 0
+        while (symsThisFrame < maxSymbolsPerFrame) {
+          val logits = backend.runJoint(decOut = branch.decOut, encFrame = encFrame)
+          val token = argmaxFirst(logits)
+          if (token == blankId || token < 0) {
+            break
+          }
+          if (!tokenizer.isSpecialToken(token)) {
+            branch.jointLogProbSum += computeTokenLogProb(logits, token)
+            branch.contentTokenCount++
+          }
+          branch.emittedTokens.add(token)
+          emittedAny = true
+          val pred = backend.runPredict(tokenId = token, h = branch.hState, c = branch.cState)
+          branch.decOut = pred.decOut
+          branch.hState = pred.hOut
+          branch.cState = pred.cOut
+          symsThisFrame++
+        }
+      }
+      branch.lastDecodedText = tokenizer.decode(branch.emittedTokens)
+    }
+
+    val chunksSoFar = chunkIndex + 1
+    maybeDecideDualProbeWinner(branches = branches, chunksSoFar = chunksSoFar)
+    return emittedAny
+  }
+
+  private fun runSingleForcedLockedChunk(
+    embeds: FloatArray,
+    mask: FloatArray,
+    q: Int,
+    candidate: DualProbeCandidate,
+  ): Boolean {
+    val encProj = backend.runConformerChunk(embeds, mask, candidate.oneHot)
+    val encDim = backend.encDim
+    val blankId = tokenizer.blankTokenId
+    val encFrame = FloatArray(encDim)
+    var emittedHere = false
+
+    for (frame in 0 until q) {
+      encProj.copyInto(
+        encFrame,
+        destinationOffset = 0,
+        startIndex = frame * encDim,
+        endIndex = (frame + 1) * encDim,
+      )
+      var symsThisFrame = 0
+      while (symsThisFrame < maxSymbolsPerFrame) {
+        val logits = backend.runJoint(decOut = decOut, encFrame = encFrame)
+        val token = argmaxFirst(logits)
+        if (token == blankId || token < 0) {
+          break
+        }
+        emittedTokens.add(token)
+        emittedHere = true
+        val pred = backend.runPredict(tokenId = token, h = hState, c = cState)
+        decOut = pred.decOut
+        hState = pred.hOut
+        cState = pred.cOut
+        symsThisFrame++
+      }
+    }
+    return emittedHere
+  }
+
+  private fun runSingleDefaultChunk(
+    chunkIndex: Int,
+    embeds: FloatArray,
+    mask: FloatArray,
+    q: Int,
+  ): Boolean {
     val oneHot = promptConfig.buildOneHot(forcedLanguageCode)
-    val encProj = backend.runConformerChunk(preResult.embeds, mask, oneHot)
+    val encProj = backend.runConformerChunk(embeds, mask, oneHot)
     val encDim = backend.encDim
     var emittedHere = false
     val blankId = tokenizer.blankTokenId
@@ -1897,6 +2201,17 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     val restrictCandidates = isAutoMode && allowedLangIds.isNotEmpty()
     val scoreScopeIds =
       if (restrictCandidates) allowedLangIds else tokenizer.languageBaseByTokenId.keys
+
+    if (chunkIndex == 0) {
+      val promptId = promptConfig.resolvePromptId(forcedLanguageCode)
+      val allowedDesc =
+        allowedLangIds.sorted().joinToString(", ") { id ->
+          "$id:<${tokenizer.languageTagByTokenId[id] ?: "?"}>"
+        }
+      logTrace {
+        "[LT-LID][Nemotron] utteranceStart chunk=0 forcedLang=$forcedLanguageCode promptId=$promptId isAuto=$isAutoMode candidates=$candidates restrictCandidates=$restrictCandidates allowedLangTokens=[$allowedDesc] maskedOtherLangTokens=${disallowedLangIds.size}"
+      }
+    }
 
     for (frame in 0 until q) {
       encProj.copyInto(encFrame, destinationOffset = 0, startIndex = frame * encDim, endIndex = (frame + 1) * encDim)
@@ -1920,6 +2235,16 @@ internal class NemotronStreamingTfliteAudioTranscriber(
           )?.let { detected ->
             activeDetectedLanguage = detected
             lastCompletedDetectedLanguage = detected
+            val emittedTag = tokenizer.languageTagByTokenId[token] ?: "?"
+            logTrace {
+              val breakdown =
+                formatLanguageTokenDebugSummary(
+                  logits = logits,
+                  candidateTokenIds = scoreScopeIds,
+                  tokenizer = tokenizer,
+                )
+              "[LT-LID][Nemotron] EMIT_LANG_TOKEN chunk=$chunkIndex frame=$frame token=$token(<$emittedTag>) -> detected=${detected.languageCode} conf=${formatConf(detected.confidence)} | $breakdown"
+            }
           }
         }
         emittedTokens.add(token)
@@ -1934,14 +2259,203 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     return emittedHere
   }
 
+  private fun maybeDecideDualProbeWinner(
+    branches: Array<DualProbeBranchState>,
+    chunksSoFar: Int,
+  ) {
+    val shouldCheckDecision = chunksSoFar >= dualProbeMinChunks
+    if (!shouldCheckDecision) {
+      logTrace {
+        val b0 = branches[0]
+        val b1 = branches[1]
+        "[LT-LID][Nemotron] DUAL_PROBE_CHUNK chunks=$chunksSoFar " +
+          "b0(${b0.candidate.languageTag}, tok=${b0.contentTokenCount}, avgLp=${formatScore(b0.avgJointLogProb())}, text=\"${b0.lastDecodedText.take(40)}\") vs " +
+          "b1(${b1.candidate.languageTag}, tok=${b1.contentTokenCount}, avgLp=${formatScore(b1.avgJointLogProb())}, text=\"${b1.lastDecodedText.take(40)}\")"
+      }
+      return
+    }
+
+    val (eval0, eval1) = evaluateDualProbeBranches(branches)
+    val best = if (eval0.combinedScore >= eval1.combinedScore) eval0 else eval1
+    val other = if (best === eval0) eval1 else eval0
+    val margin = best.combinedScore - other.combinedScore
+
+    val reachedDeadline = chunksSoFar >= dualProbeMaxChunks
+    val canEarlyStop =
+      best.branch.contentTokenCount >= DUAL_PROBE_MIN_TOKENS_FOR_EARLY_STOP &&
+        margin >= DUAL_PROBE_EARLY_STOP_MARGIN
+
+    if (canEarlyStop || reachedDeadline) {
+      commitDualProbeWinner(
+        branches = branches,
+        chunksSoFar = chunksSoFar,
+        reason = if (canEarlyStop && !reachedDeadline) "EARLY_STOP" else "DEADLINE_2S",
+        precomputedEvals = eval0 to eval1,
+      )
+    } else {
+      logTrace {
+        "[LT-LID][Nemotron] DUAL_PROBE_CHUNK chunks=$chunksSoFar margin=${formatScore(margin)} (continuing) | " +
+          "${formatBranchEval(eval0)} vs ${formatBranchEval(eval1)}"
+      }
+    }
+  }
+
+  private fun commitDualProbeWinner(
+    branches: Array<DualProbeBranchState>,
+    chunksSoFar: Int,
+    reason: String,
+    precomputedEvals: Pair<DualProbeBranchEvaluation, DualProbeBranchEvaluation>? = null,
+  ) {
+    val (eval0, eval1) = precomputedEvals ?: evaluateDualProbeBranches(branches)
+    val winnerEval = if (eval0.combinedScore >= eval1.combinedScore) eval0 else eval1
+    val loserEval = if (winnerEval === eval0) eval1 else eval0
+    val winner = winnerEval.branch
+    val margin = (winnerEval.combinedScore - loserEval.combinedScore).coerceAtLeast(0.0)
+    val calibratedConfidence =
+      (1.0 / (1.0 + exp(-margin * 2.0))).toFloat().coerceIn(0.55f, 0.99f)
+
+    // Restore winner KV cache into the single shared conformer runner and release loser immediately.
+    winner.conformerCache?.let { backend.restoreConformerCaches(it) }
+    hState = winner.hState
+    cState = winner.cState
+    decOut = winner.decOut
+    emittedTokens.clear()
+    emittedTokens.addAll(winner.emittedTokens)
+    lockedForcedCandidate = winner.candidate
+    dualProbeBranches = null
+
+    val detected =
+      AsrDetectedLanguage(
+        languageCode = winner.candidate.baseLanguageCode,
+        confidence = calibratedConfidence,
+      )
+    activeDetectedLanguage = detected
+    lastCompletedDetectedLanguage = detected
+
+    logTrace {
+      "[LT-LID][Nemotron] DUAL_PROBE_DECIDED reason=$reason chunks=$chunksSoFar " +
+        "winner=${winner.candidate.languageTag}(prompt=${winner.candidate.promptId}, conf=${formatConf(calibratedConfidence)}, margin=${formatScore(margin)}) " +
+        "terminatedLoser=${loserEval.branch.candidate.languageTag} | " +
+        "${formatBranchEval(eval0)} vs ${formatBranchEval(eval1)}"
+    }
+  }
+
+  private fun evaluateDualProbeBranches(
+    branches: Array<DualProbeBranchState>,
+  ): Pair<DualProbeBranchEvaluation, DualProbeBranchEvaluation> {
+    val b0 = branches[0]
+    val b1 = branches[1]
+    b0.lastMlKitScores =
+      if (b0.lastDecodedText.length >= 2) {
+        textLanguageIdentifier.identifyPossibleLanguages(b0.lastDecodedText)
+      } else {
+        emptyMap()
+      }
+    b1.lastMlKitScores =
+      if (b1.lastDecodedText.length >= 2) {
+        textLanguageIdentifier.identifyPossibleLanguages(b1.lastDecodedText)
+      } else {
+        emptyMap()
+      }
+    return evaluateSingleBranch(b0, b1) to evaluateSingleBranch(b1, b0)
+  }
+
+  private fun evaluateSingleBranch(
+    branch: DualProbeBranchState,
+    other: DualProbeBranchState,
+  ): DualProbeBranchEvaluation {
+    val avgLp = branch.avgJointLogProb()
+    val mlSelf = branch.lastMlKitScores[branch.candidate.baseLanguageCode] ?: 0f
+    val mlOther = branch.lastMlKitScores[other.candidate.baseLanguageCode] ?: 0f
+    val mlMargin = (mlSelf - mlOther).toDouble()
+    val emptyPenalty =
+      if (branch.contentTokenCount == 0 && other.contentTokenCount >= 2) -5.0 else 0.0
+    val combined = avgLp + DUAL_PROBE_MLKIT_WEIGHT * mlMargin + emptyPenalty
+    return DualProbeBranchEvaluation(
+      branch = branch,
+      avgLogProb = avgLp,
+      mlKitSelf = mlSelf,
+      mlKitOther = mlOther,
+      combinedScore = combined,
+    )
+  }
+
+  private fun selectLeadingProbeBranch(branches: Array<DualProbeBranchState>): DualProbeBranchState {
+    val b0 = branches[0]
+    val b1 = branches[1]
+    val s0 =
+      b0.avgJointLogProb() +
+        if (b0.contentTokenCount == 0 && b1.contentTokenCount > 0) -5.0 else 0.0
+    val s1 =
+      b1.avgJointLogProb() +
+        if (b1.contentTokenCount == 0 && b0.contentTokenCount > 0) -5.0 else 0.0
+    return if (s0 >= s1) b0 else b1
+  }
+
+  private fun resolveDualProbeCandidates(): Pair<DualProbeCandidate, DualProbeCandidate>? {
+    if (!AsrDefaults.isAutoDetectLanguageCode(forcedLanguageCode)) return null
+    if (!backend.supportsConformerCacheSnapshotting()) return null
+    val rawCandidates = candidateLanguageCodes
+    if (rawCandidates.size < 2) return null
+
+    val resolved = ArrayList<DualProbeCandidate>(2)
+    val seenBases = HashSet<String>(4)
+    val seenPrompts = HashSet<Int>(4)
+    for (raw in rawCandidates) {
+      val base = NemotronTokenizer.normalizeLanguageBase(raw)
+      if (base.isEmpty() || base in seenBases) continue
+      val promptId = promptConfig.resolvePromptId(raw)
+      if (promptId == promptConfig.autoPromptId || promptId in seenPrompts) continue
+      seenBases.add(base)
+      seenPrompts.add(promptId)
+      resolved.add(
+        DualProbeCandidate(
+          languageTag = raw,
+          baseLanguageCode = base,
+          promptId = promptId,
+          oneHot = promptConfig.buildOneHot(raw),
+        )
+      )
+      if (resolved.size == 2) break
+    }
+    return if (resolved.size == 2) resolved[0] to resolved[1] else null
+  }
+
   private fun ensureStreamPrimed() {
     backend.resetConformerCaches()
-    hState = FloatArray(backend.decStateSize)
-    cState = FloatArray(backend.decStateSize)
-    val initPred = backend.runPredict(tokenId = tokenizer.blankTokenId, h = hState, c = cState)
-    decOut = initPred.decOut
-    hState = initPred.hOut
-    cState = initPred.cOut
+    val initH = FloatArray(backend.decStateSize)
+    val initC = FloatArray(backend.decStateSize)
+    val initPred = backend.runPredict(tokenId = tokenizer.blankTokenId, h = initH, c = initC)
+
+    val dualCandidates = resolveDualProbeCandidates()
+    if (dualCandidates != null) {
+      val (c0, c1) = dualCandidates
+      val b0 =
+        DualProbeBranchState(
+          candidate = c0,
+          hState = initPred.hOut.copyOf(),
+          cState = initPred.cOut.copyOf(),
+          decOut = initPred.decOut.copyOf(),
+        )
+      val b1 =
+        DualProbeBranchState(
+          candidate = c1,
+          hState = initPred.hOut.copyOf(),
+          cState = initPred.cOut.copyOf(),
+          decOut = initPred.decOut.copyOf(),
+        )
+      dualProbeBranches = arrayOf(b0, b1)
+      lockedForcedCandidate = null
+      logTrace {
+        "[LT-LID][Nemotron] DUAL_PROBE_START branch0=${c0.languageTag}(prompt=${c0.promptId}) branch1=${c1.languageTag}(prompt=${c1.promptId}) minChunks=$dualProbeMinChunks maxChunks=$dualProbeMaxChunks"
+      }
+    } else {
+      dualProbeBranches = null
+      lockedForcedCandidate = null
+      decOut = initPred.decOut
+      hState = initPred.hOut
+      cState = initPred.cOut
+    }
     decoderPrimed = true
   }
 
@@ -1990,10 +2504,72 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     emittedTokens.clear()
     lastEmittedInterimText = ""
     activeDetectedLanguage = null
+    dualProbeBranches = null
+    lockedForcedCandidate = null
   }
 
   private fun emptyResult(): AudioTranscriberResult =
     AudioTranscriberResult.create(emptyList(), clockMs())
+
+  private inline fun logTrace(message: () -> String) {
+    runCatching { Log.i(TAG, message()) }
+  }
+
+  private fun formatConf(confidence: Float?): String =
+    if (confidence == null) "null" else String.format(Locale.US, "%.3f", confidence)
+
+  private fun formatScore(value: Double): String = String.format(Locale.US, "%.3f", value)
+
+  private fun formatBranchEval(eval: DualProbeBranchEvaluation): String {
+    val b = eval.branch
+    return "${b.candidate.languageTag}(tok=${b.contentTokenCount}, avgLp=${formatScore(eval.avgLogProb)}, " +
+      "mlSelf=${formatConf(eval.mlKitSelf)}, mlOther=${formatConf(eval.mlKitOther)}, " +
+      "score=${formatScore(eval.combinedScore)}, text=\"${b.lastDecodedText.take(40)}\")"
+  }
+
+  private fun formatLanguageTokenDebugSummary(
+    logits: FloatArray,
+    candidateTokenIds: Collection<Int>,
+    tokenizer: NemotronTokenizer,
+  ): String {
+    if (logits.isEmpty() || candidateTokenIds.isEmpty()) return "empty"
+    var maxLogit = Float.NEGATIVE_INFINITY
+    for (id in candidateTokenIds) {
+      if (id in logits.indices && logits[id].isFinite() && logits[id] > maxLogit) {
+        maxLogit = logits[id]
+      }
+    }
+    if (!maxLogit.isFinite()) return "non-finite"
+    var sumExp = 0.0
+    val baseExpSums = LinkedHashMap<String, Double>(4)
+    val tokenLogits = ArrayList<Pair<Int, Float>>(candidateTokenIds.size)
+    for (id in candidateTokenIds) {
+      if (id !in logits.indices) continue
+      val v = logits[id]
+      if (!v.isFinite()) continue
+      val base = tokenizer.languageBaseByTokenId[id] ?: continue
+      val w = exp((v - maxLogit).toDouble())
+      sumExp += w
+      baseExpSums[base] = (baseExpSums[base] ?: 0.0) + w
+      tokenLogits.add(id to v)
+    }
+    val baseProbs =
+      baseExpSums.entries
+        .sortedByDescending { it.value }
+        .take(5)
+        .joinToString(", ") { (base, w) ->
+          val prob = if (sumExp > 0.0) w / sumExp else 0.0
+          "$base=${String.format(Locale.US, "%.3f", prob)}"
+        }
+    val topLogits =
+      tokenLogits
+        .sortedByDescending { it.second }
+        .take(5)
+        .joinToString(", ") { (id, v) ->
+          "<${tokenizer.languageTagByTokenId[id] ?: id}>=${String.format(Locale.US, "%.2f", v)}"
+        }
+    return "baseProbs={$baseProbs} topTokenLogits=[$topLogits]"
+  }
 
   companion object {
     const val SAMPLE_RATE_HZ = 16_000
@@ -2001,6 +2577,12 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     const val DEFAULT_N_FFT = 512
     const val DEFAULT_MAX_SYMBOLS_PER_FRAME = 10
     const val MASK_NEG_VALUE = -30_000.0f
+    const val DEFAULT_DUAL_PROBE_MIN_CHUNKS = 3
+    const val DEFAULT_DUAL_PROBE_MAX_CHUNKS = 6
+    private const val DUAL_PROBE_MIN_TOKENS_FOR_EARLY_STOP = 3
+    private const val DUAL_PROBE_EARLY_STOP_MARGIN = 0.45
+    private const val DUAL_PROBE_MLKIT_WEIGHT = 1.2
+    private const val EMPTY_BRANCH_AVG_LOG_PROB = -10.0
     private const val INITIAL_PCM_CAPACITY = 16_000 * 2
     private const val SPEECH_MIN_ABS = 1e-3f
     private const val SPEECH_MIN_RMS = 3e-4f
@@ -2064,7 +2646,27 @@ internal class NemotronStreamingTfliteAudioTranscriber(
         backend = backend,
         tokenizer = tokenizer,
         promptConfig = promptConfig,
+        textLanguageIdentifier = MlKitNemotronTextLanguageIdentifier(),
       )
+    }
+
+    internal fun computeTokenLogProb(logits: FloatArray, tokenId: Int): Double {
+      if (tokenId !in logits.indices) return EMPTY_BRANCH_AVG_LOG_PROB
+      val target = logits[tokenId]
+      if (!target.isFinite()) return EMPTY_BRANCH_AVG_LOG_PROB
+      var maxLogit = Float.NEGATIVE_INFINITY
+      for (v in logits) {
+        if (v.isFinite() && v > maxLogit) maxLogit = v
+      }
+      if (!maxLogit.isFinite()) return EMPTY_BRANCH_AVG_LOG_PROB
+      var sumExp = 0.0
+      for (v in logits) {
+        if (v.isFinite()) {
+          sumExp += exp((v - maxLogit).toDouble())
+        }
+      }
+      if (sumExp <= 0.0) return EMPTY_BRANCH_AVG_LOG_PROB
+      return (target - maxLogit).toDouble() - ln(sumExp)
     }
 
     internal fun hasSpeechEnergy(samples: FloatArray): Boolean {

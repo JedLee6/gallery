@@ -142,21 +142,64 @@ object LiveTranslateLanguageHelper {
     asrDetectedLanguageCode: String? = null,
     asrDetectedConfidence: Float = 0f,
     textLanguageConfidences: Map<String, Float> = emptyMap(),
-  ): ResolvedTranslationDirection {
+  ): ResolvedTranslationDirection =
+    resolveDirectionWithTrace(
+        utterance = utterance,
+        theirLanguage = theirLanguage,
+        yourLanguage = yourLanguage,
+        mode = mode,
+        singleLocaleActiveSide = singleLocaleActiveSide,
+        lastSpeakerSide = lastSpeakerSide,
+        asrDetectedLanguageCode = asrDetectedLanguageCode,
+        asrDetectedConfidence = asrDetectedConfidence,
+        textLanguageConfidences = textLanguageConfidences,
+      )
+      .direction
+
+  internal data class DirectionResolutionTrace(
+    val direction: ResolvedTranslationDirection,
+    val tier: String,
+    val detail: String,
+  )
+
+  internal fun resolveDirectionWithTrace(
+    utterance: String,
+    theirLanguage: Language,
+    yourLanguage: Language,
+    mode: LiveTranslateMode,
+    singleLocaleActiveSide: LiveTranslateSpeakerSide? = null,
+    lastSpeakerSide: LiveTranslateSpeakerSide? = null,
+    asrDetectedLanguageCode: String? = null,
+    asrDetectedConfidence: Float = 0f,
+    textLanguageConfidences: Map<String, Float> = emptyMap(),
+  ): DirectionResolutionTrace {
     if (!mode.isTwoWay) {
-      return ResolvedTranslationDirection(
-        sourceLanguage = theirLanguage,
-        targetLanguage = yourLanguage,
-        speakerSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE,
+      return DirectionResolutionTrace(
+        direction =
+          ResolvedTranslationDirection(
+            sourceLanguage = theirLanguage,
+            targetLanguage = yourLanguage,
+            speakerSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE,
+          ),
+        tier = "ONE_WAY_FIXED",
+        detail = "mode=$mode",
       )
     }
 
     if (singleLocaleActiveSide != null) {
-      return directionForSide(singleLocaleActiveSide, theirLanguage, yourLanguage)
+      return DirectionResolutionTrace(
+        direction = directionForSide(singleLocaleActiveSide, theirLanguage, yourLanguage),
+        tier = "SINGLE_LOCALE_ACTIVE_SIDE",
+        detail = "activeSide=$singleLocaleActiveSide",
+      )
     }
 
     if (theirLanguage == yourLanguage) {
-      return directionForSide(LiveTranslateSpeakerSide.THEIR_LANGUAGE, theirLanguage, yourLanguage)
+      return DirectionResolutionTrace(
+        direction = directionForSide(LiveTranslateSpeakerSide.THEIR_LANGUAGE, theirLanguage, yourLanguage),
+        tier = "SAME_LANGUAGE_PAIR",
+        detail = "lang=$theirLanguage",
+      )
     }
 
     val asrSide = sideForLanguageCode(asrDetectedLanguageCode, theirLanguage, yourLanguage)
@@ -165,25 +208,31 @@ object LiveTranslateLanguageHelper {
     // Tier 1: Trust confident acoustic LID from ASR unless exclusive non-Latin script contradicts a
     // borderline acoustic score (e.g. Hanzi text written against an uncertain Latin tag).
     if (asrSide != null && asrDetectedConfidence >= ACOUSTIC_HIGH_CONFIDENCE_THRESHOLD) {
-      val chosen =
-        if (
-          exclusiveScriptSide != null &&
-            exclusiveScriptSide != asrSide &&
-            asrDetectedConfidence < ACOUSTIC_SCRIPT_OVERRIDE_MAX_CONFIDENCE
-        ) {
-          exclusiveScriptSide
-        } else {
-          asrSide
-        }
-      return directionForSide(chosen, theirLanguage, yourLanguage)
+      val scriptOverride =
+        exclusiveScriptSide != null &&
+          exclusiveScriptSide != asrSide &&
+          asrDetectedConfidence < ACOUSTIC_SCRIPT_OVERRIDE_MAX_CONFIDENCE
+      val chosen = if (scriptOverride) exclusiveScriptSide!! else asrSide
+      return DirectionResolutionTrace(
+        direction = directionForSide(chosen, theirLanguage, yourLanguage),
+        tier = if (scriptOverride) "TIER_1_SCRIPT_OVERRIDE" else "TIER_1_ACOUSTIC_LID",
+        detail =
+          "asrLang=$asrDetectedLanguageCode asrSide=$asrSide conf=${String.format(Locale.US, "%.3f", asrDetectedConfidence)} >= $ACOUSTIC_HIGH_CONFIDENCE_THRESHOLD exclusiveScript=$exclusiveScriptSide",
+      )
     }
 
     // Tier 2: Text LID (exclusive script -> ML Kit candidate scores -> stopword/diacritic score).
     if (exclusiveScriptSide != null) {
-      return directionForSide(exclusiveScriptSide, theirLanguage, yourLanguage)
+      return DirectionResolutionTrace(
+        direction = directionForSide(exclusiveScriptSide, theirLanguage, yourLanguage),
+        tier = "TIER_2_EXCLUSIVE_SCRIPT",
+        detail = "exclusiveScript=$exclusiveScriptSide asrSide=$asrSide asrConf=${String.format(Locale.US, "%.3f", asrDetectedConfidence)}",
+      )
     }
 
     val mlKitPair = detectSideByTextConfidences(textLanguageConfidences, theirLanguage, yourLanguage)
+    val theirHeuristic = scoreLanguageMatch(utterance, theirLanguage)
+    val yourHeuristic = scoreLanguageMatch(utterance, yourLanguage)
     val heuristicSide =
       detectSideByContent(
         utterance = utterance,
@@ -200,28 +249,40 @@ object LiveTranslateLanguageHelper {
           mlKitPair.winnerConfidence >= MLKIT_STRONG_OVERRIDE_CONFIDENCE &&
           mlKitPair.margin >= MLKIT_STRONG_OVERRIDE_MARGIN
       val strongHeuristic =
-        heuristicSide != null &&
-          kotlin.math.abs(
-            scoreLanguageMatch(utterance, theirLanguage) - scoreLanguageMatch(utterance, yourLanguage)
-          ) >= 3
-      val chosen =
+        heuristicSide != null && kotlin.math.abs(theirHeuristic - yourHeuristic) >= 3
+      val (chosen, subReason) =
         when {
-          strongMlKit -> mlKitPair!!.side
-          strongHeuristic -> heuristicSide!!
-          textSide != null && textSide == asrSide -> asrSide
-          else -> textSide ?: asrSide
+          strongMlKit -> mlKitPair!!.side to "strongMlKit"
+          strongHeuristic -> heuristicSide!! to "strongHeuristic"
+          textSide != null && textSide == asrSide -> asrSide to "textConfirmsWeakAcoustic"
+          textSide != null -> textSide to "textOverridesWeakAcoustic"
+          else -> asrSide to "weakAcousticFallback"
         }
-      return directionForSide(chosen, theirLanguage, yourLanguage)
+      return DirectionResolutionTrace(
+        direction = directionForSide(chosen, theirLanguage, yourLanguage),
+        tier = "TIER_2_LOW_CONF_ACOUSTIC_PLUS_TEXT",
+        detail =
+          "reason=$subReason asrSide=$asrSide asrConf=${String.format(Locale.US, "%.3f", asrDetectedConfidence)} mlKit=$mlKitPair heuristic(their=$theirHeuristic,your=$yourHeuristic,side=$heuristicSide)",
+      )
     }
 
-    val chosenSide =
-      textSide
-        ?: when (lastSpeakerSide) {
-          LiveTranslateSpeakerSide.THEIR_LANGUAGE -> LiveTranslateSpeakerSide.YOUR_LANGUAGE
-          LiveTranslateSpeakerSide.YOUR_LANGUAGE -> LiveTranslateSpeakerSide.THEIR_LANGUAGE
-          null -> LiveTranslateSpeakerSide.THEIR_LANGUAGE
-        }
-    return directionForSide(chosenSide, theirLanguage, yourLanguage)
+    val (chosenSide, tier) =
+      when {
+        mlKitPair != null -> mlKitPair.side to "TIER_2_TEXT_MLKIT"
+        heuristicSide != null -> heuristicSide to "TIER_2_TEXT_HEURISTIC"
+        else ->
+          when (lastSpeakerSide) {
+            LiveTranslateSpeakerSide.THEIR_LANGUAGE -> LiveTranslateSpeakerSide.YOUR_LANGUAGE
+            LiveTranslateSpeakerSide.YOUR_LANGUAGE -> LiveTranslateSpeakerSide.THEIR_LANGUAGE
+            null -> LiveTranslateSpeakerSide.THEIR_LANGUAGE
+          } to "TIER_3_TURN_ALTERNATION"
+      }
+    return DirectionResolutionTrace(
+      direction = directionForSide(chosenSide, theirLanguage, yourLanguage),
+      tier = tier,
+      detail =
+        "asrSide=null mlKit=$mlKitPair heuristic(their=$theirHeuristic,your=$yourHeuristic,side=$heuristicSide) lastSpeaker=$lastSpeakerSide",
+    )
   }
 
   /** Normalizes a BCP-47 tag (e.g. `"en-US"`, `"cmn-Hans-CN"`, `"ar-AR"`) to ISO 639-1 base. */

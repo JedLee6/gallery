@@ -171,6 +171,12 @@ private suspend fun LiveTranslateViewModel.prepareSelectedAsrEngine():
         showInterimResults = true,
         candidateLanguageCodes = langConfig.candidateLanguageCodes,
       )
+    runCatching {
+      Log.i(
+        TAG,
+        "[LT-LID][AsrCoord] prepareASR model=$modelId controlMode=$controlMode mode=${state.mode} pair=${state.theirLanguage}<->${state.yourLanguage} -> asrLang=${langConfig.languageCode} candidates=${langConfig.candidateLanguageCodes}",
+      )
+    }
     val prepared =
       asrServiceProvider.prepareServiceOrNull(engineType, settings.preparationConfig())
         ?: return null to SpeechEngineErrorCause.NOT_SUPPORTED
@@ -568,6 +574,12 @@ private suspend fun LiveTranslateViewModel.applyNewUserTranscript(
       for (sentence in readySentences) {
         val sentenceAudio = voiceClipRecorder.consumeUtterance()
         val carriedOver = isCarriedOverAsrLanguage(detectedLanguageCode, languageConfidence)
+        runCatching {
+          Log.i(
+            TAG,
+            "[LT-LID][AsrCoord] dispatchSentence text=\"${sentence.trim().take(80)}\" asrLang=$detectedLanguageCode asrConf=${String.format(java.util.Locale.US, "%.3f", languageConfidence)} carriedOver=$carriedOver",
+          )
+        }
         dispatchedUtteranceWordCount += LiveTranslateSentenceStreamer.countWords(sentence)
         enqueueLiveSentenceTranslation(
           spokenText = sentence,
@@ -687,6 +699,12 @@ internal fun LiveTranslateViewModel.scheduleLiveTextLanguageIdRefresh(
       val scores = identifyPossibleLanguageScores(sample)
       if (asrSessionEpoch.get() == epoch && uiState.value.liveTranscript.trim().take(260) == sample) {
         liveTextLidCache = scores
+        runCatching {
+          Log.i(
+            TAG,
+            "[LT-LID][AsrCoord] mlKitLiveTextLID sample=\"${sample.take(60)}\" asrLang=$asrLanguageCode asrConf=${String.format(java.util.Locale.US, "%.3f", asrConfidence)} -> mlKitScores=$scores",
+          )
+        }
         updateUiState { it.copy(liveDetectedTextLanguageConfidences = scores) }
       }
     }

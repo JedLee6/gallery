@@ -707,17 +707,28 @@ constructor(
           identifyPossibleLanguageScores(utterance)
         }
       }
-    return LiveTranslateLanguageHelper.resolveDirection(
-      utterance = utterance,
-      theirLanguage = state.theirLanguage,
-      yourLanguage = state.yourLanguage,
-      mode = state.mode,
-      singleLocaleActiveSide = singleLocaleSide,
-      lastSpeakerSide = lastSpeakerSide,
-      asrDetectedLanguageCode = asrDetectedLanguageCode,
-      asrDetectedConfidence = effectiveAsrConfidence,
-      textLanguageConfidences = mlKitScores,
-    )
+    val trace =
+      LiveTranslateLanguageHelper.resolveDirectionWithTrace(
+        utterance = utterance,
+        theirLanguage = state.theirLanguage,
+        yourLanguage = state.yourLanguage,
+        mode = state.mode,
+        singleLocaleActiveSide = singleLocaleSide,
+        lastSpeakerSide = lastSpeakerSide,
+        asrDetectedLanguageCode = asrDetectedLanguageCode,
+        asrDetectedConfidence = effectiveAsrConfidence,
+        textLanguageConfidences = mlKitScores,
+      )
+    runCatching {
+      Log.i(
+        TAG,
+        "[LT-LID][Router] resolveDirection text=\"${utterance.trim().take(80)}\" pair=${state.theirLanguage}<->${state.yourLanguage} " +
+          "asr=${asrDetectedLanguageCode}(raw=${String.format(java.util.Locale.US, "%.3f", asrDetectedConfidence)}, eff=${String.format(java.util.Locale.US, "%.3f", effectiveAsrConfidence)}, carriedOver=$isCarriedOverAsrLanguage) " +
+          "skipMlKit=$hasConfidentAcoustic mlKit=$mlKitScores -> ${trace.direction.sourceLanguage}->${trace.direction.targetLanguage} (${trace.direction.speakerSide}) " +
+          "tier=${trace.tier} [${trace.detail}]",
+      )
+    }
+    return trace.direction
   }
 
   internal fun submitCurrentSpokenUtterance() {
@@ -751,6 +762,12 @@ constructor(
           .trim()
 
       val currentState = _uiState.value
+      runCatching {
+        Log.i(
+          TAG,
+          "[LT-LID][Router] submitUtterance tailText=\"${tailText.take(80)}\" hadStreamingTurns=$hadStreamingTurns asrLang=$detectedLanguageCode asrConf=${String.format(java.util.Locale.US, "%.3f", detectedLanguageConfidence)} carriedOver=$isCarriedOverAsrLanguage",
+        )
+      }
       when {
         !currentState.isTranslationEnabled -> {
           if (tailText.isNotEmpty()) {
