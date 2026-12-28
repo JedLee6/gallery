@@ -536,10 +536,12 @@ internal interface NemotronStreamingBackend : AutoCloseable {
 internal fun interface NemotronTextLanguageIdentifier {
   /** Returns normalized ISO 639-1 base language code -> confidence in `[0f, 1f]`. */
   fun identifyPossibleLanguages(text: String): Map<String, Float>
+
+  fun close() {}
 }
 
 private class MlKitNemotronTextLanguageIdentifier :
-  NemotronTextLanguageIdentifier, AutoCloseable {
+  NemotronTextLanguageIdentifier, java.io.Closeable {
   private val client: LanguageIdentifier? =
     runCatching {
         LanguageIdentification.getClient(
@@ -1993,9 +1995,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     if (closed) return
     closed = true
     resetUtteranceState()
-    if (textLanguageIdentifier is AutoCloseable) {
-      runCatching { textLanguageIdentifier.close() }
-    }
+    runCatching { textLanguageIdentifier.close() }
     backend.close()
   }
 
