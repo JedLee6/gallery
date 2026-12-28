@@ -551,13 +551,13 @@ class NemotronStreamingTfliteAudioTranscriberTest {
   }
 
   @Test
-  fun dualBranchForcedProbing_runsTwoKvCachesDecidesViaJointLogProbAndMlKitThenStreamsSingleBranch() {
+  fun dualBranchForcedProbing_runsTwoKvCachesDecidesViaJointLogProbThenStreamsSingleBranch() {
     val json =
       """
       {
         "added_tokens": [
           {"id": 0, "content": "<unk>", "special": true},
-          {"id": 10, "content": "<pad>", "special": true}
+          {"id": 10, "content": "<blank>", "special": true}
         ],
         "model": {
           "type": "BPE",
@@ -570,7 +570,9 @@ class NemotronStreamingTfliteAudioTranscriberTest {
             "▁each": 5,
             "▁bean": 6,
             "▁hear": 7,
-            "<pad>": 10
+            "▁in": 8,
+            "▁Berlin": 9,
+            "<blank>": 10
           }
         }
       }
@@ -675,27 +677,35 @@ class NemotronStreamingTfliteAudioTranscriberTest {
           val chunkIdx = encFrame[1].toInt()
           val frame = encFrame[2].toInt()
           val logits = FloatArray(vocabSize) { -5f }
-          if (frame == 0 && !emittedInFrame) {
+          if ((frame == 0 || frame == 1) && !emittedInFrame) {
             emittedInFrame = true
             if (promptId == 9) {
-              // Forced German branch: sharp, high-confidence Joint logits.
-              val tok = when (chunkIdx) {
-                0 -> 1 // Ich
-                1 -> 2 // bin
-                2 -> 3 // hier
-                3 -> 4 // heute
-                else -> 10
-              }
+              // Forced German branch: sharp, high-confidence Joint logits (2 tokens/chunk -> 6 tokens by chunk 2).
+              val tok =
+                when (chunkIdx * 2 + frame) {
+                  0 -> 1 // Ich
+                  1 -> 2 // bin
+                  2 -> 3 // hier
+                  3 -> 4 // heute
+                  4 -> 8 // in
+                  5 -> 9 // Berlin
+                  6 -> 4 // heute
+                  else -> 10
+                }
               logits[tok] = 10f
             } else {
               // Forced English branch: diffuse, uncertain Joint logits.
               for (i in 0 until vocabSize) logits[i] = 1.0f
-              val tok = when (chunkIdx) {
-                0 -> 5 // each
-                1 -> 6 // bean
-                2 -> 7 // hear
-                else -> 10
-              }
+              val tok =
+                when (chunkIdx * 2 + frame) {
+                  0 -> 5 // each
+                  1 -> 6 // bean
+                  2 -> 7 // hear
+                  3 -> 5 // each
+                  4 -> 6 // bean
+                  5 -> 7 // hear
+                  else -> 10
+                }
               logits[tok] = 1.4f
             }
           } else {
@@ -706,19 +716,11 @@ class NemotronStreamingTfliteAudioTranscriberTest {
         }
       }
 
-    val mlKitFake = NemotronTextLanguageIdentifier { text ->
-      when {
-        "Ich" in text -> mapOf("de" to 0.98f)
-        else -> mapOf("en" to 0.25f)
-      }
-    }
-
     val transcriber =
       NemotronStreamingTfliteAudioTranscriber(
         backend = dualBackend,
         tokenizer = tokenizer,
         promptConfig = NemotronPromptConfig.default(),
-        textLanguageIdentifier = mlKitFake,
         dualProbeMinChunks = 3,
         dualProbeMaxChunks = 6,
       )
@@ -726,11 +728,11 @@ class NemotronStreamingTfliteAudioTranscriberTest {
     transcriber.setCandidateLanguageCodes(listOf("en-US", "de-DE"))
 
     // 4 chunks worth of speech (~1.4s): chunks 0..2 probe both branches (6 conformer calls),
-    // early-stop locks de-DE (prompt 9) at chunk 3, then chunk 3 runs ONLY de-DE (1 conformer call).
+    // early-stop locks de-DE (prompt 9) at speechChunk 3, then chunk 3 runs ONLY de-DE (1 conformer call).
     val speechWave =
       FloatArray(20_500) { i -> (0.25 * sin(2.0 * PI * 440.0 * i / 16_000.0)).toFloat() }
     val interim = transcriber.transcribe(speechWave, endOfStream = false)
-    assertEquals("Ich bin hier heute", interim.segments().single().transcript())
+    assertEquals("Ich bin hier heute in Berlin heute", interim.segments().single().transcript())
 
     // Zero KV cache cross-contamination between branches or after locking winner.
     assertTrue("KV cache continuity errors: ${dualBackend.cacheContinuityErrors}", dualBackend.cacheContinuityErrors.isEmpty())
@@ -743,7 +745,7 @@ class NemotronStreamingTfliteAudioTranscriberTest {
     assertTrue((detected?.confidence ?: 0f) >= 0.65f)
 
     val finalRes = transcriber.finishStream()
-    assertEquals("Ich bin hier heute", finalRes.segments().single().transcript())
+    assertEquals("Ich bin hier heute in Berlin heute", finalRes.segments().single().transcript())
     assertTrue(finalRes.segments().single().isFinal)
   }
 
@@ -754,7 +756,7 @@ class NemotronStreamingTfliteAudioTranscriberTest {
       {
         "added_tokens": [
           {"id": 0, "content": "<unk>", "special": true},
-          {"id": 10, "content": "<pad>", "special": true}
+          {"id": 10, "content": "<blank>", "special": true}
         ],
         "model": {
           "type": "BPE",
@@ -762,7 +764,7 @@ class NemotronStreamingTfliteAudioTranscriberTest {
             "<unk>": 0,
             "▁Bonjour": 1,
             "▁こんにちは": 2,
-            "<pad>": 10
+            "<blank>": 10
           }
         }
       }
@@ -850,9 +852,6 @@ class NemotronStreamingTfliteAudioTranscriberTest {
         backend = backend,
         tokenizer = tokenizer,
         promptConfig = NemotronPromptConfig.default(),
-        textLanguageIdentifier = NemotronTextLanguageIdentifier { text ->
-          if ("こんにちは" in text) mapOf("ja" to 0.99f) else mapOf("fr" to 0.4f)
-        },
         dualProbeMinChunks = 3,
         dualProbeMaxChunks = 6,
       )
@@ -873,5 +872,162 @@ class NemotronStreamingTfliteAudioTranscriberTest {
     val sharp = floatArrayOf(-10f, 10f, -10f)
     val lp = NemotronStreamingTfliteAudioTranscriber.computeTokenLogProb(sharp, 1)
     assertTrue(lp <= 0.0 && lp > -0.001)
+  }
+
+  @Test
+  fun dualBranchForcedProbing_ignoresLeadingSilenceAndEmissionLatencyBeforeDeciding() {
+    val json =
+      """
+      {
+        "added_tokens": [
+          {"id": 0, "content": "<unk>", "special": true},
+          {"id": 10, "content": "<blank>", "special": true}
+        ],
+        "model": {
+          "type": "BPE",
+          "vocab": {
+            "<unk>": 0,
+            "▁Is": 1,
+            "▁being": 2,
+            "▁software": 3,
+            "▁Ich": 4,
+            "▁bin": 5,
+            "▁Softwareentwickler": 6,
+            "▁mit": 7,
+            "▁Erfahrung": 8,
+            "<blank>": 10
+          }
+        }
+      }
+      """
+        .trimIndent()
+    val tokenizer = NemotronTokenizer.fromJson(json)
+    val promptsPerChunk = ArrayList<Int>()
+
+    val backend =
+      object : NemotronStreamingBackend {
+        override val firstChunkSamples: Int = 4_040
+        override val nextChunkSamples: Int = 5_520
+        override val firstMelFrames: Int = 25
+        override val nextMelFrames: Int = 32
+        override val chunkFrames: Int = 4
+        override val kvSlots: Int = 56
+        override val kvWindow: Int = 60
+        override val numPrompts: Int = 128
+        override val vocabSize: Int = 11
+        override val encDim: Int = 8
+        override val decStateSize: Int = 8
+        override val kCacheElems: Int = 2
+        override val vCacheElems: Int = 2
+        override val convCacheElems: Int = 2
+        override val preCache0Elems: Int = 2
+        override val preCache1Elems: Int = 2
+        override val preCache2Elems: Int = 2
+
+        private val chunkCountByPrompt = HashMap<Int, Int>()
+        private var emittedInFrame = false
+
+        override fun runMelFirst(pcm: FloatArray): FloatArray = FloatArray(firstMelFrames * 128)
+        override fun runMelNext(pcm: FloatArray): FloatArray = FloatArray(nextMelFrames * 128)
+        override fun runPreFirst(mel: FloatArray): NemotronPreResult =
+          NemotronPreResult(FloatArray(chunkFrames * 1024), FloatArray(2), FloatArray(2), FloatArray(2))
+        override fun runPreNext(
+          mel: FloatArray,
+          cache0: FloatArray,
+          cache1: FloatArray,
+          cache2: FloatArray,
+        ): NemotronPreResult =
+          NemotronPreResult(FloatArray(chunkFrames * 1024), FloatArray(2), FloatArray(2), FloatArray(2))
+        override fun resetConformerCaches() {}
+        override fun supportsConformerCacheSnapshotting(): Boolean = true
+        override fun snapshotConformerCaches(): NemotronConformerCacheSnapshot =
+          NemotronConformerCacheSnapshot(FloatArray(2), FloatArray(2), FloatArray(2))
+        override fun restoreConformerCaches(snapshot: NemotronConformerCacheSnapshot) {}
+        override fun runConformerChunk(
+          embeds: FloatArray,
+          negMask: FloatArray,
+          oneHot: FloatArray,
+        ): FloatArray {
+          val promptId = oneHot.indexOfFirst { it > 0.5f }
+          val chunkIdx = chunkCountByPrompt[promptId] ?: 0
+          chunkCountByPrompt[promptId] = chunkIdx + 1
+          promptsPerChunk.add(promptId)
+          val out = FloatArray(chunkFrames * encDim)
+          for (f in 0 until chunkFrames) {
+            out[f * encDim] = promptId.toFloat()
+            out[f * encDim + 1] = chunkIdx.toFloat()
+            out[f * encDim + 2] = f.toFloat()
+          }
+          return out
+        }
+        override fun runPredict(tokenId: Int, h: FloatArray, c: FloatArray): NemotronPredictResult =
+          NemotronPredictResult(FloatArray(encDim), h.copyOf(), c.copyOf())
+        override fun runJoint(decOut: FloatArray, encFrame: FloatArray): FloatArray {
+          val promptId = encFrame[0].toInt()
+          val chunkIdx = encFrame[1].toInt()
+          val frame = encFrame[2].toInt()
+          val logits = FloatArray(vocabSize) { -5f }
+          // Chunks 0..5: 6 full chunks of leading silence (both branches emit only blank).
+          if (chunkIdx < 6) {
+            logits[10] = 10f
+            return logits
+          }
+          if (!emittedInFrame) {
+            emittedInFrame = true
+            if (promptId == 0) {
+              // en-US emits 1 chunk earlier (chunk 6), with diffuse logits.
+              for (i in 0 until vocabSize) logits[i] = 1.0f
+              val tok =
+                when {
+                  chunkIdx == 6 && frame in 0..2 -> 1 // "Is" x3 early burst
+                  chunkIdx == 7 && frame == 0 -> 2 // "being"
+                  chunkIdx == 8 && frame == 0 -> 3 // "software"
+                  else -> 10
+                }
+              logits[tok] = if (tok == 10) 10f else 1.4f
+            } else {
+              // de-DE has 1-chunk emission latency (silent on chunk 6), then emits high-confidence German.
+              val tok =
+                when {
+                  chunkIdx == 7 && frame == 0 -> 4 // "Ich"
+                  chunkIdx == 7 && frame == 1 -> 5 // "bin"
+                  chunkIdx == 7 && frame == 2 -> 6 // "Softwareentwickler"
+                  chunkIdx == 8 && frame == 0 -> 7 // "mit"
+                  chunkIdx == 8 && frame == 1 -> 8 // "Erfahrung"
+                  else -> 10
+                }
+              logits[tok] = 10f
+            }
+          } else {
+            emittedInFrame = false
+            logits[10] = 10f
+          }
+          return logits
+        }
+      }
+
+    val transcriber =
+      NemotronStreamingTfliteAudioTranscriber(
+        backend = backend,
+        tokenizer = tokenizer,
+        promptConfig = NemotronPromptConfig.default(),
+        dualProbeMinChunks = 3,
+        dualProbeMaxChunks = 6,
+      )
+    transcriber.setLanguageCode(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE)
+    transcriber.setCandidateLanguageCodes(listOf("en-US", "de-DE"))
+
+    // 10 chunks total (6 leading silence + 4 speech chunks).
+    val wave = FloatArray(55_000) { i -> (0.25 * sin(2.0 * PI * 440.0 * i / 16_000.0)).toFloat() }
+    transcriber.transcribe(wave, endOfStream = false)
+    val finalRes = transcriber.finishStream()
+
+    // Must NOT lock en-US during the 6 leading silent chunks or on chunk 6's 1-chunk emission lead.
+    assertEquals("de", transcriber.latestDetectedLanguage()?.languageCode)
+    assertEquals("Ich bin Softwareentwickler mit Erfahrung", finalRes.segments().single().transcript())
+    // Chunks 0..8 (6 silent + 3 speech) probed both branches (18 calls); chunk 9+ ran only de-DE (prompt 9).
+    assertEquals(9, promptsPerChunk.take(18).count { it == 0 })
+    assertEquals(9, promptsPerChunk.take(18).count { it == 9 })
+    assertTrue(promptsPerChunk.drop(18).all { it == 9 })
   }
 }

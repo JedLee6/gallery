@@ -24,16 +24,11 @@ import com.google.ai.edge.litert.TensorBuffer
 import com.google.gson.JsonParser
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult
 import com.google.mediapipe.tasks.core.Delegate
-import com.google.mlkit.nl.languageid.LanguageIdentification
-import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
-import com.google.mlkit.nl.languageid.LanguageIdentifier
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.min
@@ -532,55 +527,6 @@ internal interface NemotronStreamingBackend : AutoCloseable {
   override fun close() {}
 }
 
-/** Text-level language ID callback (backed by ML Kit on Android) used during dual-branch probing. */
-internal fun interface NemotronTextLanguageIdentifier {
-  /** Returns normalized ISO 639-1 base language code -> confidence in `[0f, 1f]`. */
-  fun identifyPossibleLanguages(text: String): Map<String, Float>
-
-  fun close() {}
-}
-
-private class MlKitNemotronTextLanguageIdentifier :
-  NemotronTextLanguageIdentifier, java.io.Closeable {
-  private val client: LanguageIdentifier? =
-    runCatching {
-        LanguageIdentification.getClient(
-          LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.15f).build()
-        )
-      }
-      .getOrNull()
-
-  override fun identifyPossibleLanguages(text: String): Map<String, Float> {
-    val identifier = client ?: return emptyMap()
-    val sample = text.trim().take(260)
-    if (sample.length < 2) return emptyMap()
-    val latch = CountDownLatch(1)
-    val scores = HashMap<String, Float>(4)
-    runCatching {
-      identifier
-        .identifyPossibleLanguages(sample)
-        .addOnSuccessListener { list ->
-          for (item in list) {
-            val base = NemotronTokenizer.normalizeLanguageBase(item.languageTag)
-            if (base.isEmpty() || base == "und") continue
-            val prev = scores[base] ?: 0f
-            if (item.confidence > prev) {
-              scores[base] = item.confidence
-            }
-          }
-          latch.countDown()
-        }
-        .addOnFailureListener { latch.countDown() }
-        .addOnCanceledListener { latch.countDown() }
-      latch.await(150L, TimeUnit.MILLISECONDS)
-    }
-    return scores
-  }
-
-  override fun close() {
-    runCatching { client?.close() }
-  }
-}
 
 /** Stateful conformer execution contract allowing GPU -> CPU fallback with cache continuity. */
 internal interface NemotronConformerRunner : AutoCloseable {
@@ -1787,8 +1733,6 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   private val nFft: Int = DEFAULT_N_FFT,
   private val maxSymbolsPerFrame: Int = DEFAULT_MAX_SYMBOLS_PER_FRAME,
   private val clockMs: () -> Long = { System.currentTimeMillis() },
-  private val textLanguageIdentifier: NemotronTextLanguageIdentifier =
-    NemotronTextLanguageIdentifier { emptyMap() },
   private val dualProbeMinChunks: Int = DEFAULT_DUAL_PROBE_MIN_CHUNKS,
   private val dualProbeMaxChunks: Int = DEFAULT_DUAL_PROBE_MAX_CHUNKS,
 ) : AudioTranscribing {
@@ -1810,7 +1754,6 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     var jointLogProbSum: Double = 0.0,
     var contentTokenCount: Int = 0,
     var lastDecodedText: String = "",
-    var lastMlKitScores: Map<String, Float> = emptyMap(),
   ) {
     fun avgJointLogProb(): Double =
       if (contentTokenCount > 0) jointLogProbSum / contentTokenCount else EMPTY_BRANCH_AVG_LOG_PROB
@@ -1819,8 +1762,6 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   private data class DualProbeBranchEvaluation(
     val branch: DualProbeBranchState,
     val avgLogProb: Double,
-    val mlKitSelf: Float,
-    val mlKitOther: Float,
     val combinedScore: Double,
   )
 
@@ -1848,6 +1789,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   private val emittedTokens = ArrayList<Int>(64)
   private var lastEmittedInterimText = ""
   private var dualProbeBranches: Array<DualProbeBranchState>? = null
+  private var dualProbeSpeechChunks = 0
   private var lockedForcedCandidate: DualProbeCandidate? = null
   private var closed = false
 
@@ -1966,11 +1908,17 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     }
 
     dualProbeBranches?.let { pendingBranches ->
-      commitDualProbeWinner(
-        branches = pendingBranches,
-        chunksSoFar = chunksProcessed,
-        reason = "END_OF_STREAM",
-      )
+      val hasAnyContent =
+        pendingBranches[0].contentTokenCount > 0 || pendingBranches[1].contentTokenCount > 0
+      if (hasAnyContent) {
+        commitDualProbeWinner(
+          branches = pendingBranches,
+          chunksSoFar = chunksProcessed,
+          reason = "END_OF_STREAM",
+        )
+      } else {
+        dualProbeBranches = null
+      }
     }
 
     val finalText = tokenizer.decode(emittedTokens)
@@ -1995,7 +1943,6 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     if (closed) return
     closed = true
     resetUtteranceState()
-    runCatching { textLanguageIdentifier.close() }
     backend.close()
   }
 
@@ -2263,38 +2210,72 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     branches: Array<DualProbeBranchState>,
     chunksSoFar: Int,
   ) {
-    val shouldCheckDecision = chunksSoFar >= dualProbeMinChunks
-    if (!shouldCheckDecision) {
+    val b0 = branches[0]
+    val b1 = branches[1]
+    val hasAnyContent = b0.contentTokenCount > 0 || b1.contentTokenCount > 0
+    if (!hasAnyContent) {
       logTrace {
-        val b0 = branches[0]
-        val b1 = branches[1]
-        "[LT-LID][Nemotron] DUAL_PROBE_CHUNK chunks=$chunksSoFar " +
+        "[LT-LID][Nemotron] DUAL_PROBE_CHUNK chunks=$chunksSoFar speechChunks=0 (leading silence, waiting) | " +
+          "b0(${b0.candidate.languageTag}, tok=0) vs b1(${b1.candidate.languageTag}, tok=0)"
+      }
+      return
+    }
+
+    dualProbeSpeechChunks++
+    val speechChunks = dualProbeSpeechChunks
+    if (speechChunks < dualProbeMinChunks) {
+      logTrace {
+        "[LT-LID][Nemotron] DUAL_PROBE_CHUNK chunks=$chunksSoFar speechChunks=$speechChunks " +
           "b0(${b0.candidate.languageTag}, tok=${b0.contentTokenCount}, avgLp=${formatScore(b0.avgJointLogProb())}, text=\"${b0.lastDecodedText.take(40)}\") vs " +
           "b1(${b1.candidate.languageTag}, tok=${b1.contentTokenCount}, avgLp=${formatScore(b1.avgJointLogProb())}, text=\"${b1.lastDecodedText.take(40)}\")"
       }
       return
     }
 
-    val (eval0, eval1) = evaluateDualProbeBranches(branches)
+    val (eval0, eval1) = evaluateDualProbeBranches(branches, allowEmptyPenalty = true)
     val best = if (eval0.combinedScore >= eval1.combinedScore) eval0 else eval1
     val other = if (best === eval0) eval1 else eval0
     val margin = best.combinedScore - other.combinedScore
 
-    val reachedDeadline = chunksSoFar >= dualProbeMaxChunks
+    val bothActive =
+      b0.contentTokenCount >= DUAL_PROBE_MIN_TOKENS_OTHER_BRANCH &&
+        b1.contentTokenCount >= DUAL_PROBE_MIN_TOKENS_OTHER_BRANCH
+    val norm0 = normalizeProbeText(b0.lastDecodedText)
+    val norm1 = normalizeProbeText(b1.lastDecodedText)
+    val textsIdentical = norm0.isNotEmpty() && norm0 == norm1
+    val winnerNonWsChars = nonWhitespaceLength(best.branch.lastDecodedText)
+
     val canEarlyStop =
-      best.branch.contentTokenCount >= DUAL_PROBE_MIN_TOKENS_FOR_EARLY_STOP &&
+      bothActive &&
+        !textsIdentical &&
+        best.branch.contentTokenCount >= DUAL_PROBE_MIN_TOKENS_FOR_EARLY_STOP &&
+        winnerNonWsChars >= DUAL_PROBE_MIN_CHARS_FOR_EARLY_STOP &&
         margin >= DUAL_PROBE_EARLY_STOP_MARGIN
 
-    if (canEarlyStop || reachedDeadline) {
+    val reachedTargetDeadline = speechChunks >= dualProbeMaxChunks
+    val isAmbiguousAtDeadline = margin < DUAL_PROBE_AMBIGUOUS_MARGIN || textsIdentical || !bothActive
+    val softMaxSpeechChunks = dualProbeMaxChunks + DUAL_PROBE_SOFT_EXTENSION_CHUNKS
+    val reachedHardDeadline = speechChunks >= softMaxSpeechChunks
+    val shouldCommitDeadline =
+      (reachedTargetDeadline && !isAmbiguousAtDeadline) || reachedHardDeadline
+
+    if (canEarlyStop || shouldCommitDeadline) {
+      val reason =
+        when {
+          canEarlyStop && !reachedTargetDeadline -> "EARLY_STOP"
+          speechChunks > dualProbeMaxChunks -> "DEADLINE_EXTENDED"
+          else -> "DEADLINE_2S"
+        }
       commitDualProbeWinner(
         branches = branches,
         chunksSoFar = chunksSoFar,
-        reason = if (canEarlyStop && !reachedDeadline) "EARLY_STOP" else "DEADLINE_2S",
+        reason = reason,
         precomputedEvals = eval0 to eval1,
       )
     } else {
       logTrace {
-        "[LT-LID][Nemotron] DUAL_PROBE_CHUNK chunks=$chunksSoFar margin=${formatScore(margin)} (continuing) | " +
+        "[LT-LID][Nemotron] DUAL_PROBE_CHUNK chunks=$chunksSoFar speechChunks=$speechChunks margin=${formatScore(margin)} " +
+          "bothActive=$bothActive identical=$textsIdentical (continuing) | " +
           "${formatBranchEval(eval0)} vs ${formatBranchEval(eval1)}"
       }
     }
@@ -2306,13 +2287,16 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     reason: String,
     precomputedEvals: Pair<DualProbeBranchEvaluation, DualProbeBranchEvaluation>? = null,
   ) {
-    val (eval0, eval1) = precomputedEvals ?: evaluateDualProbeBranches(branches)
+    val (eval0, eval1) = precomputedEvals ?: evaluateDualProbeBranches(branches, allowEmptyPenalty = true)
     val winnerEval = if (eval0.combinedScore >= eval1.combinedScore) eval0 else eval1
     val loserEval = if (winnerEval === eval0) eval1 else eval0
     val winner = winnerEval.branch
-    val margin = (winnerEval.combinedScore - loserEval.combinedScore).coerceAtLeast(0.0)
+    val rawMargin = (winnerEval.combinedScore - loserEval.combinedScore).coerceAtLeast(0.0)
+    val bothHaveTokens = branches[0].contentTokenCount > 0 && branches[1].contentTokenCount > 0
+    // Avoid inflated confidence when one branch never emitted tokens.
+    val effectiveMargin = if (bothHaveTokens) rawMargin else rawMargin.coerceAtMost(0.55)
     val calibratedConfidence =
-      (1.0 / (1.0 + exp(-margin * 2.0))).toFloat().coerceIn(0.55f, 0.99f)
+      (1.0 / (1.0 + exp(-effectiveMargin * 3.5))).toFloat().coerceIn(0.55f, 0.99f)
 
     // Restore winner KV cache into the single shared conformer runner and release loser immediately.
     winner.conformerCache?.let { backend.restoreConformerCaches(it) }
@@ -2333,8 +2317,8 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     lastCompletedDetectedLanguage = detected
 
     logTrace {
-      "[LT-LID][Nemotron] DUAL_PROBE_DECIDED reason=$reason chunks=$chunksSoFar " +
-        "winner=${winner.candidate.languageTag}(prompt=${winner.candidate.promptId}, conf=${formatConf(calibratedConfidence)}, margin=${formatScore(margin)}) " +
+      "[LT-LID][Nemotron] DUAL_PROBE_DECIDED reason=$reason chunks=$chunksSoFar speechChunks=$dualProbeSpeechChunks " +
+        "winner=${winner.candidate.languageTag}(prompt=${winner.candidate.promptId}, conf=${formatConf(calibratedConfidence)}, margin=${formatScore(rawMargin)}) " +
         "terminatedLoser=${loserEval.branch.candidate.languageTag} | " +
         "${formatBranchEval(eval0)} vs ${formatBranchEval(eval1)}"
     }
@@ -2342,40 +2326,30 @@ internal class NemotronStreamingTfliteAudioTranscriber(
 
   private fun evaluateDualProbeBranches(
     branches: Array<DualProbeBranchState>,
+    allowEmptyPenalty: Boolean,
   ): Pair<DualProbeBranchEvaluation, DualProbeBranchEvaluation> {
     val b0 = branches[0]
     val b1 = branches[1]
-    b0.lastMlKitScores =
-      if (b0.lastDecodedText.length >= 2) {
-        textLanguageIdentifier.identifyPossibleLanguages(b0.lastDecodedText)
-      } else {
-        emptyMap()
-      }
-    b1.lastMlKitScores =
-      if (b1.lastDecodedText.length >= 2) {
-        textLanguageIdentifier.identifyPossibleLanguages(b1.lastDecodedText)
-      } else {
-        emptyMap()
-      }
-    return evaluateSingleBranch(b0, b1) to evaluateSingleBranch(b1, b0)
+    return evaluateSingleBranch(b0, b1, allowEmptyPenalty) to
+      evaluateSingleBranch(b1, b0, allowEmptyPenalty)
   }
 
   private fun evaluateSingleBranch(
     branch: DualProbeBranchState,
     other: DualProbeBranchState,
+    allowEmptyPenalty: Boolean,
   ): DualProbeBranchEvaluation {
     val avgLp = branch.avgJointLogProb()
-    val mlSelf = branch.lastMlKitScores[branch.candidate.baseLanguageCode] ?: 0f
-    val mlOther = branch.lastMlKitScores[other.candidate.baseLanguageCode] ?: 0f
-    val mlMargin = (mlSelf - mlOther).toDouble()
     val emptyPenalty =
-      if (branch.contentTokenCount == 0 && other.contentTokenCount >= 2) -5.0 else 0.0
-    val combined = avgLp + DUAL_PROBE_MLKIT_WEIGHT * mlMargin + emptyPenalty
+      if (allowEmptyPenalty && branch.contentTokenCount == 0 && other.contentTokenCount >= 3) {
+        -1.0
+      } else {
+        0.0
+      }
+    val combined = avgLp + emptyPenalty
     return DualProbeBranchEvaluation(
       branch = branch,
       avgLogProb = avgLp,
-      mlKitSelf = mlSelf,
-      mlKitOther = mlOther,
       combinedScore = combined,
     )
   }
@@ -2383,13 +2357,20 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   private fun selectLeadingProbeBranch(branches: Array<DualProbeBranchState>): DualProbeBranchState {
     val b0 = branches[0]
     val b1 = branches[1]
-    val s0 =
-      b0.avgJointLogProb() +
-        if (b0.contentTokenCount == 0 && b1.contentTokenCount > 0) -5.0 else 0.0
-    val s1 =
-      b1.avgJointLogProb() +
-        if (b1.contentTokenCount == 0 && b0.contentTokenCount > 0) -5.0 else 0.0
-    return if (s0 >= s1) b0 else b1
+    if (b0.contentTokenCount > 0 && b1.contentTokenCount == 0) return b0
+    if (b1.contentTokenCount > 0 && b0.contentTokenCount == 0) return b1
+    return if (b0.avgJointLogProb() >= b1.avgJointLogProb()) b0 else b1
+  }
+
+  private fun normalizeProbeText(text: String): String =
+    text.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
+
+  private fun nonWhitespaceLength(text: String): Int {
+    var count = 0
+    for (ch in text) {
+      if (!ch.isWhitespace()) count++
+    }
+    return count
   }
 
   private fun resolveDualProbeCandidates(): Pair<DualProbeCandidate, DualProbeCandidate>? {
@@ -2445,9 +2426,10 @@ internal class NemotronStreamingTfliteAudioTranscriber(
           decOut = initPred.decOut.copyOf(),
         )
       dualProbeBranches = arrayOf(b0, b1)
+      dualProbeSpeechChunks = 0
       lockedForcedCandidate = null
       logTrace {
-        "[LT-LID][Nemotron] DUAL_PROBE_START branch0=${c0.languageTag}(prompt=${c0.promptId}) branch1=${c1.languageTag}(prompt=${c1.promptId}) minChunks=$dualProbeMinChunks maxChunks=$dualProbeMaxChunks"
+        "[LT-LID][Nemotron] DUAL_PROBE_START branch0=${c0.languageTag}(prompt=${c0.promptId}) branch1=${c1.languageTag}(prompt=${c1.promptId}) minSpeechChunks=$dualProbeMinChunks maxSpeechChunks=$dualProbeMaxChunks"
       }
     } else {
       dualProbeBranches = null
@@ -2505,6 +2487,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     lastEmittedInterimText = ""
     activeDetectedLanguage = null
     dualProbeBranches = null
+    dualProbeSpeechChunks = 0
     lockedForcedCandidate = null
   }
 
@@ -2523,7 +2506,6 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   private fun formatBranchEval(eval: DualProbeBranchEvaluation): String {
     val b = eval.branch
     return "${b.candidate.languageTag}(tok=${b.contentTokenCount}, avgLp=${formatScore(eval.avgLogProb)}, " +
-      "mlSelf=${formatConf(eval.mlKitSelf)}, mlOther=${formatConf(eval.mlKitOther)}, " +
       "score=${formatScore(eval.combinedScore)}, text=\"${b.lastDecodedText.take(40)}\")"
   }
 
@@ -2579,9 +2561,12 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     const val MASK_NEG_VALUE = -30_000.0f
     const val DEFAULT_DUAL_PROBE_MIN_CHUNKS = 3
     const val DEFAULT_DUAL_PROBE_MAX_CHUNKS = 6
-    private const val DUAL_PROBE_MIN_TOKENS_FOR_EARLY_STOP = 3
-    private const val DUAL_PROBE_EARLY_STOP_MARGIN = 0.45
-    private const val DUAL_PROBE_MLKIT_WEIGHT = 1.2
+    private const val DUAL_PROBE_MIN_TOKENS_FOR_EARLY_STOP = 5
+    private const val DUAL_PROBE_MIN_TOKENS_OTHER_BRANCH = 2
+    private const val DUAL_PROBE_MIN_CHARS_FOR_EARLY_STOP = 8
+    private const val DUAL_PROBE_EARLY_STOP_MARGIN = 0.25
+    private const val DUAL_PROBE_AMBIGUOUS_MARGIN = 0.15
+    private const val DUAL_PROBE_SOFT_EXTENSION_CHUNKS = 2
     private const val EMPTY_BRANCH_AVG_LOG_PROB = -10.0
     private const val INITIAL_PCM_CAPACITY = 16_000 * 2
     private const val SPEECH_MIN_ABS = 1e-3f
@@ -2646,7 +2631,6 @@ internal class NemotronStreamingTfliteAudioTranscriber(
         backend = backend,
         tokenizer = tokenizer,
         promptConfig = promptConfig,
-        textLanguageIdentifier = MlKitNemotronTextLanguageIdentifier(),
       )
     }
 
