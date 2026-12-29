@@ -818,7 +818,15 @@ internal fun LiveTranslateViewModel.stopAsrForTurnSubmission(
       val carriedOver = isCarriedOverAsrLanguage(resolvedLangCode, resolvedLangConf)
       isStoppingAsr = false
       if (asrSessionEpoch.get() == epoch) {
-        val finalClean = computeCleanPendingTranscript().ifBlank { fallbackTranscript }
+        val finalClean =
+          resolveFinalizedPendingTranscript(
+            confirmedBase = confirmedAsrTranscript,
+            latestRaw = latestRawAsrTranscript,
+            snapshotFinalText = finalizedSnapshot?.finalText.orEmpty(),
+            snapshotInterimText = finalizedSnapshot?.interimText.orEmpty(),
+            ignoredEchoPrefix = ignoredEchoPrefix,
+            fallbackLiveTranscript = fallbackTranscript,
+          )
         ignoredEchoPrefix = ""
         confirmedAsrTranscript = ""
         latestRawAsrTranscript = ""
@@ -928,6 +936,31 @@ private fun LiveTranslateViewModel.computeCleanPendingTranscript(): String {
   val raw = latestRawAsrTranscript.trim().ifBlank { confirmedAsrTranscript.trim() }
   val stripped = LiveChatBargeInEvaluator.stripIgnoredPrefix(raw, ignoredEchoPrefix).trim()
   return stripped.ifBlank { uiState.value.liveTranscript.trim() }
+}
+
+internal fun resolveFinalizedPendingTranscript(
+  confirmedBase: String,
+  latestRaw: String,
+  snapshotFinalText: String,
+  snapshotInterimText: String,
+  ignoredEchoPrefix: String,
+  fallbackLiveTranscript: String,
+): String {
+  val snapshotSegment = joinTranscript(snapshotFinalText, snapshotInterimText)
+  val snapshotCumulative =
+    if (snapshotSegment.isNotBlank()) {
+      joinTranscript(confirmedBase, snapshotSegment)
+    } else {
+      ""
+    }
+  val snapshotClean =
+    LiveChatBargeInEvaluator.stripIgnoredPrefix(snapshotCumulative, ignoredEchoPrefix).trim()
+  if (snapshotClean.isNotBlank()) {
+    return snapshotClean
+  }
+  val cachedRaw = latestRaw.trim().ifBlank { confirmedBase.trim() }
+  val cachedClean = LiveChatBargeInEvaluator.stripIgnoredPrefix(cachedRaw, ignoredEchoPrefix).trim()
+  return cachedClean.ifBlank { fallbackLiveTranscript.trim() }
 }
 
 private fun joinTranscript(base: String, segment: String): String {

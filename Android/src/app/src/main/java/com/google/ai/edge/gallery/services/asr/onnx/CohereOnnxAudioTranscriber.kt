@@ -505,6 +505,10 @@ internal class CohereOnnxAudioTranscriber(
   }
 
   private fun scoreDecodeResult(result: CohereDecodeResult): Triple<String, Int, Double> {
+    val text = vocab.decode(result.tokenIds, stripSpaceBeforePunctuation = false)
+    if (text.isBlank()) {
+      return Triple("", 0, EMPTY_BRANCH_AVG_LOG_PROB)
+    }
     var logProbSum = 0.0
     var contentCount = 0
     val n = min(result.tokenIds.size, result.tokenLogProbs.size)
@@ -519,7 +523,6 @@ internal class CohereOnnxAudioTranscriber(
       }
     }
     val avgLp = if (contentCount > 0) logProbSum / contentCount else EMPTY_BRANCH_AVG_LOG_PROB
-    val text = vocab.decode(result.tokenIds, stripSpaceBeforePunctuation = false)
     return Triple(text, contentCount, avgLp)
   }
 

@@ -779,4 +779,118 @@ class OnnxAsrEnginesTest {
     val lp = CohereOnnxAudioTranscriber.computeTokenLogProb(sharpLogits, 0, 3, 1)
     assertTrue(lp <= 0.0 && lp > -0.001)
   }
+
+  @Test
+  fun cohereOnnxTranscriber_blankWhitespaceTokenDoesNotLockDualProbe() {
+    val vocab =
+      OnnxAsrVocab.parse(
+        """
+        ▁ 0
+        <|startofcontext|> 1
+        <|startoftranscript|> 2
+        <|endoftext|> 3
+        <|pnc|> 4
+        <|verbatim|> 5
+        <|unklang|> 6
+        <|en|> 7
+        <|de|> 8
+        <|nospeech|> 9
+        ▁Guten 10
+        ▁Tag 11
+        """.trimIndent()
+      )
+    var dualCalls = 0
+    val fakeBackend =
+      object : CohereOnnxBackend {
+        override fun supportsDualPromptScoring(): Boolean = true
+
+        override fun transcribe(
+          features: NemoMelFeatures,
+          promptIds: LongArray,
+          eosTokenId: Int,
+          noSpeechTokenId: Int?,
+        ): List<Int> = listOf(10, 11)
+
+        override fun transcribeMultiplePrompts(
+          features: NemoMelFeatures,
+          promptIdsList: List<LongArray>,
+          eosTokenId: Int,
+          noSpeechTokenId: Int?,
+        ): List<com.google.ai.edge.gallery.services.asr.onnx.CohereDecodeResult> {
+          dualCalls++
+          return promptIdsList.map { prompt ->
+            val isGerman = prompt.last() == 8L
+            // Emit whitespace-only piece "▁" (token 0) with high log-prob on both branches.
+            com.google.ai.edge.gallery.services.asr.onnx.CohereDecodeResult(
+              tokenIds = listOf(0),
+              tokenLogProbs = doubleArrayOf(if (isGerman) -0.006 else -0.024),
+            )
+          }
+        }
+
+        override fun close() {}
+      }
+
+    var fakeNowMs = 0L
+    val transcriber =
+      CohereOnnxAudioTranscriber(
+        backend = fakeBackend,
+        vocab = vocab,
+        initialLanguageCode = AsrDefaults.AUTO_DETECT_LANGUAGE_CODE,
+        monotonicClockMs = { fakeNowMs },
+      )
+    transcriber.setCandidateLanguageCodes(listOf("en-US", "de-DE"))
+
+    // Even past the extended 3.0 s deadline (48_000 samples), whitespace-only output must NOT lock.
+    val speech = modulatedSpeechLikeWave(52_000)
+    transcriber.transcribe(speech.copyOfRange(0, 48_000), endOfStream = false)
+    assertEquals(1, dualCalls)
+    assertEquals(null, transcriber.latestDetectedLanguage())
+  }
+
+  @Test
+  fun onnxBufferedTranscriber_capsAdaptiveInterimIntervalAfterSlowDecode() {
+    var fakeNowMs = 0L
+    var decodeCalls = 0
+    val transcriber =
+      object :
+        com.google.ai.edge.gallery.services.asr.onnx.OnnxBufferedAudioTranscriber(
+          interimConfig =
+            com.google.ai.edge.gallery.services.asr.onnx.OnnxInterimStreamingConfig(
+              enabled = true,
+              firstInterimMinSamples = 9_600,
+              minSubsequentIntervalMs = 800L,
+              maxSubsequentIntervalMs = 1_500L,
+              decodeDurationMultiplier = 2L,
+            ),
+          monotonicClockMs = { fakeNowMs },
+        ) {
+        override fun decodePcm(pcm16k: FloatArray, isFinal: Boolean): String {
+          decodeCalls++
+          // Simulate a slow 2000 ms dual-probe decode on pass 1 (2 * 2000 = 4000 ms uncapped).
+          if (decodeCalls == 1) {
+            fakeNowMs += 2_000L
+          } else {
+            fakeNowMs += 300L
+          }
+          return "word$decodeCalls"
+        }
+
+        override fun close() {}
+      }
+
+    val speech = modulatedSpeechLikeWave(48_000)
+
+    // Pass 1 at 600 ms (9600 samples): triggers decode #1, lastDecodeMs = 2000 ms -> capped to 1500 ms.
+    transcriber.transcribe(speech.copyOfRange(0, 9_600), endOfStream = false)
+    assertEquals(1, decodeCalls)
+
+    // +1.0 s (16000 samples, total 25600): below 1500 ms cap -> should NOT decode yet.
+    transcriber.transcribe(speech.copyOfRange(9_600, 25_600), endOfStream = false)
+    assertEquals(1, decodeCalls)
+
+    // +0.6 s (9600 samples, total 35200, +1.6 s since pass 1): exceeds 1500 ms cap (well below 4000 ms uncapped) -> MUST decode.
+    transcriber.transcribe(speech.copyOfRange(25_600, 35_200), endOfStream = false)
+    assertEquals(2, decodeCalls)
+  }
 }

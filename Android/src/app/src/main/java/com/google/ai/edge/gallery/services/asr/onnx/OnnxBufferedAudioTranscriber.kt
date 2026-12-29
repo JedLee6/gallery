@@ -40,6 +40,7 @@ internal data class OnnxInterimStreamingConfig(
   val enabled: Boolean = false,
   val firstInterimMinSamples: Int = DEFAULT_FIRST_INTERIM_MIN_SAMPLES,
   val minSubsequentIntervalMs: Long = DEFAULT_MIN_SUBSEQUENT_INTERVAL_MS,
+  val maxSubsequentIntervalMs: Long = DEFAULT_MAX_SUBSEQUENT_INTERVAL_MS,
   val decodeDurationMultiplier: Long = DEFAULT_DECODE_DURATION_MULTIPLIER,
   val maxActiveWindowSamples: Int = DEFAULT_MAX_ACTIVE_WINDOW_SAMPLES,
   val seamOverlapSamples: Int = DEFAULT_SEAM_OVERLAP_SAMPLES,
@@ -47,6 +48,7 @@ internal data class OnnxInterimStreamingConfig(
   companion object {
     const val DEFAULT_FIRST_INTERIM_MIN_SAMPLES = 9_600 // 600 ms @ 16 kHz
     const val DEFAULT_MIN_SUBSEQUENT_INTERVAL_MS = 800L
+    const val DEFAULT_MAX_SUBSEQUENT_INTERVAL_MS = 1_500L
     const val DEFAULT_DECODE_DURATION_MULTIPLIER = 2L
     const val DEFAULT_MAX_ACTIVE_WINDOW_SAMPLES = 96_000 // 6.0 s @ 16 kHz
     const val DEFAULT_SEAM_OVERLAP_SAMPLES = 24_000 // 1.5 s @ 16 kHz
@@ -122,9 +124,10 @@ internal abstract class OnnxBufferedAudioTranscriber(
       } else {
         val intervalMs =
           maxOf(
-            interimConfig.minSubsequentIntervalMs,
-            interimConfig.decodeDurationMultiplier * lastDecodeDurationMs,
-          )
+              interimConfig.minSubsequentIntervalMs,
+              interimConfig.decodeDurationMultiplier * lastDecodeDurationMs,
+            )
+            .coerceAtMost(interimConfig.maxSubsequentIntervalMs)
         ((intervalMs * sampleRateHz.toLong()) / 1000L).toInt().coerceAtLeast(1)
       }
 
