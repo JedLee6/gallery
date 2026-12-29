@@ -23,10 +23,10 @@ import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
@@ -55,8 +55,9 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.data.MAX_AUDIO_CLIP_DURATION_SEC
@@ -122,7 +123,7 @@ fun AudioPlaybackPanel(
   }
 
   fun startPlaybackFrom(fraction: Float) {
-    val clamped = fraction.coerceIn(0f, 0.995f)
+    val clamped = if (fraction.isFinite()) fraction.coerceIn(0f, 0.995f) else 0f
     playGeneration++
     val myGen = playGeneration
     playbackJobState.value?.cancel()
@@ -166,93 +167,211 @@ fun AudioPlaybackPanel(
     }
   }
 
-  Row(verticalAlignment = Alignment.CenterVertically, modifier = modifier) {
-    // Button to play/stop the clip.
-    IconButton(
-      onClick = {
-        if (!isPlaying) {
-          startPlaybackFrom(playbackProgress)
-        } else {
-          stopPlaybackAndReset(resetProgress = false)
+  val preferredGraphWidth =
+    remember(barCount) {
+      maxOf((barCount * BAR_WIDTH + (barCount - 1) * BAR_SPACE).dp, 180.dp)
+    }
+  var wasPlayingBeforeDrag by remember { mutableStateOf(false) }
+
+  Layout(
+    modifier = modifier,
+    content = {
+      // 0: Button to play/stop the clip.
+      IconButton(
+        onClick = {
+          if (!isPlaying) {
+            startPlaybackFrom(playbackProgress)
+          } else {
+            stopPlaybackAndReset(resetProgress = false)
+          }
         }
+      ) {
+        Icon(
+          if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+          contentDescription =
+            stringResource(
+              if (isPlaying) R.string.cd_stop_playback_icon else R.string.cd_play_audio_icon
+            ),
+          tint = if (onDarkBg) Color.White else MaterialTheme.colorScheme.primary,
+        )
       }
-    ) {
-      Icon(
-        if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-        contentDescription =
-          stringResource(
-            if (isPlaying) R.string.cd_stop_playback_icon else R.string.cd_play_audio_icon
-          ),
-        tint = if (onDarkBg) Color.White else MaterialTheme.colorScheme.primary,
+
+      // 1: Draggable / tappable amplitude waveform scrubber.
+      AmplitudeBarGraph(
+        amplitudeLevels = amplitudeLevels,
+        progress = playbackProgress,
+        showThumb = playbackProgress > 0f || isPlaying || isDragging,
+        modifier =
+          Modifier.height(30.dp)
+            .pointerInput(audioData) {
+              detectTapGestures { offset ->
+                val width = size.width.coerceAtLeast(1).toFloat()
+                val fraction = (offset.x / width).coerceIn(0f, 1f)
+                playbackProgress = fraction
+                startPlaybackFrom(fraction)
+              }
+            }
+            .pointerInput(audioData) {
+              detectHorizontalDragGestures(
+                onDragStart = { offset ->
+                  isDragging = true
+                  wasPlayingBeforeDrag = isPlaying
+                  if (isPlaying) {
+                    playGeneration++
+                    playbackJobState.value?.cancel()
+                    playbackJobState.value = null
+                    stopPlayAudio(audioTrackState = audioTrackState)
+                    isPlaying = false
+                  }
+                  val width = size.width.coerceAtLeast(1).toFloat()
+                  playbackProgress = (offset.x / width).coerceIn(0f, 1f)
+                },
+                onHorizontalDrag = { change, _ ->
+                  change.consume()
+                  val width = size.width.coerceAtLeast(1).toFloat()
+                  playbackProgress = (change.position.x / width).coerceIn(0f, 1f)
+                },
+                onDragEnd = {
+                  isDragging = false
+                  if (wasPlayingBeforeDrag) {
+                    startPlaybackFrom(playbackProgress)
+                  }
+                },
+                onDragCancel = {
+                  isDragging = false
+                },
+              )
+            },
+        onDarkBg = onDarkBg,
+      )
+
+      // 2: Current / total timestamp.
+      val safeProgress = if (playbackProgress.isFinite()) playbackProgress.coerceIn(0f, 1f) else 0f
+      val currentSeconds = durationInSeconds * safeProgress
+      val timeText =
+        if (safeProgress > 0.005f || isPlaying || isDragging) {
+          "${"%.1f".format(currentSeconds)}s / ${"%.1f".format(durationInSeconds)}s"
+        } else {
+          "${"%.1f".format(durationInSeconds)}s"
+        }
+      Text(
+        text = timeText,
+        style = MaterialTheme.typography.labelLarge,
+        color = if (onDarkBg) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier.padding(start = 10.dp),
+      )
+    },
+  ) { measurables, constraints ->
+    val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+    val playButtonPlaceable = measurables[0].measure(looseConstraints)
+    val remainingAfterButton =
+      if (constraints.hasBoundedWidth) {
+        (constraints.maxWidth - playButtonPlaceable.width).coerceAtLeast(0)
+      } else {
+        Constraints.Infinity
+      }
+    val timeTextPlaceable =
+      measurables[2].measure(looseConstraints.copy(maxWidth = remainingAfterButton))
+    val resolvedGraphWidthPx =
+      computeAudioPlaybackGraphWidthPx(
+        maxContainerWidthPx = constraints.maxWidth,
+        hasBoundedWidth = constraints.hasBoundedWidth,
+        playButtonWidthPx = playButtonPlaceable.width,
+        timeTextWidthPx = timeTextPlaceable.width,
+        preferredGraphWidthPx = preferredGraphWidth.roundToPx(),
+      )
+    val waveformPlaceable =
+      measurables[1].measure(
+        looseConstraints.copy(
+          minWidth = resolvedGraphWidthPx,
+          maxWidth = resolvedGraphWidthPx,
+        )
+      )
+    val contentWidth =
+      playButtonPlaceable.width + waveformPlaceable.width + timeTextPlaceable.width
+    val layoutWidth = contentWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
+    val contentHeight =
+      maxOf(playButtonPlaceable.height, waveformPlaceable.height, timeTextPlaceable.height)
+    val layoutHeight = contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
+
+    layout(layoutWidth, layoutHeight) {
+      var x = 0
+      playButtonPlaceable.placeRelative(
+        x = x,
+        y = Alignment.CenterVertically.align(playButtonPlaceable.height, layoutHeight),
+      )
+      x += playButtonPlaceable.width
+      waveformPlaceable.placeRelative(
+        x = x,
+        y = Alignment.CenterVertically.align(waveformPlaceable.height, layoutHeight),
+      )
+      x += waveformPlaceable.width
+      timeTextPlaceable.placeRelative(
+        x = x,
+        y = Alignment.CenterVertically.align(timeTextPlaceable.height, layoutHeight),
       )
     }
+  }
+}
 
-    // Draggable / tappable amplitude waveform scrubber.
-    var graphWidthPx by remember { mutableIntStateOf(1) }
-    var wasPlayingBeforeDrag by remember { mutableStateOf(false) }
+internal data class AmplitudeBarGeometry(
+  val barWidthPx: Float,
+  val barSpacePx: Float,
+)
 
-    AmplitudeBarGraph(
-      amplitudeLevels = amplitudeLevels,
-      progress = playbackProgress,
-      showThumb = playbackProgress > 0f || isPlaying || isDragging,
-      modifier =
-        Modifier.weight(1f, fill = false)
-          .widthIn(min = 96.dp, max = maxOf((barCount * BAR_WIDTH + (barCount - 1) * BAR_SPACE).dp, 180.dp))
-          .height(30.dp)
-          .onSizeChanged { size -> graphWidthPx = size.width.coerceAtLeast(1) }
-          .pointerInput(audioData) {
-            detectTapGestures { offset ->
-              val fraction = (offset.x / graphWidthPx.toFloat()).coerceIn(0f, 1f)
-              playbackProgress = fraction
-              startPlaybackFrom(fraction)
-            }
-          }
-          .pointerInput(audioData) {
-            detectHorizontalDragGestures(
-              onDragStart = { offset ->
-                isDragging = true
-                wasPlayingBeforeDrag = isPlaying
-                if (isPlaying) {
-                  playGeneration++
-                  playbackJobState.value?.cancel()
-                  playbackJobState.value = null
-                  stopPlayAudio(audioTrackState = audioTrackState)
-                  isPlaying = false
-                }
-                playbackProgress = (offset.x / graphWidthPx.toFloat()).coerceIn(0f, 1f)
-              },
-              onHorizontalDrag = { change, _ ->
-                change.consume()
-                playbackProgress = (change.position.x / graphWidthPx.toFloat()).coerceIn(0f, 1f)
-              },
-              onDragEnd = {
-                isDragging = false
-                if (wasPlayingBeforeDrag) {
-                  startPlaybackFrom(playbackProgress)
-                }
-              },
-              onDragCancel = {
-                isDragging = false
-              },
-            )
-          },
-      onDarkBg = onDarkBg,
-    )
+internal fun computeAudioPlaybackGraphWidthPx(
+  maxContainerWidthPx: Int,
+  hasBoundedWidth: Boolean,
+  playButtonWidthPx: Int,
+  timeTextWidthPx: Int,
+  preferredGraphWidthPx: Int,
+): Int {
+  val safePreferred = preferredGraphWidthPx.coerceAtLeast(0)
+  if (!hasBoundedWidth) {
+    return safePreferred
+  }
+  val available = (maxContainerWidthPx - playButtonWidthPx - timeTextWidthPx).coerceAtLeast(0)
+  return available.coerceAtMost(safePreferred)
+}
 
-    // Current / total timestamp.
-    val currentSeconds = durationInSeconds * playbackProgress.coerceIn(0f, 1f)
-    val timeText =
-      if (playbackProgress > 0.005f || isPlaying || isDragging) {
-        "${"%.1f".format(currentSeconds)}s / ${"%.1f".format(durationInSeconds)}s"
-      } else {
-        "${"%.1f".format(durationInSeconds)}s"
-      }
-    Text(
-      text = timeText,
-      style = MaterialTheme.typography.labelLarge,
-      color = if (onDarkBg) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-      modifier = Modifier.padding(start = 10.dp),
-    )
+internal fun computeAmplitudeBarGeometry(
+  widthPx: Float,
+  barCount: Int,
+  preferredSpacePx: Float,
+): AmplitudeBarGeometry {
+  if (widthPx <= 0f || barCount <= 0) {
+    return AmplitudeBarGeometry(barWidthPx = 0f, barSpacePx = 0f)
+  }
+  if (barCount == 1) {
+    return AmplitudeBarGeometry(barWidthPx = widthPx, barSpacePx = 0f)
+  }
+  val safePreferredSpacePx = preferredSpacePx.coerceAtLeast(0f)
+  val rawBarWidth = (widthPx - safePreferredSpacePx * (barCount - 1)) / barCount
+  if (rawBarWidth >= 1f) {
+    return AmplitudeBarGeometry(barWidthPx = rawBarWidth, barSpacePx = safePreferredSpacePx)
+  }
+  val slotWidth = widthPx / barCount
+  val compactSpace = (slotWidth * 0.35f).coerceAtMost(safePreferredSpacePx)
+  val compactWidth = ((widthPx - compactSpace * (barCount - 1)) / barCount).coerceAtLeast(0.5f)
+  return AmplitudeBarGeometry(barWidthPx = compactWidth, barSpacePx = compactSpace)
+}
+
+internal fun computeAmplitudeThumbX(
+  widthPx: Float,
+  progress: Float,
+  marginPx: Float,
+): Float {
+  if (widthPx <= 0f) return 0f
+  val clampedProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+  val safeMarginPx = marginPx.coerceAtLeast(0f)
+  val maxThumbX = (widthPx - safeMarginPx).coerceAtLeast(0f)
+  val minThumbX = safeMarginPx.coerceAtMost(maxThumbX)
+  return if (minThumbX >= maxThumbX) {
+    widthPx / 2f
+  } else {
+    (widthPx * clampedProgress).coerceIn(minThumbX, maxThumbX)
   }
 }
 
@@ -267,44 +386,68 @@ private fun AmplitudeBarGraph(
   val barColor = MaterialTheme.customColors.waveFormBgColor
   val progressColor = if (onDarkBg) Color.White else MaterialTheme.colorScheme.primary
 
-  Canvas(modifier = modifier) {
-    val barCount = amplitudeLevels.size
-    val barWidth = (size.width - BAR_SPACE.dp.toPx() * (barCount - 1)) / barCount
-    val cornerRadius = CornerRadius(x = barWidth, y = barWidth)
-    val maxBarHeight = size.height * 0.78f
-
-    drawIntoCanvas { canvas ->
-      canvas.saveLayer(size.toRect(), androidx.compose.ui.graphics.Paint())
-
-      amplitudeLevels.forEachIndexed { index, level ->
-        val barHeight = (level * maxBarHeight).coerceAtLeast(2f)
-        val left = index * (barWidth + BAR_SPACE.dp.toPx())
-        drawRoundRect(
-          color = barColor,
-          topLeft = Offset(x = left, y = size.height / 2 - barHeight / 2),
-          size = Size(barWidth, barHeight),
-          cornerRadius = cornerRadius,
+  // Wrap Canvas in a Box with fillMaxSize so Canvas always receives fixed width/height
+  // constraints (SpacerMeasurePolicy collapses non-fixed dimensions to 0 in DrawScope).
+  Box(modifier = modifier) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      if (size.width <= 0f || size.height <= 0f || amplitudeLevels.isEmpty()) {
+        return@Canvas
+      }
+      val barCount = amplitudeLevels.size
+      val geometry =
+        computeAmplitudeBarGeometry(
+          widthPx = size.width,
+          barCount = barCount,
+          preferredSpacePx = BAR_SPACE.dp.toPx(),
         )
+      val barWidth = geometry.barWidthPx
+      val effectiveSpacePx = geometry.barSpacePx
+      val cornerRadius = CornerRadius(x = barWidth, y = barWidth)
+      val maxBarHeight = size.height * 0.78f
+      val clampedProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+
+      drawIntoCanvas { canvas ->
+        canvas.saveLayer(size.toRect(), androidx.compose.ui.graphics.Paint())
+
+        amplitudeLevels.forEachIndexed { index, level ->
+          val safeLevel = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+          val barHeight =
+            (safeLevel * maxBarHeight).coerceIn(2f.coerceAtMost(size.height), size.height)
+          val left = index * (barWidth + effectiveSpacePx)
+          drawRoundRect(
+            color = barColor,
+            topLeft = Offset(x = left, y = size.height / 2 - barHeight / 2),
+            size = Size(barWidth, barHeight),
+            cornerRadius = cornerRadius,
+          )
+        }
+
+        val progressWidth = size.width * clampedProgress
+        drawRect(
+          color = progressColor,
+          topLeft = Offset.Zero,
+          size = Size(progressWidth, size.height),
+          blendMode = BlendMode.SrcIn,
+        )
+
+        canvas.restore()
       }
 
-      val progressWidth = size.width * progress.coerceIn(0f, 1f)
-      drawRect(
-        color = progressColor,
-        topLeft = Offset.Zero,
-        size = Size(progressWidth, size.height),
-        blendMode = BlendMode.SrcIn,
-      )
-
-      canvas.restore()
-    }
-
-    if (showThumb) {
-      val thumbX = (size.width * progress.coerceIn(0f, 1f)).coerceIn(4.dp.toPx(), size.width - 4.dp.toPx())
-      drawCircle(
-        color = progressColor,
-        radius = 4.5.dp.toPx(),
-        center = Offset(thumbX, size.height / 2f),
-      )
+      if (showThumb) {
+        val thumbX =
+          computeAmplitudeThumbX(
+            widthPx = size.width,
+            progress = clampedProgress,
+            marginPx = 4.dp.toPx(),
+          )
+        val thumbRadiusPx =
+          4.5.dp.toPx().coerceAtMost(size.width / 2f).coerceAtMost(size.height / 2f)
+        drawCircle(
+          color = progressColor,
+          radius = thumbRadiusPx,
+          center = Offset(thumbX, size.height / 2f),
+        )
+      }
     }
   }
 }
