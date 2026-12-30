@@ -35,18 +35,24 @@ class AudioPauseSegmenterAndSrtTest {
     repeat(5) { segments += segmenter.processChunk(chunkWithAmplitude(0.002f)) }
     // Utterance 1: 1.0 s speech
     repeat(10) { segments += segmenter.processChunk(chunkWithAmplitude(0.15f)) }
-    // 700 ms pause (>= 600 ms pause hangover) -> must split after Utterance 1
-    repeat(7) { segments += segmenter.processChunk(chunkWithAmplitude(0.002f)) }
+    // 600 ms pause (>= 400 ms pause hangover) -> must split after Utterance 1
+    repeat(6) { segments += segmenter.processChunk(chunkWithAmplitude(0.002f)) }
     // Utterance 2: 0.8 s speech
     repeat(8) { segments += segmenter.processChunk(chunkWithAmplitude(0.18f)) }
+    // 400 ms pause (== 400 ms pause hangover) -> also splits cleanly before Utterance 3
+    repeat(4) { segments += segmenter.processChunk(chunkWithAmplitude(0.002f)) }
+    // Utterance 3: 0.6 s speech
+    repeat(6) { segments += segmenter.processChunk(chunkWithAmplitude(0.16f)) }
     // EOF flush
     segments += segmenter.flush()
 
-    assertEquals(2, segments.size)
+    assertEquals(3, segments.size)
     assertTrue("First segment start >= 200 ms: ${segments[0].startMs}", segments[0].startMs >= 200L)
     assertTrue("First segment ends before second begins", segments[0].endMs < segments[1].startMs)
+    assertTrue("Second segment does not overlap third", segments[1].endMs <= segments[2].startMs)
     assertTrue(segments[0].pcm16Bytes.isNotEmpty())
     assertTrue(segments[1].pcm16Bytes.isNotEmpty())
+    assertTrue(segments[2].pcm16Bytes.isNotEmpty())
   }
 
   @Test
@@ -55,7 +61,7 @@ class AudioPauseSegmenterAndSrtTest {
     val segments = mutableListOf<AudioSpeechSegment>()
 
     repeat(6) { segments += segmenter.processChunk(chunkWithAmplitude(0.15f)) }
-    // Brief 300 ms breath dip (< 600 ms hangover) should stay in the same block
+    // Brief 300 ms breath dip (< 400 ms hangover) should stay in the same block
     repeat(3) { segments += segmenter.processChunk(chunkWithAmplitude(0.001f)) }
     repeat(6) { segments += segmenter.processChunk(chunkWithAmplitude(0.15f)) }
     segments += segmenter.flush()
@@ -69,17 +75,18 @@ class AudioPauseSegmenterAndSrtTest {
     val segmenter = AudioPauseSegmenter()
     val segments = mutableListOf<AudioSpeechSegment>()
 
-    // 25 seconds of continuous speech without pauses, with a slightly quieter dip at chunk 165
+    // 25 seconds of continuous speech without pauses, with a slightly quieter dip at chunk 65
     for (i in 0 until 250) {
-      val amp = if (i == 165) 0.04f else 0.20f
+      val amp = if (i == 65) 0.04f else 0.20f
       segments += segmenter.processChunk(chunkWithAmplitude(amp))
     }
     segments += segmenter.flush()
 
-    assertEquals(2, segments.size)
-    assertTrue("First chunk capped around 16.5-18s", segments[0].endMs in 15_000L..18_000L)
+    assertEquals(4, segments.size)
+    assertTrue("First chunk capped <= 8.0s: ${segments[0].endMs}", segments[0].endMs in 6_000L..8_000L)
+    assertTrue("Each segment duration <= 8.0s", segments.all { (it.endMs - it.startMs) <= 8_000L })
     assertEquals("Tail segment begins seamlessly right after split", segments[0].endMs, segments[1].startMs)
-    assertEquals(25_000L, segments[1].endMs)
+    assertEquals(25_000L, segments.last().endMs)
   }
 
   @Test
@@ -130,12 +137,90 @@ class AudioPauseSegmenterAndSrtTest {
     segments += segmenter.processChunk(chunkWithAmplitude(0.08f))
     repeat(7) { segments += segmenter.processChunk(chunkWithAmplitude(0.001f)) }
 
-    // Continuous speech crossing 18s hard split with a tiny 200ms tail after split.
-    repeat(182) { segments += segmenter.processChunk(chunkWithAmplitude(0.15f)) }
+    // Continuous speech crossing 8s hard split with a tiny 200ms tail after split.
+    repeat(82) { segments += segmenter.processChunk(chunkWithAmplitude(0.15f)) }
     segments += segmenter.flush()
 
     assertEquals(3, segments.size)
-    assertEquals(18_200L + 1_300L, segments.last().endMs)
+    assertEquals(8_200L + 1_300L, segments.last().endMs)
+  }
+
+  @Test
+  fun segmenterSplitsOnBackgroundMusicPauseAndSoftSplitThreshold() {
+    val segmenter = AudioPauseSegmenter()
+    val segments = mutableListOf<AudioSpeechSegment>()
+
+    // Spoken audio (~0.15 RMS) with mild background music (~0.009 RMS) during 500ms gaps
+    repeat(20) { segments += segmenter.processChunk(chunkWithAmplitude(0.15f)) }
+    repeat(5) { segments += segmenter.processChunk(chunkWithAmplitude(0.009f)) }
+    // Continuous 5.0 s speech with a 200 ms soft breath dip at 4.6 s (past 4.5 s softSplitChunks)
+    repeat(46) { segments += segmenter.processChunk(chunkWithAmplitude(0.15f)) }
+    repeat(2) { segments += segmenter.processChunk(chunkWithAmplitude(0.012f)) }
+    repeat(15) { segments += segmenter.processChunk(chunkWithAmplitude(0.15f)) }
+    segments += segmenter.flush()
+
+    assertEquals(3, segments.size)
+    assertTrue(segments.all { (it.endMs - it.startMs) <= 5_500L })
+  }
+
+  @Test
+  fun subtitleSplitterBreaksMultiSentenceAndLongClausesIntoTimedCues() {
+    // 1. Multi-sentence English with abbreviations/decimals preserved.
+    val multi =
+      SubtitleSegmentSplitter.splitToSubtitleSegments(
+        startMs = 0L,
+        endMs = 9_000L,
+        text = "Dr. Smith checked v1.0 today. It cost $3.50 in the U.S. Wait... really? Yes, let's go!",
+        startingIndex = 0,
+      )
+    assertEquals(3, multi.size)
+    assertEquals("Dr. Smith checked v1.0 today.", multi[0].originalText)
+    assertEquals("It cost $3.50 in the U.S. Wait... really?", multi[1].originalText)
+    assertEquals("Yes, let's go!", multi[2].originalText)
+    assertEquals(0L, multi.first().startMs)
+    assertEquals(9_000L, multi.last().endMs)
+    assertEquals(multi[0].endMs, multi[1].startMs)
+    assertEquals(multi[1].endMs, multi[2].startMs)
+
+    // 2. Multi-sentence CJK without spaces.
+    val cjkMulti =
+      SubtitleSegmentSplitter.splitToSubtitleSegments(
+        startMs = 1_000L,
+        endMs = 7_000L,
+        text = "大家好！欢迎来到我的频道。今天我们来聊聊离线字幕。",
+        startingIndex = 5,
+      )
+    assertEquals(3, cjkMulti.size)
+    assertEquals(5, cjkMulti[0].index)
+    assertEquals(6, cjkMulti[1].index)
+    assertEquals(7, cjkMulti[2].index)
+    assertEquals("大家好！", cjkMulti[0].originalText)
+    assertEquals("欢迎来到我的频道。", cjkMulti[1].originalText)
+    assertEquals("今天我们来聊聊离线字幕。", cjkMulti[2].originalText)
+
+    // 3. Single long comma-separated / unpunctuated sentence splits into balanced cues.
+    val longSentence =
+      SubtitleSegmentSplitter.splitToSubtitleSegments(
+        startMs = 0L,
+        endMs = 6_000L,
+        text =
+          "First we decode the audio stream in small chunks, then we detect natural pauses, and finally we translate each subtitle cue.",
+      )
+    assertTrue("Expected >= 2 subtitle cues, got ${longSentence.size}", longSentence.size >= 2)
+    assertTrue(longSentence.all { it.originalText.length <= 84 })
+    assertEquals(0L, longSentence.first().startMs)
+    assertEquals(6_000L, longSentence.last().endMs)
+
+    // 4. Unpunctuated speech splits evenly at word boundaries.
+    val unpunctuated =
+      SubtitleSegmentSplitter.splitToSubtitleSegments(
+        startMs = 0L,
+        endMs = 5_000L,
+        text =
+          "today we are going to walk through how to build responsive video subtitles completely offline on android",
+      )
+    assertEquals(2, unpunctuated.size)
+    assertTrue(unpunctuated.all { it.originalText.length <= 72 })
   }
 
   @Test

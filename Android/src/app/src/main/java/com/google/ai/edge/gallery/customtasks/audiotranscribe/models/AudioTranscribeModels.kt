@@ -27,6 +27,8 @@ import com.google.ai.edge.gallery.services.asr.AsrEngineType
 import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import com.google.gson.GsonBuilder
 import java.util.Locale
+import java.util.UUID
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -167,8 +169,8 @@ data class AudioTranscribeTranslationUiState(
  * Pure-Kotlin streaming speech-pause segmenter for 16 kHz mono float audio.
  *
  * Accepts sequential ~100 ms frames without buffering the whole recording in memory, keeping peak
- * PCM allocation bounded to a single utterance window (at most ~18 seconds / ~576 KB) even when
- * processing 60+ minute recordings.
+ * PCM allocation bounded to a single utterance window (at most ~8 seconds / ~256 KB) even when
+ * processing 60+ minute recordings, producing subtitle-paced audio segments.
  */
 class AudioPauseSegmenter(
   private val sampleRateHz: Int = DEFAULT_SAMPLE_RATE_HZ,
@@ -196,10 +198,13 @@ class AudioPauseSegmenter(
   private var noiseFloorRms = INITIAL_NOISE_FLOOR_RMS
   private var inSpeech = false
   private var silentRun = 0
+  private var softSilentRun = 0
   private var voicedCount = 0
   private var maxVoicedRms = 0f
+  private var activeSpeechEmaRms = 0f
   private var carriedFromSplit = false
   private var lastVoicedIdx = -1
+  private var lastSoftVoicedIdx = -1
   private var nextSegmentIndex = 0
 
   /** Feeds one sequential decoded mono float chunk and emits zero or more pause-split segments. */
@@ -243,9 +248,12 @@ class AudioPauseSegmenter(
         activeChunks.add(frame)
         voicedCount = 1
         maxVoicedRms = rms
+        activeSpeechEmaRms = rms
         carriedFromSplit = false
         silentRun = 0
+        softSilentRun = 0
         lastVoicedIdx = activeChunks.lastIndex
+        lastSoftVoicedIdx = activeChunks.lastIndex
       } else {
         if (preRoll.size >= preRollChunks) {
           preRoll.removeFirst()
@@ -256,20 +264,55 @@ class AudioPauseSegmenter(
     }
 
     activeChunks.add(frame)
-    if (isSpeech) {
+    // Use an adaptive relative pause floor once speech is established so low-level background
+    // music or room ambience in videos does not prevent silence pauses from splitting segments.
+    val adaptivePauseThreshold =
+      if (voicedCount >= minSpeechChunks) {
+        maxOf(
+          sustainThreshold,
+          minOf(activeSpeechEmaRms * PAUSE_RELATIVE_RATIO, MAX_ADAPTIVE_PAUSE_RMS),
+        )
+      } else {
+        sustainThreshold
+      }
+    val softPauseThreshold =
+      if (voicedCount >= minSpeechChunks) {
+        maxOf(
+          adaptivePauseThreshold,
+          minOf(activeSpeechEmaRms * SOFT_PAUSE_RELATIVE_RATIO, MAX_SOFT_PAUSE_RMS),
+        )
+      } else {
+        adaptivePauseThreshold
+      }
+
+    val isPauseChunk = !isSpeech || rms < adaptivePauseThreshold
+    if (!isPauseChunk) {
       voicedCount++
       maxVoicedRms = maxOf(maxVoicedRms, rms)
+      if (rms >= onsetThreshold) {
+        activeSpeechEmaRms =
+          if (activeSpeechEmaRms <= 0f) rms
+          else activeSpeechEmaRms * (1f - ACTIVE_SPEECH_EMA_ALPHA) + rms * ACTIVE_SPEECH_EMA_ALPHA
+      }
       silentRun = 0
       lastVoicedIdx = activeChunks.lastIndex
     } else {
       silentRun++
     }
 
+    if (rms >= softPauseThreshold) {
+      softSilentRun = 0
+      lastSoftVoicedIdx = activeChunks.lastIndex
+    } else {
+      softSilentRun++
+    }
+
     val emitted = mutableListOf<AudioSpeechSegment>()
     if (silentRun >= pauseHangoverChunks) {
       finalizeActiveSegment(carryTail = false)?.let(emitted::add)
-    } else if (activeChunks.size >= softSplitChunks && silentRun >= microPauseChunks) {
-      finalizeActiveSegment(carryTail = false)?.let(emitted::add)
+    } else if (activeChunks.size >= softSplitChunks && softSilentRun >= microPauseChunks) {
+      finalizeActiveSegment(carryTail = false, preferredEndVoicedIdx = lastSoftVoicedIdx)
+        ?.let(emitted::add)
     } else if (activeChunks.size >= maxSegmentChunks) {
       finalizeAtLowestEnergySplit()?.let(emitted::add)
     }
@@ -286,17 +329,22 @@ class AudioPauseSegmenter(
     return if (segment != null) listOf(segment) else emptyList()
   }
 
-  private fun finalizeActiveSegment(carryTail: Boolean): AudioSpeechSegment? {
+  private fun finalizeActiveSegment(
+    carryTail: Boolean,
+    preferredEndVoicedIdx: Int = lastVoicedIdx,
+  ): AudioSpeechSegment? {
     val onsetThreshold = maxOf(minSpeechRms, noiseFloorRms * speechMultiplier)
     val hasEnoughSpeech =
       voicedCount >= minSpeechChunks ||
         carriedFromSplit ||
         (voicedCount >= 1 && maxVoicedRms >= onsetThreshold * STRONG_SHORT_WORD_MULTIPLIER)
-    if (lastVoicedIdx < 0 || !hasEnoughSpeech) {
+    val effectiveLastVoicedIdx =
+      if (preferredEndVoicedIdx >= 0) preferredEndVoicedIdx else lastVoicedIdx
+    if (effectiveLastVoicedIdx < 0 || !hasEnoughSpeech) {
       if (!carryTail) resetActiveState()
       return null
     }
-    val inclusiveEndIdx = minOf(activeChunks.lastIndex, lastVoicedIdx + trailingKeepChunks)
+    val inclusiveEndIdx = minOf(activeChunks.lastIndex, effectiveLastVoicedIdx + trailingKeepChunks)
     val startIdx = 0
     val startMs = activeChunks[startIdx].startMs
     val endMs = activeChunks[inclusiveEndIdx].endMs
@@ -357,8 +405,11 @@ class AudioPauseSegmenter(
       carriedFromSplit = true
       voicedCount = tail.count { it.isSpeech }
       maxVoicedRms = tail.maxOf { it.rms }
+      activeSpeechEmaRms = maxVoicedRms
       lastVoicedIdx = tail.indexOfLast { it.isSpeech }.let { if (it >= 0) it else tail.lastIndex }
+      lastSoftVoicedIdx = lastVoicedIdx
       silentRun = if (tail.last().isSpeech) 0 else tail.size - 1 - lastVoicedIdx
+      softSilentRun = silentRun
     }
     return segment
   }
@@ -368,10 +419,13 @@ class AudioPauseSegmenter(
     activeChunks.clear()
     preRoll.clear()
     silentRun = 0
+    softSilentRun = 0
     voicedCount = 0
     maxVoicedRms = 0f
+    activeSpeechEmaRms = 0f
     carriedFromSplit = false
     lastVoicedIdx = -1
+    lastSoftVoicedIdx = -1
   }
 
   private fun encodePcm16(chunks: List<ChunkFrame>, endInclusiveIdx: Int): ByteArray {
@@ -399,10 +453,10 @@ class AudioPauseSegmenter(
     const val DEFAULT_SPEECH_MULTIPLIER = 2.0f
     const val DEFAULT_PRE_ROLL_CHUNKS = 3
     const val DEFAULT_MIN_SPEECH_CHUNKS = 2
-    const val DEFAULT_PAUSE_HANGOVER_CHUNKS = 6 // 600 ms speaking pause triggers a segment split
-    const val DEFAULT_SOFT_SPLIT_CHUNKS = 140 // 14 s soft threshold looks for brief 200 ms breaths
+    const val DEFAULT_PAUSE_HANGOVER_CHUNKS = 4 // 400 ms speaking pause triggers a subtitle segment split
+    const val DEFAULT_SOFT_SPLIT_CHUNKS = 45 // 4.5 s soft threshold looks for brief 200 ms breaths/dips
     const val DEFAULT_MICRO_PAUSE_CHUNKS = 2
-    const val DEFAULT_MAX_SEGMENT_CHUNKS = 180 // 18 s hard cap keeps ASR/SRT blocks readable
+    const val DEFAULT_MAX_SEGMENT_CHUNKS = 80 // 8.0 s hard cap keeps ASR/SRT blocks subtitle-sized
     const val DEFAULT_TRAILING_KEEP_CHUNKS = 2
 
     private const val INITIAL_NOISE_FLOOR_RMS = 0.002f
@@ -414,6 +468,11 @@ class AudioPauseSegmenter(
     private const val NOISE_FLOOR_DECAY_ALPHA = 0.15f
     private const val SUSTAIN_THRESHOLD_FACTOR = 0.65f
     private const val STRONG_SHORT_WORD_MULTIPLIER = 1.35f
+    private const val ACTIVE_SPEECH_EMA_ALPHA = 0.15f
+    private const val PAUSE_RELATIVE_RATIO = 0.10f
+    private const val MAX_ADAPTIVE_PAUSE_RMS = 0.015f
+    private const val SOFT_PAUSE_RELATIVE_RATIO = 0.18f
+    private const val MAX_SOFT_PAUSE_RMS = 0.024f
 
     fun computeRms(samples: FloatArray): Float {
       if (samples.isEmpty()) return 0f
@@ -423,6 +482,359 @@ class AudioPauseSegmenter(
       }
       return sqrt(sumSq / samples.size).toFloat()
     }
+  }
+}
+
+/**
+ * Splits multi-sentence or overly long ASR transcripts into concise video-subtitle cues while
+ * proportionally distributing the source segment's `[startMs, endMs]` time span.
+ */
+object SubtitleSegmentSplitter {
+  const val DEFAULT_MAX_LATIN_CHARS = 72
+  const val DEFAULT_MAX_CJK_CHARS = 28
+  private const val MIN_SPLITTABLE_DURATION_MS = 1_600L
+  private const val MIN_SUB_CUE_DURATION_MS = 350L
+  private const val MIN_LONG_SPLIT_CUE_DURATION_MS = 800L
+  private const val MIN_CLAUSE_LATIN_CHARS = 14
+  private const val MIN_CLAUSE_CJK_CHARS = 6
+  private const val MIN_CLAUSE_WORDS = 2
+
+  private val ABBREVIATIONS =
+    setOf(
+      "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "fig", "no", "inc", "ltd",
+      "e.g", "i.e", "u.s", "u.k", "a.m", "p.m",
+    )
+
+  private val CLOSING_WRAPPERS = setOf('"', '\'', '”', '’', '」', '』', '】', '）', ')', ']')
+  private val CJK_SENTENCE_ENDERS = setOf('。', '！', '？')
+  private val LATIN_SENTENCE_ENDERS = setOf('.', '!', '?')
+  private val CLAUSE_PUNCTUATION = setOf(',', '，', '、', ';', '；', ':', '：', '—', '–')
+
+  fun splitToSubtitleSegments(
+    startMs: Long,
+    endMs: Long,
+    text: String,
+    startingIndex: Int = 0,
+    maxLatinChars: Int = DEFAULT_MAX_LATIN_CHARS,
+    maxCjkChars: Int = DEFAULT_MAX_CJK_CHARS,
+  ): List<TranscriptSegment> {
+    val normalized = text.trim().replace(Regex("\\s+"), " ")
+    if (normalized.isEmpty()) return emptyList()
+
+    val safeStart = startMs.coerceAtLeast(0L)
+    val safeEnd = maxOf(endMs, safeStart + 200L)
+    val totalDurationMs = safeEnd - safeStart
+
+    val sentenceCues = mergeTinySentenceCues(splitSentences(normalized), totalDurationMs)
+    val weights = sentenceCues.map { cueWeight(it) }
+    val totalWeight = weights.sum().coerceAtLeast(1L)
+
+    val finalCues = mutableListOf<String>()
+    for (i in sentenceCues.indices) {
+      val cue = sentenceCues[i]
+      val estDurationMs = (totalDurationMs * weights[i]) / totalWeight
+      val limit = if (isCjkDominant(cue)) maxCjkChars else maxLatinChars
+      if (cue.length > limit && estDurationMs >= MIN_SPLITTABLE_DURATION_MS) {
+        val maxPartsByDuration =
+          (estDurationMs / MIN_LONG_SPLIT_CUE_DURATION_MS).toInt().coerceAtLeast(1)
+        finalCues += splitLongCue(cue, maxChars = limit, maxParts = maxPartsByDuration)
+      } else {
+        finalCues += cue
+      }
+    }
+
+    return distributeTimestamps(
+      cues = finalCues.ifEmpty { listOf(normalized) },
+      startMs = safeStart,
+      endMs = safeEnd,
+      startingIndex = startingIndex,
+    )
+  }
+
+  internal fun splitSentences(text: String): List<String> {
+    val cues = mutableListOf<String>()
+    var cueStart = 0
+    var i = 0
+    while (i < text.length) {
+      val ch = text[i]
+      if (ch in CJK_SENTENCE_ENDERS) {
+        var end = i + 1
+        while (end < text.length && text[end] in CJK_SENTENCE_ENDERS) {
+          end++
+        }
+        while (end < text.length && text[end] in CLOSING_WRAPPERS) {
+          end++
+        }
+        val slice = text.substring(cueStart, end).trim()
+        if (slice.isNotEmpty()) cues += slice
+        cueStart = end
+        while (cueStart < text.length && text[cueStart].isWhitespace()) {
+          cueStart++
+        }
+        i = cueStart
+        continue
+      }
+
+      if (ch in LATIN_SENTENCE_ENDERS) {
+        var end = i + 1
+        val isEllipsis = ch == '.' && end < text.length && text[end] == '.'
+        while (end < text.length && text[end] in LATIN_SENTENCE_ENDERS) {
+          end++
+        }
+        val isAbbrev = ch == '.' && !isEllipsis && isAbbreviationOrDecimal(text, dotIndex = i)
+        var afterWrappers = end
+        while (afterWrappers < text.length && text[afterWrappers] in CLOSING_WRAPPERS) {
+          afterWrappers++
+        }
+        val hasTrailingSpace =
+          afterWrappers < text.length && text[afterWrappers].isWhitespace()
+        val nextNonSpaceIdx =
+          if (hasTrailingSpace) {
+            var idx = afterWrappers
+            while (idx < text.length && text[idx].isWhitespace()) idx++
+            idx
+          } else {
+            -1
+          }
+        val startsNewSentence =
+          nextNonSpaceIdx in text.indices && !text[nextNonSpaceIdx].isLowerCase()
+
+        if (!isAbbrev && hasTrailingSpace && startsNewSentence) {
+          val slice = text.substring(cueStart, afterWrappers).trim()
+          if (slice.isNotEmpty()) cues += slice
+          cueStart = nextNonSpaceIdx
+          i = cueStart
+          continue
+        }
+        i = end
+        continue
+      }
+      i++
+    }
+    if (cueStart < text.length) {
+      val tail = text.substring(cueStart).trim()
+      if (tail.isNotEmpty()) cues += tail
+    }
+    return cues.ifEmpty { listOf(text) }
+  }
+
+  private fun isAbbreviationOrDecimal(text: String, dotIndex: Int): Boolean {
+    val prev = if (dotIndex > 0) text[dotIndex - 1] else '\u0000'
+    val next = if (dotIndex + 1 < text.length) text[dotIndex + 1] else '\u0000'
+    if (prev.isDigit() && next.isDigit()) return true
+
+    // Walk backward to the start of the token preceding the dot.
+    var start = dotIndex - 1
+    while (start >= 0 && !text[start].isWhitespace()) {
+      start--
+    }
+    val token = text.substring(start + 1, dotIndex).trimStart('"', '\'', '(', '[')
+    if (token.isEmpty()) return true
+    val normalized = token.lowercase(Locale.US)
+    if (normalized in ABBREVIATIONS) return true
+    // Single initial letter (e.g., "J. Smith") or dotted acronym ("U.S.A.")
+    if (token.length == 1 && token[0].isLetter()) return true
+    if (token.contains('.') && token.all { it.isLetter() || it == '.' }) return true
+    return false
+  }
+
+  private fun mergeTinySentenceCues(cues: List<String>, totalDurationMs: Long): List<String> {
+    if (cues.size <= 1) return cues
+    val maxCues = (totalDurationMs / MIN_SUB_CUE_DURATION_MS).toInt().coerceAtLeast(1)
+    if (cues.size <= maxCues) return cues
+
+    val merged = cues.toMutableList()
+    while (merged.size > maxCues && merged.size > 1) {
+      // Merge the shortest adjacent pair.
+      var bestIdx = 0
+      var bestLen = Int.MAX_VALUE
+      for (i in 0 until merged.lastIndex) {
+        val combinedLen = merged[i].length + merged[i + 1].length
+        if (combinedLen < bestLen) {
+          bestLen = combinedLen
+          bestIdx = i
+        }
+      }
+      val separator = if (isCjkDominant(merged[bestIdx]) && isCjkDominant(merged[bestIdx + 1])) "" else " "
+      merged[bestIdx] = merged[bestIdx] + separator + merged[bestIdx + 1]
+      merged.removeAt(bestIdx + 1)
+    }
+    return merged
+  }
+
+  private fun splitLongCue(cue: String, maxChars: Int, maxParts: Int): List<String> {
+    if (cue.length <= maxChars || maxParts <= 1) return listOf(cue)
+    val cjk = isCjkDominant(cue)
+    val desiredParts =
+      minOf(maxParts, ceil(cue.length.toDouble() / maxChars.toDouble()).toInt()).coerceAtLeast(2)
+    return splitBalancedRecursive(
+      text = cue,
+      remainingParts = desiredParts,
+      maxChars = maxChars,
+      cjk = cjk,
+    )
+  }
+
+  private fun splitBalancedRecursive(
+    text: String,
+    remainingParts: Int,
+    maxChars: Int,
+    cjk: Boolean,
+  ): List<String> {
+    val trimmed = text.trim()
+    if (remainingParts <= 1 || trimmed.length <= (maxChars * 1.15f).toInt()) {
+      return if (trimmed.isEmpty()) emptyList() else listOf(trimmed)
+    }
+    val targetSplit = trimmed.length / remainingParts
+    val splitPos = findBestSplitPosition(trimmed, targetSplit = targetSplit, cjk = cjk)
+    if (splitPos <= 0 || splitPos >= trimmed.length) {
+      return listOf(trimmed)
+    }
+    val left = trimmed.substring(0, splitPos).trim()
+    val right = trimmed.substring(splitPos).trim()
+    if (left.isEmpty() || right.isEmpty()) {
+      return listOf(trimmed)
+    }
+    return listOf(left) +
+      splitBalancedRecursive(
+        text = right,
+        remainingParts = remainingParts - 1,
+        maxChars = maxChars,
+        cjk = cjk,
+      )
+  }
+
+  private fun findBestSplitPosition(text: String, targetSplit: Int, cjk: Boolean): Int {
+    val minSideChars = if (cjk) MIN_CLAUSE_CJK_CHARS else MIN_CLAUSE_LATIN_CHARS
+    if (text.length < minSideChars * 2) return -1
+
+    // 1. Prefer clause punctuation near the target split point.
+    var bestPunctSplit = -1
+    var bestPunctDist = Int.MAX_VALUE
+    for (i in minSideChars until (text.length - minSideChars)) {
+      if (text[i] in CLAUSE_PUNCTUATION) {
+        val candidateEnd = i + 1
+        if (candidateEnd < text.length && isValidSplitSides(text, candidateEnd, cjk)) {
+          val dist = kotlin.math.abs(candidateEnd - targetSplit)
+          if (dist < bestPunctDist) {
+            bestPunctDist = dist
+            bestPunctSplit = candidateEnd
+          }
+        }
+      }
+    }
+    val maxPunctDeviation = (text.length * 0.30f).toInt().coerceAtLeast(minSideChars)
+    if (bestPunctSplit > 0 && bestPunctDist <= maxPunctDeviation) {
+      return bestPunctSplit
+    }
+
+    // 2. For space-separated languages, split at the whitespace closest to targetSplit.
+    if (!cjk) {
+      var bestSpace = -1
+      var bestSpaceDist = Int.MAX_VALUE
+      for (i in minSideChars until (text.length - minSideChars)) {
+        if (text[i].isWhitespace() && isValidSplitSides(text, i, cjk = false)) {
+          val dist = kotlin.math.abs(i - targetSplit)
+          if (dist < bestSpaceDist) {
+            bestSpaceDist = dist
+            bestSpace = i
+          }
+        }
+      }
+      if (bestSpace > 0) return bestSpace
+    }
+
+    // 3. For CJK without punctuation, split cleanly on character boundary near targetSplit.
+    return targetSplit.coerceIn(minSideChars, text.length - minSideChars)
+  }
+
+  private fun isValidSplitSides(text: String, splitPos: Int, cjk: Boolean): Boolean {
+    val left = text.substring(0, splitPos).trim()
+    val right = text.substring(splitPos).trim()
+    val minChars = if (cjk) MIN_CLAUSE_CJK_CHARS else MIN_CLAUSE_LATIN_CHARS
+    if (left.length < minChars || right.length < minChars) return false
+    if (!cjk) {
+      val leftWords = left.split(' ').count { it.isNotBlank() }
+      val rightWords = right.split(' ').count { it.isNotBlank() }
+      if (leftWords < MIN_CLAUSE_WORDS || rightWords < MIN_CLAUSE_WORDS) return false
+    }
+    return true
+  }
+
+  private fun distributeTimestamps(
+    cues: List<String>,
+    startMs: Long,
+    endMs: Long,
+    startingIndex: Int,
+  ): List<TranscriptSegment> {
+    if (cues.isEmpty()) return emptyList()
+    if (cues.size == 1) {
+      return listOf(
+        TranscriptSegment(
+          id = UUID.randomUUID().toString(),
+          index = startingIndex,
+          startMs = startMs,
+          endMs = endMs,
+          originalText = cues[0],
+        )
+      )
+    }
+    val totalDuration = endMs - startMs
+    val weights = cues.map { cueWeight(it) }
+    val totalWeight = weights.sum().coerceAtLeast(1L)
+    val minStepMs = if (totalDuration >= cues.size * 250L) 250L else 1L
+
+    val result = ArrayList<TranscriptSegment>(cues.size)
+    var curStart = startMs
+    var cumWeight = 0L
+    for (i in cues.indices) {
+      cumWeight += weights[i]
+      val remaining = cues.size - 1 - i
+      val curEnd =
+        if (i == cues.lastIndex) {
+          endMs
+        } else {
+          val idealEnd = startMs + (totalDuration * cumWeight) / totalWeight
+          val minAllowed = curStart + minStepMs
+          val maxAllowed = endMs - remaining * minStepMs
+          idealEnd.coerceIn(minAllowed, maxOf(minAllowed, maxAllowed))
+        }
+      result.add(
+        TranscriptSegment(
+          id = UUID.randomUUID().toString(),
+          index = startingIndex + i,
+          startMs = curStart,
+          endMs = curEnd,
+          originalText = cues[i],
+        )
+      )
+      curStart = curEnd
+    }
+    return result
+  }
+
+  private fun cueWeight(cue: String): Long =
+    cue.count { !it.isWhitespace() }.coerceAtLeast(1).toLong()
+
+  internal fun isCjkDominant(text: String): Boolean {
+    var cjkCount = 0
+    var nonSpaceCount = 0
+    for (ch in text) {
+      if (ch.isWhitespace()) continue
+      nonSpaceCount++
+      if (isCjkChar(ch)) cjkCount++
+    }
+    return nonSpaceCount > 0 && cjkCount * 3 >= nonSpaceCount
+  }
+
+  private fun isCjkChar(ch: Char): Boolean {
+    val block = Character.UnicodeBlock.of(ch)
+    return block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+      block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+      block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS ||
+      block == Character.UnicodeBlock.HIRAGANA ||
+      block == Character.UnicodeBlock.KATAKANA ||
+      block == Character.UnicodeBlock.HANGUL_SYLLABLES
   }
 }
 

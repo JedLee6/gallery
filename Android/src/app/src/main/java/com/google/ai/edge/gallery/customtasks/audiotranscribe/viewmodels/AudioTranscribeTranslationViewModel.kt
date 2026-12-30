@@ -35,6 +35,7 @@ import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTransc
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranslationPromptHelper
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SubtitleSegmentSplitter
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
@@ -779,6 +780,7 @@ constructor(
             }
 
           var processedBlocks = 0
+          var nextSegmentUiIndex = 0
           for (audioSeg in segmentChannel) {
             currentCoroutineContext().ensureActive()
             val recognizedText =
@@ -790,24 +792,25 @@ constructor(
                 Log.w(TAG, "Segment #${audioSeg.index} ASR failed: ${e.message}", e)
                 ""
               }
-            processedBlocks++
             if (recognizedText.isNotBlank()) {
-              val entry =
-                TranscriptSegment(
-                  id = UUID.randomUUID().toString(),
-                  index = audioSeg.index,
+              val entries =
+                SubtitleSegmentSplitter.splitToSubtitleSegments(
                   startMs = audioSeg.startMs,
                   endMs = audioSeg.endMs,
-                  originalText = recognizedText,
+                  text = recognizedText,
+                  startingIndex = nextSegmentUiIndex,
                 )
+              nextSegmentUiIndex += entries.size
+              processedBlocks += entries.size
               _uiState.update { current ->
                 current.copy(
-                  segments = current.segments + entry,
+                  segments = current.segments + entries,
                   totalSegmentsDiscovered = processedBlocks,
                 )
               }
               autoSaveCurrentSession()
             } else {
+              processedBlocks++
               _uiState.update { it.copy(totalSegmentsDiscovered = processedBlocks) }
             }
           }
