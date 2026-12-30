@@ -263,6 +263,21 @@ fun TextToSpeechScreen(
       )
     }
   }
+
+  if (uiState.isHistorySheetOpen) {
+    TextToSpeechHistorySheet(
+      uiState = uiState,
+      onReplayToggle = viewModel::toggleHistoryEntryReplay,
+      onReplayFromStart = viewModel::replayHistoryFromStart,
+      onSeekHistory = { entry, posMs -> viewModel.seekHistoryTo(entry, posMs) },
+      onHistoryWordClicked = viewModel::onHistoryWordClicked,
+      onOpenInPlayer = { entry -> viewModel.loadHistoryEntry(entry, autoPlay = true) },
+      onDeleteEntry = viewModel::deleteHistoryEntry,
+      onClearAll = viewModel::clearAllHistory,
+      onDismissError = viewModel::dismissError,
+      onDismiss = viewModel::dismissHistorySheet,
+    )
+  }
 }
 
 @Composable
@@ -561,51 +576,6 @@ private fun LiveSpokenTextPreviewCard(
   activeWordSpan: TimedWordSpan?,
   onWordClicked: (TimedWordSpan) -> Unit,
 ) {
-  val scrollState = rememberScrollState()
-  var viewportHeightPx by remember { mutableStateOf(0) }
-  var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-
-  val highlightBg = MaterialTheme.colorScheme.primary
-  val highlightFg = MaterialTheme.colorScheme.onPrimary
-
-  val annotatedText =
-    remember(audio.sourceText, activeWordSpan, highlightBg, highlightFg) {
-      buildHighlightedSourceText(
-        sourceText = audio.sourceText,
-        activeWordSpan = activeWordSpan,
-        wordHighlightBg = highlightBg,
-        wordHighlightFg = highlightFg,
-      )
-    }
-
-  // Smoothly scroll so newly spoken lines stay comfortably visible while playing or scrubbing.
-  LaunchedEffect(activeWordSpan, textLayoutResult, viewportHeightPx) {
-    val layout = textLayoutResult ?: return@LaunchedEffect
-    val span = activeWordSpan ?: return@LaunchedEffect
-    if (viewportHeightPx <= 0 || audio.sourceText.isEmpty()) return@LaunchedEffect
-    val lineIdx =
-      LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
-        textLength = audio.sourceText.length,
-        lineCount = layout.lineCount,
-        targetOffset = span.charRange.first,
-        lineForOffset = { offset -> layout.getLineForOffset(offset) },
-      ) ?: return@LaunchedEffect
-    val lineTop = layout.getLineTop(lineIdx)
-    val lineBottom = layout.getLineBottom(lineIdx)
-    val currentScroll = scrollState.value.toFloat()
-    val delta =
-      LiveChatSpokenHighlightMatcher.computeHighlightScrollDeltaPx(
-        lineTopY = lineTop,
-        lineBottomY = lineBottom,
-        viewportTopY = currentScroll,
-        viewportBottomY = currentScroll + viewportHeightPx.toFloat(),
-      )
-    if (delta != 0f) {
-      val targetScroll = (currentScroll + delta).toInt().coerceIn(0, scrollState.maxValue)
-      scrollState.animateScrollTo(targetScroll)
-    }
-  }
-
   Surface(
     color = MaterialTheme.colorScheme.surfaceContainerLow,
     shape = RoundedCornerShape(20.dp),
@@ -643,37 +613,98 @@ private fun LiveSpokenTextPreviewCard(
       )
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-      Box(
-        modifier =
-          Modifier.fillMaxWidth()
-            .heightIn(min = 100.dp, max = 260.dp)
-            .onGloballyPositioned { coords -> viewportHeightPx = coords.size.height }
-            .verticalScroll(scrollState),
-      ) {
-        Text(
-          text = annotatedText,
-          style = MaterialTheme.typography.bodyLarge,
-          color = MaterialTheme.colorScheme.onSurface,
-          onTextLayout = { textLayoutResult = it },
-          modifier =
-            Modifier.fillMaxWidth().pointerInput(audio.wordSpans, textLayoutResult) {
-              detectTapGestures { offset ->
-                val layout = textLayoutResult ?: return@detectTapGestures
-                val charIdx = layout.getOffsetForPosition(offset)
-                val tapped =
-                  audio.wordSpans.firstOrNull { charIdx in it.charRange }
-                    ?: audio.wordSpans.minByOrNull { span ->
-                      minOf(
-                        kotlin.math.abs(charIdx - span.charRange.first),
-                        kotlin.math.abs(charIdx - span.charRange.last),
-                      )
-                    }
-                tapped?.let(onWordClicked)
-              }
-            },
-        )
-      }
+      AutoScrollingWordHighlightedText(
+        sourceText = audio.sourceText,
+        wordSpans = audio.wordSpans,
+        activeWordSpan = activeWordSpan,
+        onWordClicked = onWordClicked,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 260.dp),
+      )
     }
+  }
+}
+
+@Composable
+internal fun AutoScrollingWordHighlightedText(
+  sourceText: String,
+  wordSpans: List<TimedWordSpan>,
+  activeWordSpan: TimedWordSpan?,
+  onWordClicked: (TimedWordSpan) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val scrollState = rememberScrollState()
+  var viewportHeightPx by remember { mutableStateOf(0) }
+  var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+
+  val highlightBg = MaterialTheme.colorScheme.primary
+  val highlightFg = MaterialTheme.colorScheme.onPrimary
+
+  val annotatedText =
+    remember(sourceText, activeWordSpan, highlightBg, highlightFg) {
+      buildHighlightedSourceText(
+        sourceText = sourceText,
+        activeWordSpan = activeWordSpan,
+        wordHighlightBg = highlightBg,
+        wordHighlightFg = highlightFg,
+      )
+    }
+
+  // Smoothly scroll so newly spoken lines stay comfortably visible while playing or scrubbing.
+  LaunchedEffect(activeWordSpan, textLayoutResult, viewportHeightPx) {
+    val layout = textLayoutResult ?: return@LaunchedEffect
+    val span = activeWordSpan ?: return@LaunchedEffect
+    if (viewportHeightPx <= 0 || sourceText.isEmpty()) return@LaunchedEffect
+    val lineIdx =
+      LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+        textLength = sourceText.length,
+        lineCount = layout.lineCount,
+        targetOffset = span.charRange.first,
+        lineForOffset = { offset -> layout.getLineForOffset(offset) },
+      ) ?: return@LaunchedEffect
+    val lineTop = layout.getLineTop(lineIdx)
+    val lineBottom = layout.getLineBottom(lineIdx)
+    val currentScroll = scrollState.value.toFloat()
+    val delta =
+      LiveChatSpokenHighlightMatcher.computeHighlightScrollDeltaPx(
+        lineTopY = lineTop,
+        lineBottomY = lineBottom,
+        viewportTopY = currentScroll,
+        viewportBottomY = currentScroll + viewportHeightPx.toFloat(),
+      )
+    if (delta != 0f) {
+      val targetScroll = (currentScroll + delta).toInt().coerceIn(0, scrollState.maxValue)
+      scrollState.animateScrollTo(targetScroll)
+    }
+  }
+
+  Box(
+    modifier =
+      modifier
+        .onGloballyPositioned { coords -> viewportHeightPx = coords.size.height }
+        .verticalScroll(scrollState),
+  ) {
+    Text(
+      text = annotatedText,
+      style = MaterialTheme.typography.bodyLarge,
+      color = MaterialTheme.colorScheme.onSurface,
+      onTextLayout = { textLayoutResult = it },
+      modifier =
+        Modifier.fillMaxWidth().pointerInput(wordSpans, textLayoutResult) {
+          detectTapGestures { offset ->
+            val layout = textLayoutResult ?: return@detectTapGestures
+            val charIdx = layout.getOffsetForPosition(offset)
+            val tapped =
+              wordSpans.firstOrNull { charIdx in it.charRange }
+                ?: wordSpans.minByOrNull { span ->
+                  minOf(
+                    kotlin.math.abs(charIdx - span.charRange.first),
+                    kotlin.math.abs(charIdx - span.charRange.last),
+                  )
+                }
+            tapped?.let(onWordClicked)
+          }
+        },
+    )
   }
 }
 
@@ -856,7 +887,7 @@ private fun DockedSpeechPlayerAndExportBar(
   }
 }
 
-private fun formatTimeMs(ms: Long): String {
+internal fun formatTimeMs(ms: Long): String {
   val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
   val hours = totalSeconds / 3600L
   val minutes = (totalSeconds % 3600L) / 60L

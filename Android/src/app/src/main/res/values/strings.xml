@@ -2636,6 +2636,17 @@
   <string name="tts_feature_empty_audio_error" translatable="true" description="Error shown if synthesis produced no audio bytes. [CHAR_LIMIT=95]">No audio was produced for this text and language. Try another voice or language.</string>
   <string name="tts_feature_switch_model" translatable="true" description="Action label opening TTS model selection and download screen. [CHAR_LIMIT=25]">Switch model</string>
   <string name="tts_feature_engine_notice_fallback" translatable="true" description="Banner shown when saved TTS model cannot serve current language and Android system TTS is used. [CHAR_LIMIT=130]">%1$s is unavailable or missing a pack for this language; using Android System TTS.</string>
+  <string name="tts_feature_history_title" translatable="true" description="Title shown at the top of the Text to Speech history sheet. [CHAR_LIMIT=35]">Speech history</string>
+  <string name="tts_feature_history_empty" translatable="true" description="Empty state message when no generated Text to Speech history exists yet. [CHAR_LIMIT=130]">No saved speech yet.\nGenerated audio and synchronized word highlights save automatically.</string>
+  <string name="tts_feature_history_clear_all" translatable="true" description="Action button clearing all saved Text to Speech history entries. [CHAR_LIMIT=20]">Clear all</string>
+  <string name="tts_feature_history_clear_confirm_title" translatable="true" description="Dialog title confirming deletion of all saved Text to Speech history. [CHAR_LIMIT=40]">Clear all speech history?</string>
+  <string name="tts_feature_history_clear_confirm_body" translatable="true" description="Dialog message explaining all saved Text to Speech entries and audio files will be removed. [CHAR_LIMIT=140]">This will permanently remove all saved speech audio files and word timing records.</string>
+  <string name="tts_feature_history_delete_cd" translatable="true" description="Accessibility label for deleting a single saved speech history item. [CHAR_LIMIT=30]">Delete speech item</string>
+  <string name="tts_feature_history_replay_inline" translatable="true" description="Button label replaying a history item directly inside the history card. [CHAR_LIMIT=20]">Play</string>
+  <string name="tts_feature_history_pause_inline" translatable="true" description="Button label pausing inline replay of a history item. [CHAR_LIMIT=20]">Pause</string>
+  <string name="tts_feature_history_replay_again_cd" translatable="true" description="Accessibility label for restarting a history item from the beginning. [CHAR_LIMIT=30]">Replay from start</string>
+  <string name="tts_feature_history_open_player" translatable="true" description="Button label loading a saved speech entry into the full TTS player. [CHAR_LIMIT=25]">Open in player</string>
+  <string name="tts_feature_history_audio_missing" translatable="true" description="Error shown if a saved TTS history WAV file is missing from storage. [CHAR_LIMIT=95]">Saved audio file is no longer available on disk.</string>
 
   <!-- Offline Lens (PaddleOCR-VL-1.6) -->
   <string name="offline_lens_task_title" translatable="true" description="Title of the Offline Lens custom task shown on the home screen. [CHAR_LIMIT=25]">Offline Lens</string>

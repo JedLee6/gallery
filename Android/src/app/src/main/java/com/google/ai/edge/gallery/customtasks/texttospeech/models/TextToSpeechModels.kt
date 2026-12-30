@@ -49,6 +49,34 @@ data class GeneratedSpeechAudio(
   val wordSpans: List<TimedWordSpan>,
 )
 
+/** Auto-saved Text to Speech history record backed by a persistent WAV copy and word spans. */
+data class TextToSpeechHistoryEntry(
+  val id: String,
+  val createdAtMs: Long,
+  val sourceText: String,
+  val wavFilePath: String,
+  val suggestedFileName: String,
+  val durationMs: Long,
+  val sampleRateHz: Int,
+  val modelDisplayName: String,
+  val languageTag: String,
+  val voiceLabel: String,
+  val wordSpans: List<TimedWordSpan>,
+) {
+  fun toGeneratedSpeechAudio(): GeneratedSpeechAudio =
+    GeneratedSpeechAudio(
+      wavFilePath = wavFilePath,
+      suggestedFileName = suggestedFileName,
+      sourceText = sourceText,
+      durationMs = durationMs,
+      sampleRateHz = sampleRateHz,
+      modelDisplayName = modelDisplayName,
+      languageTag = languageTag,
+      voiceLabel = voiceLabel,
+      wordSpans = wordSpans,
+    )
+}
+
 /** Complete UI state for the Text to Speech screen. */
 data class TextToSpeechUiState(
   val ttsEngineId: String = TtsModelIdentifier.ANDROID_NATIVE,
@@ -74,6 +102,12 @@ data class TextToSpeechUiState(
   val statusToastMessage: String? = null,
   val speechEngineError: SpeechEngineError? = null,
   val isSavingToDownloads: Boolean = false,
+  val historyEntries: List<TextToSpeechHistoryEntry> = emptyList(),
+  val isHistorySheetOpen: Boolean = false,
+  val activeHistoryId: String? = null,
+  val replayingHistoryId: String? = null,
+  val historyPlaybackPositionMs: Long = 0L,
+  val isHistoryPlaying: Boolean = false,
 ) {
   /** Effective timeline position shown on the scrubber and used to highlight the active word. */
   val displayPositionMs: Long
@@ -94,4 +128,21 @@ data class TextToSpeechUiState(
         isActiveOrScrubbing = isPlaying || isScrubbing || displayPositionMs > 0L,
       )
     }
+
+  /** Currently highlighted word span for inline playback inside the TTS history sheet. */
+  fun activeWordSpanForHistory(entry: TextToSpeechHistoryEntry): TimedWordSpan? {
+    if (replayingHistoryId != entry.id) return null
+    val clampedPos =
+      if (entry.durationMs > 0L) {
+        historyPlaybackPositionMs.coerceIn(0L, entry.durationMs)
+      } else {
+        0L
+      }
+    return TextToSpeechWordAligner.findActiveWordSpan(
+      spans = entry.wordSpans,
+      positionMs = clampedPos,
+      durationMs = entry.durationMs,
+      isActiveOrScrubbing = isHistoryPlaying || clampedPos > 0L,
+    )
+  }
 }

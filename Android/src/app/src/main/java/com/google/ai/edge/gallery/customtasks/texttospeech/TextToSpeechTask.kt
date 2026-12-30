@@ -100,8 +100,10 @@ class TextToSpeechTask @Inject constructor(@ApplicationContext private val conte
       viewModel.setRunningStateCallback { isBusy ->
         customTaskData.setAppBarControlsDisabled(isBusy)
       }
+      customTaskData.setHistoryClickHandler { viewModel.openHistorySheet() }
       onDispose {
         customTaskData.setAppBarControlsDisabled(false)
+        customTaskData.setHistoryClickHandler(null)
       }
     }
 

@@ -865,7 +865,7 @@ class OnnxAsrEnginesTest {
             ),
           monotonicClockMs = { fakeNowMs },
         ) {
-        override fun decodePcm(pcm16k: FloatArray, isFinal: Boolean): String {
+        override fun transcribeSegment(samples: FloatArray, languageCode: String): String {
           decodeCalls++
           // Simulate a slow 2000 ms dual-probe decode on pass 1 (2 * 2000 = 4000 ms uncapped).
           if (decodeCalls == 1) {
@@ -876,7 +876,7 @@ class OnnxAsrEnginesTest {
           return "word$decodeCalls"
         }
 
-        override fun close() {}
+        override fun closeBackend() {}
       }
 
     val speech = modulatedSpeechLikeWave(48_000)

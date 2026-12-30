@@ -22,6 +22,9 @@
     <cache-path
         name="tts_exports"
         path="tts_exports/" />
+    <files-path
+        name="tts_history_audio"
+        path="tts_history_audio/" />
     <cache-path
         name="srt_exports"
         path="srt_exports/" />

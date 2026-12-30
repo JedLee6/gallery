@@ -18,6 +18,7 @@ package com.google.ai.edge.gallery.customtasks.texttospeech
 
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.GeneratedSpeechAudio
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TEXT_TO_SPEECH_TTS_MODEL_SECTION_ID
+import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechHistoryEntry
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechUiState
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechWordAligner
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TimedWordSpan
@@ -222,5 +223,48 @@ class TextToSpeechFeatureTest {
     assertNotNull(combinedInfo)
     assertEquals(sampleCount * 2, combinedInfo!!.samples.size)
     assertEquals(200L, combinedInfo.durationMs)
+  }
+
+  @Test
+  fun historyEntry_highlightsMatchingWordDuringInlineReplay() {
+    val text = "Alpha beta gamma"
+    val spans =
+      listOf(
+        TimedWordSpan(0..4, 0L, 500L),
+        TimedWordSpan(6..9, 500L, 1_000L),
+        TimedWordSpan(11..15, 1_000L, 1_500L),
+      )
+    val activeEntry =
+      TextToSpeechHistoryEntry(
+        id = "hist-1",
+        createdAtMs = 1_700_000_000_000L,
+        sourceText = text,
+        wavFilePath = "/tmp/hist-1.wav",
+        suggestedFileName = "hist-1.wav",
+        durationMs = 1_500L,
+        sampleRateHz = 24_000,
+        modelDisplayName = "Kokoro 82M (TTS)",
+        languageTag = "en-US",
+        voiceLabel = "Heart",
+        wordSpans = spans,
+      )
+    val otherEntry = activeEntry.copy(id = "hist-2")
+
+    val playingState =
+      TextToSpeechUiState(
+        historyEntries = listOf(activeEntry, otherEntry),
+        replayingHistoryId = activeEntry.id,
+        isHistoryPlaying = true,
+        historyPlaybackPositionMs = 750L,
+      )
+
+    val activeSpan = playingState.activeWordSpanForHistory(activeEntry)
+    assertNotNull(activeSpan)
+    assertEquals("beta", text.substring(activeSpan!!.charRange))
+    assertNull(playingState.activeWordSpanForHistory(otherEntry))
+
+    val loadedAudio = activeEntry.toGeneratedSpeechAudio()
+    assertEquals(activeEntry.wavFilePath, loadedAudio.wavFilePath)
+    assertEquals(spans, loadedAudio.wordSpans)
   }
 }

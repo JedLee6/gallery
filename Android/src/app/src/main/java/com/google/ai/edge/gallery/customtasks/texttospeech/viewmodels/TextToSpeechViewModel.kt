@@ -25,10 +25,13 @@ import androidx.core.os.ConfigurationCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.texttospeech.models.GeneratedSpeechAudio
+import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechHistoryEntry
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechUiState
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TimedWordSpan
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TtsLanguageOption
 import com.google.ai.edge.gallery.customtasks.texttospeech.services.TextToSpeechGenerator
+import com.google.ai.edge.gallery.customtasks.texttospeech.services.TextToSpeechHistoryRepository
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPORTED_LANGUAGES
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.normalizeLocaleTag
@@ -91,6 +94,7 @@ constructor(
   private val speechSelectionUseCase: SpeechSelectionUseCase,
   private val supplementarySpeechModelRepository: SupplementarySpeechModelRepository,
   private val generator: TextToSpeechGenerator,
+  private val historyRepository: TextToSpeechHistoryRepository,
   @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
@@ -104,6 +108,8 @@ constructor(
   private var playbackTickerJob: Job? = null
   private var mediaPlayer: MediaPlayer? = null
   private var playerPrepared = false
+  private var preparedFilePath: String? = null
+  private var activeHistoryReplayEntry: TextToSpeechHistoryEntry? = null
   private var wasPlayingBeforeScrub = false
   private var hasSeededVoiceFromRepo = false
 
@@ -166,6 +172,15 @@ constructor(
         )
       }
       platformRefreshTrigger.value = System.currentTimeMillis()
+    }
+
+    viewModelScope.launch {
+      historyRepository.ensureLoaded()
+    }
+    viewModelScope.launch {
+      historyRepository.entries.collect { entries ->
+        _uiState.update { it.copy(historyEntries = entries) }
+      }
     }
   }
 
@@ -478,6 +493,7 @@ constructor(
     if (text.isEmpty() || _uiState.value.isGenerating) return
 
     generationJob?.cancel()
+    stopHistoryReplayInternal()
     releaseMediaPlayer()
     onRunningStateChangedCallback(true)
 
@@ -525,12 +541,21 @@ constructor(
               _uiState.update { it.copy(statusMessage = status) }
             },
           )
-        prepareMediaPlayer(result.wavFilePath)
+        val savedEntry = historyRepository.saveGeneratedAudio(result)
+        val persistentAudio =
+          if (savedEntry != null && File(savedEntry.wavFilePath).isFile) {
+            result.copy(wavFilePath = savedEntry.wavFilePath)
+          } else {
+            result
+          }
+        runCatching { prepareMediaPlayer(persistentAudio.wavFilePath) }
+          .onFailure { e -> Log.w(TAG, "Generated audio saved, but player pre-prepare failed", e) }
         _uiState.update {
           it.copy(
             isGenerating = false,
             statusMessage = "",
-            generatedAudio = result,
+            generatedAudio = persistentAudio,
+            activeHistoryId = savedEntry?.id,
             currentPositionMs = 0L,
             scrubPositionMs = 0L,
             isScrubbing = false,
@@ -569,6 +594,7 @@ constructor(
   private fun prepareMediaPlayer(filePath: String) {
     releaseMediaPlayer()
     playerPrepared = false
+    preparedFilePath = null
     val player = MediaPlayer()
     player.setAudioAttributes(
       AudioAttributes.Builder()
@@ -580,27 +606,57 @@ constructor(
     player.prepare()
     player.setOnCompletionListener {
       playbackTickerJob?.cancel()
-      _uiState.update { cur ->
-        cur.copy(
-          isPlaying = false,
-          currentPositionMs = cur.generatedAudio?.durationMs ?: 0L,
-        )
+      val historyEntry = activeHistoryReplayEntry
+      if (historyEntry != null) {
+        _uiState.update { cur ->
+          cur.copy(
+            isHistoryPlaying = false,
+            historyPlaybackPositionMs = historyEntry.durationMs,
+          )
+        }
+      } else {
+        _uiState.update { cur ->
+          cur.copy(
+            isPlaying = false,
+            currentPositionMs = cur.generatedAudio?.durationMs ?: 0L,
+          )
+        }
       }
     }
     mediaPlayer = player
     playerPrepared = true
+    preparedFilePath = filePath
+  }
+
+  private fun ensureMainPlayerPrepared(audio: GeneratedSpeechAudio): MediaPlayer? {
+    activeHistoryReplayEntry = null
+    val wavFile = File(audio.wavFilePath)
+    if (!wavFile.isFile || wavFile.length() <= 0L) {
+      _uiState.update {
+        it.copy(errorMessage = context.getString(R.string.tts_feature_history_audio_missing))
+      }
+      return null
+    }
+    if (!playerPrepared || mediaPlayer == null || preparedFilePath != audio.wavFilePath) {
+      val prepared =
+        runCatching {
+          prepareMediaPlayer(audio.wavFilePath)
+          val resumePos = _uiState.value.currentPositionMs.coerceIn(0L, audio.durationMs)
+          if (resumePos > 0L) {
+            mediaPlayer?.seekTo(resumePos.toInt())
+          }
+          mediaPlayer
+        }.onFailure { e ->
+          _uiState.update { s -> s.copy(errorMessage = e.localizedMessage) }
+        }.getOrNull()
+      return prepared
+    }
+    return mediaPlayer
   }
 
   fun togglePlayPause() {
     val audio = _uiState.value.generatedAudio ?: return
-    if (!playerPrepared || mediaPlayer == null) {
-      runCatching { prepareMediaPlayer(audio.wavFilePath) }
-        .onFailure {
-          _uiState.update { s -> s.copy(errorMessage = it.localizedMessage) }
-          return
-        }
-    }
-    val player = mediaPlayer ?: return
+    val player = ensureMainPlayerPrepared(audio) ?: return
     if (player.isPlaying) {
       pausePlaybackInternal(player)
     } else {
@@ -618,15 +674,12 @@ constructor(
         }
       }
     }
-    _uiState.update { it.copy(isPlaying = false, isScrubbing = false) }
+    _uiState.update { it.copy(isPlaying = false, isScrubbing = false, isHistoryPlaying = false) }
   }
 
   fun replayFromStart() {
     val audio = _uiState.value.generatedAudio ?: return
-    if (!playerPrepared || mediaPlayer == null) {
-      runCatching { prepareMediaPlayer(audio.wavFilePath) }.getOrNull() ?: return
-    }
-    val player = mediaPlayer ?: return
+    val player = ensureMainPlayerPrepared(audio) ?: return
     runCatching { player.seekTo(0) }
     _uiState.update { it.copy(currentPositionMs = 0L, scrubPositionMs = 0L) }
     startPlaybackInternal(player, audio.durationMs)
@@ -641,11 +694,8 @@ constructor(
   fun seekTo(positionMs: Long) {
     val audio = _uiState.value.generatedAudio ?: return
     val clamped = positionMs.coerceIn(0L, audio.durationMs)
-    mediaPlayer?.let { player ->
-      if (playerPrepared) {
-        runCatching { player.seekTo(clamped.toInt()) }
-      }
-    }
+    val player = ensureMainPlayerPrepared(audio)
+    player?.let { runCatching { it.seekTo(clamped.toInt()) } }
     _uiState.update { it.copy(currentPositionMs = clamped, scrubPositionMs = clamped) }
   }
 
@@ -662,11 +712,12 @@ constructor(
     if (!_uiState.value.isScrubbing) return
     val targetMs = _uiState.value.scrubPositionMs
     val audio = _uiState.value.generatedAudio
-    mediaPlayer?.let { player ->
-      if (playerPrepared) {
-        runCatching { player.seekTo(targetMs.toInt()) }
-        if (wasPlayingBeforeScrub && !player.isPlaying && audio != null) {
-          startPlaybackInternal(player, audio.durationMs)
+    if (audio != null) {
+      val player = ensureMainPlayerPrepared(audio)
+      player?.let {
+        runCatching { it.seekTo(targetMs.toInt()) }
+        if (wasPlayingBeforeScrub && !it.isPlaying) {
+          startPlaybackInternal(it, audio.durationMs)
         }
       }
     }
@@ -676,13 +727,12 @@ constructor(
 
   fun onWordClicked(span: TimedWordSpan) {
     val audio = _uiState.value.generatedAudio ?: return
-    if (!playerPrepared || mediaPlayer == null) {
-      runCatching { prepareMediaPlayer(audio.wavFilePath) }.getOrNull() ?: return
-    }
-    val player = mediaPlayer ?: return
+    val player = ensureMainPlayerPrepared(audio) ?: return
     val targetMs = span.startMs.coerceIn(0L, audio.durationMs)
     runCatching { player.seekTo(targetMs.toInt()) }
-    _uiState.update { it.copy(currentPositionMs = targetMs, scrubPositionMs = targetMs, isScrubbing = false) }
+    _uiState.update {
+      it.copy(currentPositionMs = targetMs, scrubPositionMs = targetMs, isScrubbing = false)
+    }
     if (!player.isPlaying) {
       startPlaybackInternal(player, audio.durationMs)
     }
@@ -694,6 +744,223 @@ constructor(
     val player = mediaPlayer ?: return
     if (playerPrepared && player.isPlaying) {
       runCatching { player.playbackParams = player.playbackParams.setSpeed(clamped) }
+    }
+  }
+
+  fun openHistorySheet() {
+    if (_uiState.value.isPlaying) {
+      stopPlayback()
+    }
+    _uiState.update { it.copy(isHistorySheetOpen = true) }
+  }
+
+  fun dismissHistorySheet() {
+    stopHistoryReplayInternal()
+    _uiState.update { it.copy(isHistorySheetOpen = false) }
+  }
+
+  fun toggleHistoryEntryReplay(entry: TextToSpeechHistoryEntry) {
+    val wavFile = File(entry.wavFilePath)
+    if (!wavFile.isFile || wavFile.length() <= 0L) {
+      _uiState.update {
+        it.copy(errorMessage = context.getString(R.string.tts_feature_history_audio_missing))
+      }
+      return
+    }
+    val isSameActive =
+      _uiState.value.replayingHistoryId == entry.id &&
+        activeHistoryReplayEntry?.id == entry.id &&
+        playerPrepared &&
+        preparedFilePath == entry.wavFilePath
+
+    if (isSameActive) {
+      val player = mediaPlayer ?: return
+      if (player.isPlaying) {
+        pauseHistoryPlaybackInternal(player, entry)
+      } else {
+        startHistoryPlaybackInternal(player, entry)
+      }
+      return
+    }
+
+    stopPlayback()
+    activeHistoryReplayEntry = entry
+    runCatching { prepareMediaPlayer(entry.wavFilePath) }
+      .onFailure { e ->
+        activeHistoryReplayEntry = null
+        _uiState.update {
+          it.copy(
+            replayingHistoryId = null,
+            isHistoryPlaying = false,
+            historyPlaybackPositionMs = 0L,
+            errorMessage =
+              e.localizedMessage ?: context.getString(R.string.tts_feature_history_audio_missing),
+          )
+        }
+        return
+      }
+    _uiState.update {
+      it.copy(
+        replayingHistoryId = entry.id,
+        historyPlaybackPositionMs = 0L,
+        isHistoryPlaying = false,
+        errorMessage = null,
+      )
+    }
+    mediaPlayer?.let { startHistoryPlaybackInternal(it, entry) }
+  }
+
+  fun replayHistoryFromStart(entry: TextToSpeechHistoryEntry) {
+    seekHistoryTo(entry, positionMs = 0L, resumeIfPaused = true)
+  }
+
+  fun seekHistoryTo(
+    entry: TextToSpeechHistoryEntry,
+    positionMs: Long,
+    resumeIfPaused: Boolean = false,
+  ) {
+    val wavFile = File(entry.wavFilePath)
+    if (!wavFile.isFile || wavFile.length() <= 0L) {
+      _uiState.update {
+        it.copy(errorMessage = context.getString(R.string.tts_feature_history_audio_missing))
+      }
+      return
+    }
+    if (
+      activeHistoryReplayEntry?.id != entry.id ||
+        !playerPrepared ||
+        preparedFilePath != entry.wavFilePath
+    ) {
+      stopPlayback()
+      activeHistoryReplayEntry = entry
+      runCatching { prepareMediaPlayer(entry.wavFilePath) }
+        .onFailure { e ->
+          activeHistoryReplayEntry = null
+          _uiState.update { it.copy(errorMessage = e.localizedMessage) }
+          return
+        }
+    }
+    val player = mediaPlayer ?: return
+    val targetMs = positionMs.coerceIn(0L, entry.durationMs)
+    runCatching { player.seekTo(targetMs.toInt()) }
+    _uiState.update {
+      it.copy(replayingHistoryId = entry.id, historyPlaybackPositionMs = targetMs)
+    }
+    if (resumeIfPaused && !player.isPlaying) {
+      startHistoryPlaybackInternal(player, entry)
+    }
+  }
+
+  fun onHistoryWordClicked(entry: TextToSpeechHistoryEntry, span: TimedWordSpan) {
+    seekHistoryTo(entry = entry, positionMs = span.startMs, resumeIfPaused = true)
+  }
+
+  fun loadHistoryEntry(entry: TextToSpeechHistoryEntry, autoPlay: Boolean = true) {
+    val wavFile = File(entry.wavFilePath)
+    val continueOffsetMs =
+      if (
+        _uiState.value.replayingHistoryId == entry.id &&
+          _uiState.value.historyPlaybackPositionMs in 1L until (entry.durationMs - 120L).coerceAtLeast(1L)
+      ) {
+        _uiState.value.historyPlaybackPositionMs
+      } else {
+        0L
+      }
+    stopHistoryReplayInternal()
+    if (!wavFile.isFile || wavFile.length() <= 0L) {
+      releaseMediaPlayer()
+      _uiState.update {
+        it.copy(
+          isHistorySheetOpen = false,
+          inputText = entry.sourceText,
+          generatedAudio = null,
+          activeHistoryId = null,
+          isPlaying = false,
+          currentPositionMs = 0L,
+          scrubPositionMs = 0L,
+          errorMessage = context.getString(R.string.tts_feature_history_audio_missing),
+        )
+      }
+      return
+    }
+    val loadedAudio = entry.toGeneratedSpeechAudio()
+    val player =
+      runCatching {
+        if (!playerPrepared || mediaPlayer == null || preparedFilePath != loadedAudio.wavFilePath) {
+          prepareMediaPlayer(loadedAudio.wavFilePath)
+        }
+        if (continueOffsetMs > 0L) {
+          mediaPlayer?.seekTo(continueOffsetMs.toInt())
+        } else {
+          mediaPlayer?.seekTo(0)
+        }
+        mediaPlayer
+      }.onFailure { e ->
+        _uiState.update { it.copy(errorMessage = e.localizedMessage) }
+      }.getOrNull()
+
+    _uiState.update {
+      it.copy(
+        isHistorySheetOpen = false,
+        inputText = entry.sourceText,
+        generatedAudio = loadedAudio,
+        activeHistoryId = entry.id,
+        isPlaying = false,
+        currentPositionMs = continueOffsetMs,
+        scrubPositionMs = continueOffsetMs,
+        isScrubbing = false,
+        errorMessage = null,
+      )
+    }
+    if (autoPlay && player != null) {
+      startPlaybackInternal(player, loadedAudio.durationMs)
+    }
+  }
+
+  fun deleteHistoryEntry(entryId: String) {
+    val curState = _uiState.value
+    val targetEntry = curState.historyEntries.firstOrNull { it.id == entryId }
+    if (curState.replayingHistoryId == entryId) {
+      stopHistoryReplayInternal()
+    }
+    val deletingLoadedAudio =
+      curState.activeHistoryId == entryId ||
+        (targetEntry != null && curState.generatedAudio?.wavFilePath == targetEntry.wavFilePath)
+    if (deletingLoadedAudio) {
+      releaseMediaPlayer()
+      _uiState.update {
+        it.copy(
+          generatedAudio = null,
+          activeHistoryId = null,
+          isPlaying = false,
+          currentPositionMs = 0L,
+          scrubPositionMs = 0L,
+          isScrubbing = false,
+        )
+      }
+    }
+    viewModelScope.launch {
+      historyRepository.deleteEntry(entryId)
+    }
+  }
+
+  fun clearAllHistory() {
+    stopHistoryReplayInternal()
+    if (_uiState.value.activeHistoryId != null) {
+      releaseMediaPlayer()
+      _uiState.update {
+        it.copy(
+          generatedAudio = null,
+          activeHistoryId = null,
+          isPlaying = false,
+          currentPositionMs = 0L,
+          scrubPositionMs = 0L,
+          isScrubbing = false,
+        )
+      }
+    }
+    viewModelScope.launch {
+      historyRepository.clearAll()
     }
   }
 
@@ -738,7 +1005,13 @@ constructor(
         if (!playing) {
           break
         }
-        if (!_uiState.value.isScrubbing) {
+        val historyEntry = activeHistoryReplayEntry
+        if (historyEntry != null) {
+          val pos = runCatching { player.currentPosition.toLong() }.getOrDefault(0L).coerceAtLeast(0L)
+          _uiState.update { cur ->
+            cur.copy(historyPlaybackPositionMs = pos.coerceAtMost(historyEntry.durationMs))
+          }
+        } else if (!_uiState.value.isScrubbing) {
           val pos = runCatching { player.currentPosition.toLong() }.getOrDefault(0L).coerceAtLeast(0L)
           _uiState.update { cur ->
             val maxDur = cur.generatedAudio?.durationMs ?: pos
@@ -747,6 +1020,70 @@ constructor(
         }
         delay(PLAYBACK_TICK_MS)
       }
+    }
+  }
+
+  private fun startHistoryPlaybackInternal(player: MediaPlayer, entry: TextToSpeechHistoryEntry) {
+    activeHistoryReplayEntry = entry
+    if (_uiState.value.historyPlaybackPositionMs >= entry.durationMs - 80L && entry.durationMs > 0L) {
+      runCatching { player.seekTo(0) }
+      _uiState.update { it.copy(historyPlaybackPositionMs = 0L) }
+    }
+    runCatching {
+      player.start()
+      val speed = _uiState.value.playbackSpeed
+      val activeSpeed = runCatching { player.playbackParams.speed }.getOrDefault(1.0f)
+      if (kotlin.math.abs(activeSpeed - speed) > 0.01f) {
+        player.playbackParams = player.playbackParams.setSpeed(speed)
+      }
+      _uiState.update {
+        it.copy(
+          replayingHistoryId = entry.id,
+          isHistoryPlaying = true,
+          isPlaying = false,
+        )
+      }
+      startPlaybackTicker()
+    }.onFailure { e ->
+      Log.e(TAG, "Failed starting history WAV playback", e)
+      _uiState.update { it.copy(isHistoryPlaying = false, errorMessage = e.localizedMessage) }
+    }
+  }
+
+  private fun pauseHistoryPlaybackInternal(player: MediaPlayer, entry: TextToSpeechHistoryEntry) {
+    playbackTickerJob?.cancel()
+    runCatching {
+      if (player.isPlaying) {
+        player.pause()
+      }
+    }
+    val pos =
+      runCatching { player.currentPosition.toLong() }
+        .getOrDefault(_uiState.value.historyPlaybackPositionMs)
+        .coerceIn(0L, entry.durationMs.coerceAtLeast(0L))
+    _uiState.update { it.copy(isHistoryPlaying = false, historyPlaybackPositionMs = pos) }
+  }
+
+  private fun stopHistoryReplayInternal() {
+    val wasReplayingHistory =
+      activeHistoryReplayEntry != null || _uiState.value.replayingHistoryId != null
+    activeHistoryReplayEntry = null
+    if (wasReplayingHistory) {
+      playbackTickerJob?.cancel()
+      mediaPlayer?.let { player ->
+        runCatching {
+          if (player.isPlaying) {
+            player.pause()
+          }
+        }
+      }
+    }
+    _uiState.update {
+      it.copy(
+        replayingHistoryId = null,
+        isHistoryPlaying = false,
+        historyPlaybackPositionMs = 0L,
+      )
     }
   }
 
@@ -816,6 +1153,8 @@ constructor(
     playbackTickerJob?.cancel()
     playbackTickerJob = null
     playerPrepared = false
+    preparedFilePath = null
+    activeHistoryReplayEntry = null
     mediaPlayer?.let { player ->
       runCatching { if (player.isPlaying) player.stop() }
       runCatching { player.release() }
