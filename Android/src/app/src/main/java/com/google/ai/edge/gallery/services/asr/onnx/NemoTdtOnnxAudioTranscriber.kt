@@ -23,12 +23,22 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.util.Log
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
+import com.google.ai.edge.gallery.services.asr.AsrWordTimestamp
+import com.google.ai.edge.gallery.services.asr.SpeechProcessorAsrService
+import com.google.ai.edge.gallery.services.asr.TimedSubwordToken
+import com.google.ai.edge.gallery.services.asr.TokenWordTimestampBuilder
 import com.google.gson.JsonParser
 import java.io.File
 import java.nio.FloatBuffer
 import kotlin.math.min
 
 private const val TAG = "AGNemoTdtOnnxAsr"
+
+internal class TdtEmittedToken(
+  val tokenId: Int,
+  val startFrame: Int,
+  val endFrame: Int,
+)
 
 internal class TdtEncodedFrames(
   /** Encoded frames flattened in `[time, encDim]` row-major order. */
@@ -359,15 +369,44 @@ internal class NemoTdtOnnxAudioTranscriber(
     monotonicClockMs = monotonicClockMs,
   ) {
 
-  override fun transcribeSegment(samples: FloatArray, languageCode: String): String {
+  override fun transcribeSegmentWithTimings(
+    samples: FloatArray,
+    languageCode: String,
+    isFinal: Boolean,
+  ): Pair<String, List<AsrWordTimestamp>> {
     val features = melExtractor.extract(samples, includeTrailingFrame = false)
     val encoded = backend.encode(features)
-    if (encoded.numFrames <= 0) return ""
-    val tokenIds = decodeGreedyTdt(encoded)
-    return vocab.decode(tokenIds, stripSpaceBeforePunctuation = true)
+    if (encoded.numFrames <= 0) return "" to emptyList()
+    val emitted = decodeGreedyTdtWithFrames(encoded)
+    val text = vocab.decode(emitted.map { it.tokenId }, stripSpaceBeforePunctuation = true)
+    if (text.isEmpty()) return "" to emptyList()
+    val durationMs =
+      ((samples.size.toLong() * 1000L) / SpeechProcessorAsrService.SAMPLE_RATE_HZ.toLong())
+        .coerceAtLeast(1L)
+    val totalFrames = encoded.numFrames.coerceAtLeast(1)
+    val timedTokens =
+      emitted.map { tok ->
+        val startMs = ((tok.startFrame.toLong() * durationMs) / totalFrames).coerceIn(0L, durationMs)
+        val rawEndMs = ((tok.endFrame.toLong() * durationMs) / totalFrames).coerceIn(0L, durationMs)
+        val endMs = maxOf(startMs + 1L, rawEndMs).coerceAtMost(durationMs)
+        TimedSubwordToken(tokenId = tok.tokenId, startMs = startMs, endMs = endMs)
+      }
+    val wordTimings =
+      TokenWordTimestampBuilder.buildWordTimestamps(
+        tokens = timedTokens,
+        isSpecialToken = vocab::isSpecialToken,
+        pieceForToken = { id -> if (id in vocab.idToToken.indices) vocab.idToToken[id] else null },
+      )
+    return text to wordTimings
   }
 
-  internal fun decodeGreedyTdt(encoded: TdtEncodedFrames): List<Int> {
+  override fun transcribeSegment(samples: FloatArray, languageCode: String): String =
+    transcribeSegmentWithTimings(samples, languageCode, isFinal = true).first
+
+  internal fun decodeGreedyTdt(encoded: TdtEncodedFrames): List<Int> =
+    decodeGreedyTdtWithFrames(encoded).map { it.tokenId }
+
+  internal fun decodeGreedyTdtWithFrames(encoded: TdtEncodedFrames): List<TdtEmittedToken> {
     val vocabSize = vocab.size
     val blankId = vocab.blankId
     val stateCount = backend.stateLayers * backend.stateDim
@@ -384,7 +423,7 @@ internal class NemoTdtOnnxAudioTranscriber(
     var currentDecEmbedding = initialDec
     var lastTokenId = blankId
 
-    val outIds = ArrayList<Int>(encoded.numFrames)
+    val outTokens = ArrayList<TdtEmittedToken>(encoded.numFrames)
     val encFrame = FloatArray(encoded.encDim)
     var t = 0
     var tokensThisFrame = 0
@@ -414,7 +453,8 @@ internal class NemoTdtOnnxAudioTranscriber(
         }
 
       if (y != blankId) {
-        outIds.add(y)
+        val frameEnd = (t + maxOf(1, skip)).coerceAtMost(encoded.numFrames)
+        outTokens.add(TdtEmittedToken(tokenId = y, startFrame = t, endFrame = frameEnd))
         if (backend.usesSeparateJoiner) {
           val (decEmb, nextStates) = backend.runDecoder(y, states)
           currentDecEmbedding = decEmb
@@ -439,7 +479,7 @@ internal class NemoTdtOnnxAudioTranscriber(
       }
       t += skip
     }
-    return outIds
+    return outTokens
   }
 
   override fun closeBackend() {

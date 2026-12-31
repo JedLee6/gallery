@@ -36,14 +36,30 @@ data class AsrDetectedLanguage(
 )
 
 /**
+ * Word-level or character-level (CJK) acoustic timestamp emitted by ASR engines that track
+ * frame/token alignments natively.
+ *
+ * @property word Normalized or display word unit decoded by the ASR tokenizer.
+ * @property startMs Inclusive start time in milliseconds relative to the start of the decoded stream.
+ * @property endMs End time in milliseconds relative to the start of the decoded stream.
+ */
+data class AsrWordTimestamp(
+  val word: String,
+  val startMs: Long,
+  val endMs: Long,
+)
+
+/**
  * Snapshot separating already-committed/final ASR text from currently-transcribing interim text
- * along with the latest acoustically detected language, when exposed by the active engine.
+ * along with the latest acoustically detected language and word timestamps, when exposed by the
+ * active engine.
  */
 data class AsrTranscriptSnapshot(
   val finalText: String = "",
   val interimText: String = "",
   val detectedLanguageCode: String? = null,
   val languageConfidence: Float = 0f,
+  val wordTimestamps: List<AsrWordTimestamp> = emptyList(),
 )
 
 /** Contract for Automatic Speech Recognition (ASR) engines. */

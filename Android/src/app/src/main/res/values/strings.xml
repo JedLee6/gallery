@@ -2719,4 +2719,5 @@
   <string name="audiotranscribe_subtitle_color_green" translatable="true" description="Green subtitle text color option. [CHAR_LIMIT=20]">Green</string>
   <string name="audiotranscribe_seek_back_10s_cd" translatable="true" description="Accessibility label for rewinding playback by 10 seconds. [CHAR_LIMIT=35]">Rewind 10 seconds</string>
   <string name="audiotranscribe_seek_forward_10s_cd" translatable="true" description="Accessibility label for fast-forwarding playback by 10 seconds. [CHAR_LIMIT=35]">Forward 10 seconds</string>
+  <string name="audiotranscribe_word_sync_badge" translatable="true" description="Short badge shown when the active speech recognition model supports word-by-word timestamps. [CHAR_LIMIT=24]">Word timestamps</string>
 </resources>

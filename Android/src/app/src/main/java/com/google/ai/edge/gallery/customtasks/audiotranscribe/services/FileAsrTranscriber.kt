@@ -24,6 +24,7 @@ import com.google.ai.edge.gallery.services.asr.AsrModelMetadata
 import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrRecordingOptions
 import com.google.ai.edge.gallery.services.asr.AsrService
+import com.google.ai.edge.gallery.services.asr.AsrWordTimestamp
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -48,21 +49,36 @@ private const val BYTES_PER_MS = 32L // 16 kHz * 1 channel * 2 bytes/sample = 32
 private const val SPEECH_PROCESSOR_LEADING_SILENCE_BYTES = 9_600 // 300 ms
 private const val SPEECH_PROCESSOR_TRAILING_SILENCE_BYTES = 19_200 // 600 ms
 
+/** Result of transcribing one bounded audio segment, with optional word-level timings. */
+data class FileAsrTranscription(
+  val text: String,
+  val wordTimings: List<AsrWordTimestamp> = emptyList(),
+)
+
 /**
  * Feeds one bounded pause-split 16 kHz PCM-16 segment to any prepared [AsrService] via
- * `ParcelFileDescriptor` pipe and returns the finalized recognized text.
+ * `ParcelFileDescriptor` pipe and returns the finalized recognized text and any native acoustic
+ * word timestamps.
  */
 @Singleton
 class FileAsrTranscriber
 @Inject
 constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
 
-  suspend fun transcribeSegment(service: AsrService, pcm16Bytes: ByteArray): String {
-    if (pcm16Bytes.isEmpty()) return ""
+  suspend fun transcribeSegment(service: AsrService, pcm16Bytes: ByteArray): String =
+    transcribeSegmentWithTimings(service, pcm16Bytes).text
+
+  suspend fun transcribeSegmentWithTimings(
+    service: AsrService,
+    pcm16Bytes: ByteArray,
+  ): FileAsrTranscription {
+    if (pcm16Bytes.isEmpty()) return FileAsrTranscription(text = "")
     val useSpeechProcessorOptions = service.engineType == AsrEngineType.SPEECH_PROCESSOR
     val activeModel = service.activeModel
     val activeModelId = activeModel?.modelId?.ifBlank { activeModel.name } ?: "unknown"
     val applySilenceEnvelope = shouldApplySilenceEnvelope(service.engineType, activeModel)
+    val leadingSilenceOffsetMs =
+      if (applySilenceEnvelope) SPEECH_PROCESSOR_LEADING_SILENCE_BYTES / BYTES_PER_MS else 0L
     val pipedPcmBytes =
       if (applySilenceEnvelope) wrapWithSilenceEnvelope(pcm16Bytes) else pcm16Bytes
     val segmentDurationMs = pcm16Bytes.size / BYTES_PER_MS
@@ -134,11 +150,29 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
             }
           }
         }
+        val safeSegDurMs = segmentDurationMs.coerceAtLeast(1L)
+        val rawTimings =
+          if (latestTranscript.isNotEmpty()) {
+            service.currentTranscriptSnapshot.value.wordTimestamps
+          } else {
+            emptyList()
+          }
+        val adjustedTimings =
+          if (rawTimings.isEmpty()) {
+            emptyList()
+          } else {
+            rawTimings.map { wt ->
+              val shiftedStart = (wt.startMs - leadingSilenceOffsetMs).coerceIn(0L, safeSegDurMs)
+              val shiftedEnd =
+                (wt.endMs - leadingSilenceOffsetMs).coerceIn(shiftedStart + 1L, maxOf(shiftedStart + 1L, safeSegDurMs))
+              AsrWordTimestamp(word = wt.word, startMs = shiftedStart, endMs = shiftedEnd)
+            }
+          }
         Log.i(
           TAG,
-          "[FileAsr] segmentMs=$segmentDurationMs engine=${service.engineType} model=$activeModelId envelope=$applySilenceEnvelope textLen=${latestTranscript.length}",
+          "[FileAsr] segmentMs=$segmentDurationMs engine=${service.engineType} model=$activeModelId envelope=$applySilenceEnvelope textLen=${latestTranscript.length} words=${adjustedTimings.size}",
         )
-        latestTranscript
+        FileAsrTranscription(text = latestTranscript, wordTimings = adjustedTimings)
       } catch (e: CancellationException) {
         withContext(NonCancellable) { runCatching { service.cancelRecording() } }
         throw e

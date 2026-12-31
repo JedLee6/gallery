@@ -25,11 +25,14 @@ import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
 import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
+import com.google.ai.edge.gallery.services.asr.AsrWordTimestamp
 import com.google.gson.GsonBuilder
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
 /** Lifecycle phases for a long-audio Transcribe & Translation job. */
@@ -96,6 +99,14 @@ data class AudioTranscribeHistorySession(
     get() = segments.sumOf { it.originalText.trim().length }
 }
 
+/** Speakable word or CJK character span inside [TranscriptSegment.originalText] with media timestamps. */
+data class TranscriptWordTiming(
+  val startChar: Int,
+  val endCharExclusive: Int,
+  val startMs: Long,
+  val endMs: Long,
+)
+
 /** One pause-delimited utterance block shown in the transcript view and exported to `.srt`. */
 data class TranscriptSegment(
   val id: String,
@@ -106,7 +117,15 @@ data class TranscriptSegment(
   val translatedText: String = "",
   val isTranslating: Boolean = false,
   val translationError: String? = null,
-)
+  val wordTimings: List<TranscriptWordTiming> = emptyList(),
+) {
+  /** Null-safe accessor for Gson-deserialized legacy history records missing [wordTimings]. */
+  val safeWordTimings: List<TranscriptWordTiming>
+    get() {
+      val raw: List<TranscriptWordTiming>? = wordTimings
+      return raw.orEmpty()
+    }
+}
 
 /** One PCM-16 segment split out from the streaming decoded audio along natural speaking pauses. */
 data class AudioSpeechSegment(
@@ -133,6 +152,7 @@ data class AudioTranscribeTranslationUiState(
   val asrLanguageCode: String = AsrDefaults.LANGUAGE_CODE,
   val asrLanguageControlMode: AsrLanguageControlMode = AsrLanguageControlMode.FORCED_SINGLE,
   val availableAsrLanguages: List<Language> = emptyList(),
+  val asrSupportsWordTimestamps: Boolean = false,
   val translationEnabled: Boolean = false,
   val selectedAiModel: Model? = null,
   val availableAiModels: List<Model> = emptyList(),
@@ -518,6 +538,7 @@ object SubtitleSegmentSplitter {
     startingIndex: Int = 0,
     maxLatinChars: Int = DEFAULT_MAX_LATIN_CHARS,
     maxCjkChars: Int = DEFAULT_MAX_CJK_CHARS,
+    asrWordTimings: List<AsrWordTimestamp> = emptyList(),
   ): List<TranscriptSegment> {
     val normalized = text.trim().replace(Regex("\\s+"), " ")
     if (normalized.isEmpty()) return emptyList()
@@ -544,12 +565,172 @@ object SubtitleSegmentSplitter {
       }
     }
 
-    return distributeTimestamps(
-      cues = finalCues.ifEmpty { listOf(normalized) },
+    val resolvedCues = finalCues.ifEmpty { listOf(normalized) }
+    if (asrWordTimings.isEmpty()) {
+      return distributeTimestamps(
+        cues = resolvedCues,
+        startMs = safeStart,
+        endMs = safeEnd,
+        startingIndex = startingIndex,
+      )
+    }
+    val alignedFullWords =
+      TranscriptWordAligner.alignWords(
+        text = normalized,
+        segmentStartMs = safeStart,
+        segmentEndMs = safeEnd,
+        asrWordTimings = asrWordTimings,
+      )
+    if (alignedFullWords.isEmpty()) {
+      return distributeTimestamps(
+        cues = resolvedCues,
+        startMs = safeStart,
+        endMs = safeEnd,
+        startingIndex = startingIndex,
+      )
+    }
+    return buildWordAlignedSubtitleSegments(
+      fullText = normalized,
+      cues = resolvedCues,
+      fullTextWords = alignedFullWords,
       startMs = safeStart,
       endMs = safeEnd,
       startingIndex = startingIndex,
     )
+  }
+
+  private fun buildWordAlignedSubtitleSegments(
+    fullText: String,
+    cues: List<String>,
+    fullTextWords: List<TranscriptWordTiming>,
+    startMs: Long,
+    endMs: Long,
+    startingIndex: Int,
+  ): List<TranscriptSegment> {
+    if (cues.size == 1) {
+      val trimmedCue = cues[0]
+      val cueWords =
+        if (trimmedCue == fullText) {
+          fullTextWords
+        } else {
+          sliceWordTimingsForCue(
+            cue = trimmedCue,
+            cueStartInFull = fullText.indexOf(trimmedCue).coerceAtLeast(0),
+            fullTextWords = fullTextWords,
+          )
+        }
+      return listOf(
+        TranscriptSegment(
+          id = UUID.randomUUID().toString(),
+          index = startingIndex,
+          startMs = startMs,
+          endMs = endMs,
+          originalText = trimmedCue,
+          wordTimings = cueWords,
+        )
+      )
+    }
+
+    val cueWordLists = ArrayList<List<TranscriptWordTiming>>(cues.size)
+    var searchCursor = 0
+    var fallbackWordCursor = 0
+    for (cue in cues) {
+      val foundAt = fullText.indexOf(cue, startIndex = searchCursor)
+      val sliced =
+        if (foundAt >= 0) {
+          searchCursor = foundAt + cue.length
+          val direct = sliceWordTimingsForCue(cue, foundAt, fullTextWords)
+          val lastConsumed =
+            fullTextWords.indexOfLast { w ->
+              w.startChar >= foundAt && w.endCharExclusive <= foundAt + cue.length
+            }
+          if (lastConsumed >= fallbackWordCursor) {
+            fallbackWordCursor = lastConsumed + 1
+          }
+          direct
+        } else {
+          // Rare fallback if mergeTinySentenceCues altered intervening spacing: consume next tokens
+          val cueTokens = TranscriptWordAligner.tokenizeDisplayWords(cue)
+          val mapped = ArrayList<TranscriptWordTiming>(cueTokens.size)
+          for (tok in cueTokens) {
+            if (fallbackWordCursor < fullTextWords.size) {
+              val w = fullTextWords[fallbackWordCursor++]
+              mapped.add(
+                TranscriptWordTiming(
+                  startChar = tok.startChar,
+                  endCharExclusive = tok.endCharExclusive,
+                  startMs = w.startMs,
+                  endMs = w.endMs,
+                )
+              )
+            }
+          }
+          mapped
+        }
+      cueWordLists.add(sliced)
+    }
+
+    val totalDuration = (endMs - startMs).coerceAtLeast(1L)
+    val weights = cues.map { cueWeight(it) }
+    val totalWeight = weights.sum().coerceAtLeast(1L)
+    val minStepMs = if (totalDuration >= cues.size * 250L) 250L else 1L
+
+    val result = ArrayList<TranscriptSegment>(cues.size)
+    var curStart = startMs
+    var cumWeight = 0L
+    for (i in cues.indices) {
+      cumWeight += weights[i]
+      val remaining = cues.size - 1 - i
+      val curEnd =
+        if (i == cues.lastIndex) {
+          endMs
+        } else {
+          val minAllowed = curStart + minStepMs
+          val maxAllowed = maxOf(minAllowed, endMs - remaining * minStepMs)
+          val nextFirstWordStart = cueWordLists[i + 1].firstOrNull()?.startMs
+          val idealEnd =
+            nextFirstWordStart ?: (startMs + (totalDuration * cumWeight) / totalWeight)
+          idealEnd.coerceIn(minAllowed, maxAllowed)
+        }
+      result.add(
+        TranscriptSegment(
+          id = UUID.randomUUID().toString(),
+          index = startingIndex + i,
+          startMs = curStart,
+          endMs = curEnd,
+          originalText = cues[i],
+          wordTimings = cueWordLists[i],
+        )
+      )
+      curStart = curEnd
+    }
+    return result
+  }
+
+  private fun sliceWordTimingsForCue(
+    cue: String,
+    cueStartInFull: Int,
+    fullTextWords: List<TranscriptWordTiming>,
+  ): List<TranscriptWordTiming> {
+    val cueEndInFull = cueStartInFull + cue.length
+    val out = ArrayList<TranscriptWordTiming>()
+    for (w in fullTextWords) {
+      if (w.startChar >= cueStartInFull && w.endCharExclusive <= cueEndInFull) {
+        val localStart = (w.startChar - cueStartInFull).coerceIn(0, cue.length)
+        val localEnd = (w.endCharExclusive - cueStartInFull).coerceIn(localStart, cue.length)
+        if (localEnd > localStart) {
+          out.add(
+            TranscriptWordTiming(
+              startChar = localStart,
+              endCharExclusive = localEnd,
+              startMs = w.startMs,
+              endMs = w.endMs,
+            )
+          )
+        }
+      }
+    }
+    return out
   }
 
   internal fun splitSentences(text: String): List<String> {
@@ -1105,6 +1286,7 @@ data class FullscreenSubtitleSettings(
 data class FullscreenSubtitleLines(
   val originalLine: String = "",
   val translatedLine: String = "",
+  val activeOriginalWord: TranscriptWordTiming? = null,
 ) {
   val isEmpty: Boolean
     get() = originalLine.isEmpty() && translatedLine.isEmpty()
@@ -1118,23 +1300,268 @@ fun resolveActiveSubtitleSegment(
   segments.firstOrNull { posMs in it.startMs..it.endMs }
     ?: segments.lastOrNull { posMs >= it.startMs && posMs <= it.endMs + 400L }
 
+/** Resolves the currently spoken word span inside [segment] at [posMs], or `null` if unavailable. */
+fun resolveActiveWordTiming(
+  posMs: Long,
+  segment: TranscriptSegment,
+  lookaheadMs: Long = 45L,
+): TranscriptWordTiming? {
+  val words = segment.safeWordTimings
+  if (words.isEmpty()) return null
+  if (posMs < segment.startMs || posMs > segment.endMs + 400L) return null
+  val effectivePos = posMs + lookaheadMs.coerceAtLeast(0L)
+  if (effectivePos < words.first().startMs) return null
+  for (i in words.indices.reversed()) {
+    val w = words[i]
+    if (effectivePos >= w.startMs) {
+      return if (posMs <= w.endMs + 280L) w else null
+    }
+  }
+  return null
+}
+
 /** Computes the fullscreen subtitle lines to render for [segment] under [settings]. */
 fun resolveFullscreenSubtitleLines(
   segment: TranscriptSegment?,
   settings: FullscreenSubtitleSettings,
+  posMs: Long? = null,
 ): FullscreenSubtitleLines {
   if (segment == null || settings.visibility == FullscreenSubtitleVisibility.HIDDEN) {
     return FullscreenSubtitleLines()
   }
   val orig = segment.originalText.trim()
   val trans = segment.translatedText.trim()
+  val rawActiveWord =
+    if (
+      posMs != null &&
+        orig.isNotEmpty() &&
+        (settings.visibility == FullscreenSubtitleVisibility.BOTH ||
+          settings.visibility == FullscreenSubtitleVisibility.ORIGINAL_ONLY)
+    ) {
+      resolveActiveWordTiming(posMs = posMs, segment = segment)
+    } else {
+      null
+    }
+  val activeWord =
+    if (rawActiveWord != null) {
+      val leadingTrim = segment.originalText.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+      val s = (rawActiveWord.startChar - leadingTrim).coerceIn(0, orig.length)
+      val e = (rawActiveWord.endCharExclusive - leadingTrim).coerceIn(s, orig.length)
+      if (e > s) rawActiveWord.copy(startChar = s, endCharExclusive = e) else null
+    } else {
+      null
+    }
   return when (settings.visibility) {
     FullscreenSubtitleVisibility.BOTH ->
-      FullscreenSubtitleLines(originalLine = orig, translatedLine = trans)
+      FullscreenSubtitleLines(
+        originalLine = orig,
+        translatedLine = trans,
+        activeOriginalWord = activeWord,
+      )
     FullscreenSubtitleVisibility.ORIGINAL_ONLY ->
-      FullscreenSubtitleLines(originalLine = orig, translatedLine = "")
+      FullscreenSubtitleLines(
+        originalLine = orig,
+        translatedLine = "",
+        activeOriginalWord = activeWord,
+      )
     FullscreenSubtitleVisibility.TRANSLATED_ONLY ->
       FullscreenSubtitleLines(originalLine = "", translatedLine = trans)
     FullscreenSubtitleVisibility.HIDDEN -> FullscreenSubtitleLines()
+  }
+}
+
+/**
+ * Aligns segment-relative [AsrWordTimestamp] lists emitted by transducer ASR models onto
+ * displayed character ranges of [TranscriptSegment.originalText] with global media timestamps.
+ */
+internal object TranscriptWordAligner {
+
+  internal data class DisplayToken(
+    val normalized: String,
+    val startChar: Int,
+    val endCharExclusive: Int,
+    val weight: Double,
+  )
+
+  fun tokenizeDisplayWords(text: String): List<DisplayToken> {
+    if (text.isEmpty()) return emptyList()
+    val tokens = ArrayList<DisplayToken>(text.length / 4 + 1)
+    val n = text.length
+    var i = 0
+    while (i < n) {
+      while (i < n && text[i].isWhitespace()) i++
+      if (i >= n) break
+      val ch = text[i]
+      if (isCjkChar(ch)) {
+        val norm = ch.toString().lowercase(Locale.ROOT)
+        tokens.add(DisplayToken(normalized = norm, startChar = i, endCharExclusive = i + 1, weight = 1.6))
+        i++
+      } else if (ch.isLetterOrDigit()) {
+        val start = i
+        i++
+        while (i < n) {
+          val cur = text[i]
+          if (cur.isLetterOrDigit() && !isCjkChar(cur)) {
+            i++
+          } else if (
+            (cur == '\'' || cur == '’' || cur == '-') &&
+              i + 1 < n &&
+              text[i + 1].isLetterOrDigit() &&
+              !isCjkChar(text[i + 1])
+          ) {
+            i++
+          } else {
+            break
+          }
+        }
+        val endExclusive = i
+        val raw = text.substring(start, endExclusive)
+        val norm = normalizeWord(raw)
+        if (norm.isNotEmpty()) {
+          tokens.add(
+            DisplayToken(
+              normalized = norm,
+              startChar = start,
+              endCharExclusive = endExclusive,
+              weight = max(1.0, sqrt(norm.length.toDouble()) * 1.4),
+            )
+          )
+        }
+      } else {
+        i++
+      }
+    }
+    return tokens
+  }
+
+  fun alignWords(
+    text: String,
+    segmentStartMs: Long,
+    segmentEndMs: Long,
+    asrWordTimings: List<AsrWordTimestamp>,
+  ): List<TranscriptWordTiming> {
+    if (text.isBlank() || asrWordTimings.isEmpty()) return emptyList()
+    val displayTokens = tokenizeDisplayWords(text)
+    if (displayTokens.isEmpty()) return emptyList()
+
+    val safeStart = segmentStartMs.coerceAtLeast(0L)
+    val safeEnd = maxOf(segmentEndMs, safeStart + 1L)
+    val segDur = safeEnd - safeStart
+
+    val matchedStarts = LongArray(displayTokens.size) { -1L }
+    val matchedEnds = LongArray(displayTokens.size) { -1L }
+
+    var tokenCursor = 0
+    var matchedCount = 0
+    for (wt in asrWordTimings) {
+      if (tokenCursor >= displayTokens.size) break
+      val wtNorm = normalizeWord(wt.word)
+      if (wtNorm.isEmpty()) continue
+
+      val gStart = (safeStart + wt.startMs.coerceIn(0L, segDur)).coerceIn(safeStart, safeEnd)
+      val gEnd =
+        (safeStart + wt.endMs.coerceIn(0L, segDur)).coerceIn(gStart + 1L, maxOf(gStart + 1L, safeEnd))
+
+      val searchLimit = minOf(displayTokens.size - 1, tokenCursor + 6)
+      var foundIdx = -1
+      for (idx in tokenCursor..searchLimit) {
+        val dispNorm = displayTokens[idx].normalized
+        if (
+          dispNorm == wtNorm ||
+            (wtNorm.length >= 2 && (dispNorm.startsWith(wtNorm) || wtNorm.startsWith(dispNorm)))
+        ) {
+          foundIdx = idx
+          break
+        }
+      }
+      if (foundIdx >= 0) {
+        matchedStarts[foundIdx] = gStart
+        matchedEnds[foundIdx] = gEnd
+        tokenCursor = foundIdx + 1
+        matchedCount++
+      } else if (matchedCount > 0 && tokenCursor > 0) {
+        val prevIdx = tokenCursor - 1
+        if (matchedEnds[prevIdx] in safeStart until gEnd) {
+          matchedEnds[prevIdx] = gEnd
+        }
+      }
+    }
+
+    if (matchedCount == 0) return emptyList()
+
+    val result = ArrayList<TranscriptWordTiming>(displayTokens.size)
+    var i = 0
+    while (i < displayTokens.size) {
+      if (matchedStarts[i] >= 0L) {
+        val s = matchedStarts[i].coerceIn(safeStart, safeEnd)
+        val e = matchedEnds[i].coerceIn(s + 1L, maxOf(s + 1L, safeEnd))
+        result.add(
+          TranscriptWordTiming(
+            startChar = displayTokens[i].startChar,
+            endCharExclusive = displayTokens[i].endCharExclusive,
+            startMs = s,
+            endMs = e,
+          )
+        )
+        i++
+      } else {
+        val gapStart = i
+        var gapEnd = i
+        while (gapEnd + 1 < displayTokens.size && matchedStarts[gapEnd + 1] < 0L) {
+          gapEnd++
+        }
+        val winStart = if (gapStart > 0 && result.isNotEmpty()) result.last().endMs else safeStart
+        val winEnd =
+          if (gapEnd + 1 < displayTokens.size && matchedStarts[gapEnd + 1] >= 0L) {
+            matchedStarts[gapEnd + 1].coerceAtLeast(winStart)
+          } else {
+            safeEnd
+          }
+        val gapDur = (winEnd - winStart).coerceAtLeast(1L)
+        val gapWeight =
+          (gapStart..gapEnd).sumOf { displayTokens[it].weight }.coerceAtLeast(1.0)
+        var acc = 0.0
+        var curStart = winStart
+        for (k in gapStart..gapEnd) {
+          acc += displayTokens[k].weight
+          val curEnd =
+            if (k == gapEnd) {
+              maxOf(curStart + 1L, winEnd)
+            } else {
+              (winStart + ((acc / gapWeight) * gapDur).roundToLong().coerceAtLeast(1L))
+            }.coerceIn(curStart + 1L, maxOf(curStart + 1L, safeEnd))
+          result.add(
+            TranscriptWordTiming(
+              startChar = displayTokens[k].startChar,
+              endCharExclusive = displayTokens[k].endCharExclusive,
+              startMs = curStart,
+              endMs = curEnd,
+            )
+          )
+          curStart = curEnd
+        }
+        i = gapEnd + 1
+      }
+    }
+    return result
+  }
+
+  private fun normalizeWord(raw: String): String =
+    buildString(raw.length) {
+      for (ch in raw) {
+        if (ch.isLetterOrDigit()) {
+          append(ch.lowercaseChar())
+        }
+      }
+    }
+
+  private fun isCjkChar(ch: Char): Boolean {
+    val block = Character.UnicodeBlock.of(ch)
+    return block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+      block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+      block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS ||
+      block == Character.UnicodeBlock.HIRAGANA ||
+      block == Character.UnicodeBlock.KATAKANA ||
+      block == Character.UnicodeBlock.HANGUL_SYLLABLES
   }
 }

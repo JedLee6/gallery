@@ -19,6 +19,7 @@ package com.google.ai.edge.gallery.services.asr.onnx
 import kotlin.math.PI
 import kotlin.math.sin
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -200,5 +201,116 @@ class OnnxBufferedAudioTranscriberRegressionTest {
 
     assertTrue("Adaptive streaming must re-enable after prewarm()", interimCount > 0)
     assertTrue("Backend should run during restored adaptive streaming", backendCalls > 0)
+  }
+
+  @Test
+  fun nemoTdtOnnxEmitsAcousticWordTimestampsAndResetsOnPrewarm() {
+    val tokens =
+      arrayOf(
+        "<unk>",
+        "<blk>",
+        "${OnnxAsrVocab.SENTENCEPIECE_SPACE}How",
+        "'d",
+        "${OnnxAsrVocab.SENTENCEPIECE_SPACE}you",
+        "${OnnxAsrVocab.SENTENCEPIECE_SPACE}say",
+        "${OnnxAsrVocab.SENTENCEPIECE_SPACE}hip",
+        "po",
+        ".",
+      )
+    val tokenToId = tokens.withIndex().associate { (i, tok) -> tok to i }
+    val vocab = OnnxAsrVocab(tokens, tokenToId, tokens.associateWith { 1 })
+    val vocabSize = vocab.size
+    val blankId = vocab.blankId
+
+    // 25 encoder frames over 2.0s audio (80 ms per frame).
+    val totalFrames = 25
+    val encDim = 4
+    // Map frame -> list of (tokenId, skip) pairs emitted at that frame.
+    val schedule =
+      mapOf(
+        2 to listOf(2 to 1), // ▁How at frame 2 -> frame 3
+        3 to listOf(3 to 2), // 'd at frame 3 -> frame 5 ("How'd" spans 2..5)
+        6 to listOf(4 to 3), // ▁you at frame 6 -> frame 9
+        10 to listOf(5 to 0, 6 to 3), // ▁say & ▁hip both starting frame 10 -> subdivided
+        13 to listOf(7 to 2), // po merges into "hippo" [10..15)
+        16 to listOf(8 to 1), // punctuation '.' should not become a standalone spoken word
+      )
+
+    var cursorFrame = -1
+    var cursorIdx = 0
+    val fakeTdtBackend =
+      object : NemoTdtOnnxBackend {
+        override val stateDim: Int = 2
+        override val stateLayers: Int = 1
+        override val usesSeparateJoiner: Boolean = true
+
+        override fun encode(features: NemoMelFeatures): TdtEncodedFrames {
+          val frames = FloatArray(totalFrames * encDim)
+          for (f in 0 until totalFrames) {
+            frames[f * encDim] = f.toFloat()
+          }
+          return TdtEncodedFrames(frames = frames, numFrames = totalFrames, encDim = encDim)
+        }
+
+        override fun runDecoder(
+          tokenId: Int,
+          states: Pair<FloatArray, FloatArray>,
+        ): Pair<FloatArray, Pair<FloatArray, FloatArray>> =
+          FloatArray(encDim) to (FloatArray(2) to FloatArray(2))
+
+        override fun runJoiner(encFrame: FloatArray, decEmbedding: FloatArray): FloatArray {
+          val frame = encFrame[0].toInt()
+          if (frame != cursorFrame) {
+            cursorFrame = frame
+            cursorIdx = 0
+          }
+          val emission = schedule[frame]?.getOrNull(cursorIdx++)
+          val tok = emission?.first ?: blankId
+          val dur = emission?.second ?: 1
+          val numDurations = 5
+          val logits = FloatArray(vocabSize + numDurations) { -10f }
+          logits[tok] = 10f
+          logits[vocabSize + dur.coerceIn(0, numDurations - 1)] = 10f
+          return logits
+        }
+
+        override fun runDecoderJoint(
+          encFrame: FloatArray,
+          tokenId: Int,
+          states: Pair<FloatArray, FloatArray>,
+        ): TdtJoinerStepResult = error("unused in 3-graph test")
+
+        override fun close() {}
+      }
+
+    val transcriber =
+      NemoTdtOnnxAudioTranscriber(
+        backend = fakeTdtBackend,
+        vocab = vocab,
+        interimConfig = OnnxInterimStreamingConfig(enabled = false),
+      )
+
+    val audio2s = modulatedSpeechTone(32_000)
+    val mid = transcriber.transcribe(audio2s, endOfStream = false)
+    assertTrue(mid.segments().isEmpty())
+
+    val finalRes = transcriber.transcribe(FloatArray(0), endOfStream = true)
+    assertEquals(1, finalRes.segments().size)
+    assertEquals("How'd you say hippo.", finalRes.segments()[0].transcript())
+
+    val words = transcriber.latestWordTimestamps()
+    assertEquals(listOf("How'd", "you", "say", "hippo"), words.map { it.word })
+
+    // Verify monotonic acoustic timings anchored to the 80ms conformer frames (2..20)
+    assertEquals(160L, words[0].startMs) // frame 2 * 80ms = 160ms
+    assertEquals(400L, words[0].endMs) // frame 5 * 80ms = 400ms
+    assertEquals(480L, words[1].startMs) // frame 6 * 80ms = 480ms
+    assertEquals(720L, words[1].endMs) // frame 9 * 80ms = 720ms
+    assertTrue("say and hippo must have non-overlapping starts", words[3].startMs > words[2].startMs)
+    assertNotEquals(words[2].startMs, words[3].startMs)
+    assertEquals(1200L, words[3].endMs) // frame 15 * 80ms = 1200ms
+
+    transcriber.prewarm()
+    assertTrue("prewarm must clear cached word timestamps", transcriber.latestWordTimestamps().isEmpty())
   }
 }

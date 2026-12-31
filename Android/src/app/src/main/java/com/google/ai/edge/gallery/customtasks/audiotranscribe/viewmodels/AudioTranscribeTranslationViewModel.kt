@@ -99,7 +99,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val TAG = "AGAudioTranscribeVM"
-private const val PLAYBACK_TICK_MS = 150L
+private const val PLAYBACK_TICK_MS = 60L
 private const val SEGMENT_CHANNEL_CAPACITY = 4
 
 /** Abstraction allowing a Compose video player ([ExoPlayer]) to drive transcript playback sync. */
@@ -281,6 +281,9 @@ constructor(
         asrEngineType = engineType,
         asrLanguageControlMode = controlMode,
         availableAsrLanguages = languageList,
+        asrSupportsWordTimestamps =
+          AsrModelRegistry.supportsWordTimestamps(modelId) ||
+            AsrModelRegistry.supportsWordTimestamps(displayName),
         asrLanguageCode = resolvedCode,
       )
     }
@@ -811,15 +814,16 @@ constructor(
           var nextSegmentUiIndex = 0
           for (audioSeg in segmentChannel) {
             currentCoroutineContext().ensureActive()
-            val recognizedText =
+            val transcription =
               try {
-                fileAsrTranscriber.transcribeSegment(service, audioSeg.pcm16Bytes).trim()
+                fileAsrTranscriber.transcribeSegmentWithTimings(service, audioSeg.pcm16Bytes)
               } catch (e: CancellationException) {
                 throw e
               } catch (e: Exception) {
                 Log.w(TAG, "Segment #${audioSeg.index} ASR failed: ${e.message}", e)
-                ""
+                null
               }
+            val recognizedText = transcription?.text?.trim().orEmpty()
             if (recognizedText.isNotBlank()) {
               val entries =
                 SubtitleSegmentSplitter.splitToSubtitleSegments(
@@ -827,6 +831,7 @@ constructor(
                   endMs = audioSeg.endMs,
                   text = recognizedText,
                   startingIndex = nextSegmentUiIndex,
+                  asrWordTimings = transcription?.wordTimings.orEmpty(),
                 )
               nextSegmentUiIndex += entries.size
               processedBlocks += entries.size

@@ -311,6 +311,7 @@ internal fun SpeechProcessorAsrService.handleTranscriptionResult(
   result: AudioTranscriberResult?,
   includeInterim: Boolean = true,
   detectedLanguage: AsrDetectedLanguage? = null,
+  wordTimestamps: List<AsrWordTimestamp> = emptyList(),
 ): String {
   val segments = result?.segments()
   val updated = transcriptState.updateAndGet { current ->
@@ -323,6 +324,7 @@ internal fun SpeechProcessorAsrService.handleTranscriptionResult(
       interimText = if (includeInterim) updated.interimTranscript else "",
       detectedLanguageCode = detectedLanguage?.languageCode,
       languageConfidence = detectedLanguage?.confidence ?: 0f,
+      wordTimestamps = wordTimestamps,
     )
   return if (!includeInterim) updated.finalTranscript else updated.combinedTranscript()
 }
@@ -345,16 +347,17 @@ internal suspend fun SpeechProcessorAsrService.finishRecordingStream(
   session.streamFinalized.set(true)
   try {
     if (isActiveSession(session)) _status.value = AsrServiceStatus.Processing
-    val (finalResult, detectedLanguage) =
+    val (finalResult, detectedLanguage, wordTimestamps) =
       withContext(engineDispatcher) {
         val res = transcriber.finishStream()
-        res to transcriber.latestDetectedLanguage()
+        Triple(res, transcriber.latestDetectedLanguage(), transcriber.latestWordTimestamps())
       }
     val finalText =
       handleTranscriptionResult(
         result = finalResult,
         includeInterim = showInterim,
         detectedLanguage = detectedLanguage,
+        wordTimestamps = wordTimestamps,
       )
     if (isActiveSession(session) && engineState.get().audioTranscriber === transcriber) {
       _status.value = AsrServiceStatus.Ready

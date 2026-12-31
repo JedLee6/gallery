@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.services.asr.onnx
 
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
+import com.google.ai.edge.gallery.services.asr.AsrWordTimestamp
 import com.google.ai.edge.gallery.services.asr.AudioTranscribing
 import com.google.ai.edge.gallery.services.asr.SpeechProcessorAsrService
 import com.google.mediapipe.tasks.audio.audiotranscriber.AudioTranscriberResult
@@ -84,6 +85,9 @@ internal abstract class OnnxBufferedAudioTranscriber(
   private var lastWindowNewWords: List<String> = emptyList()
   private var committedSeamTailWords: List<String> = emptyList()
   private var lastEmittedInterimText = ""
+  private var discardedSampleOffset = 0L
+  private val committedWordTimings = ArrayList<AsrWordTimestamp>(32)
+  @Volatile private var lastWordTimestamps: List<AsrWordTimestamp> = emptyList()
   @Volatile private var streamingInterimEnabled = interimConfig.enabled
   private var closed = false
 
@@ -95,9 +99,14 @@ internal abstract class OnnxBufferedAudioTranscriber(
     streamingInterimEnabled = interimConfig.enabled && enabled
   }
 
+  override fun latestWordTimestamps(): List<AsrWordTimestamp> = lastWordTimestamps
+
   override fun transcribe(audioSamples: FloatArray, endOfStream: Boolean): AudioTranscriberResult {
     if (closed) return emptyResult()
     if (bufferedCount == 0 && !hasEmittedInterimInStream && audioSamples.isNotEmpty()) {
+      discardedSampleOffset = 0L
+      committedWordTimings.clear()
+      lastWordTimestamps = emptyList()
       onUtteranceStart()
     }
     if (audioSamples.isNotEmpty()) {
@@ -155,16 +164,31 @@ internal abstract class OnnxBufferedAudioTranscriber(
     }
     val segmentSamples = bufferedSamples.copyOf(bufferedCount)
     val prevCommittedTail = committedSeamTailWords
+    val baseOffsetMs = (discardedSampleOffset * 1000L) / sampleRateHz.toLong()
+    val accumulatedTimings = committedWordTimings.toList()
     resetStreamState()
 
     val decoded = decodeWindowIfSpeech(segmentSamples, isFinal = true)
     onUtteranceReset(clearCompletedDetection = false)
     if (decoded == null) {
+      lastWordTimestamps = accumulatedTimings
       return emptyResult()
     }
     val rawWords = splitWords(decoded.text)
     val finalWords = stripOverlapWords(prevCommittedTail, rawWords)
+    val droppedPrefixWords = rawWords.size - finalWords.size
     val finalText = finalWords.joinToString(" ").trim()
+    val shiftedWindowWords =
+      dropLeadingWordTimings(decoded.wordTimings, droppedPrefixWords).map { wt ->
+        AsrWordTimestamp(
+          word = wt.word,
+          startMs = baseOffsetMs + wt.startMs,
+          endMs = baseOffsetMs + wt.endMs,
+        )
+      }
+    lastWordTimestamps = accumulatedTimings + shiftedWindowWords
+    discardedSampleOffset = 0L
+    committedWordTimings.clear()
     if (finalText.isEmpty()) {
       return emptyResult()
     }
@@ -176,6 +200,7 @@ internal abstract class OnnxBufferedAudioTranscriber(
 
   override fun discardStream(): AudioTranscriberResult? {
     resetStreamState()
+    clearWordTimingsState()
     onUtteranceReset(clearCompletedDetection = true)
     return null
   }
@@ -183,6 +208,7 @@ internal abstract class OnnxBufferedAudioTranscriber(
   override fun prewarm() {
     streamingInterimEnabled = interimConfig.enabled
     resetStreamState()
+    clearWordTimingsState()
     onUtteranceReset(clearCompletedDetection = true)
   }
 
@@ -190,6 +216,7 @@ internal abstract class OnnxBufferedAudioTranscriber(
     if (closed) return
     closed = true
     resetStreamState()
+    clearWordTimingsState()
     onUtteranceReset(clearCompletedDetection = true)
     closeBackend()
   }
@@ -197,6 +224,12 @@ internal abstract class OnnxBufferedAudioTranscriber(
   protected open fun onUtteranceStart() {}
 
   protected open fun onUtteranceReset(clearCompletedDetection: Boolean) {}
+
+  protected open fun transcribeSegmentWithTimings(
+    samples: FloatArray,
+    languageCode: String,
+    isFinal: Boolean,
+  ): Pair<String, List<AsrWordTimestamp>> = transcribeSegment(samples, languageCode, isFinal) to emptyList()
 
   protected open fun transcribeSegment(
     samples: FloatArray,
@@ -208,8 +241,15 @@ internal abstract class OnnxBufferedAudioTranscriber(
 
   protected abstract fun closeBackend()
 
+  private fun clearWordTimingsState() {
+    discardedSampleOffset = 0L
+    committedWordTimings.clear()
+    lastWordTimestamps = emptyList()
+  }
+
   private fun runInterimPass(): AudioTranscriberResult {
     val segmentSamples = bufferedSamples.copyOf(bufferedCount)
+    val baseOffsetMs = (discardedSampleOffset * 1000L) / sampleRateHz.toLong()
     samplesSinceLastDecode = 0
     val decoded = decodeWindowIfSpeech(segmentSamples, isFinal = false) ?: return emptyResult()
     lastDecodeDurationMs = decoded.elapsedMs
@@ -217,6 +257,16 @@ internal abstract class OnnxBufferedAudioTranscriber(
 
     val rawWords = splitWords(decoded.text)
     val newWords = stripOverlapWords(committedSeamTailWords, rawWords)
+    val droppedPrefixWords = rawWords.size - newWords.size
+    val shiftedInterimWords =
+      dropLeadingWordTimings(decoded.wordTimings, droppedPrefixWords).map { wt ->
+        AsrWordTimestamp(
+          word = wt.word,
+          startMs = baseOffsetMs + wt.startMs,
+          endMs = baseOffsetMs + wt.endMs,
+        )
+      }
+    lastWordTimestamps = committedWordTimings + shiftedInterimWords
     lastWindowNewWords = newWords
 
     val interimText = newWords.joinToString(" ").trim()
@@ -231,6 +281,7 @@ internal abstract class OnnxBufferedAudioTranscriber(
 
   private fun performSlidingSeamCommit(): AudioTranscriberResult {
     val windowSamples = bufferedSamples.copyOf(bufferedCount)
+    val baseOffsetMs = (discardedSampleOffset * 1000L) / sampleRateHz.toLong()
     val previousWords = lastWindowNewWords
     val keepOverlap = interimConfig.seamOverlapSamples.coerceIn(0, (bufferedCount - 1).coerceAtLeast(0))
 
@@ -242,6 +293,9 @@ internal abstract class OnnxBufferedAudioTranscriber(
 
     val rawWords = decoded?.let { splitWords(it.text) }.orEmpty()
     val newWindowWords = stripOverlapWords(committedSeamTailWords, rawWords)
+    val droppedPrefixWords = rawWords.size - newWindowWords.size
+    val unstrippedTimings =
+      decoded?.wordTimings?.let { dropLeadingWordTimings(it, droppedPrefixWords) }.orEmpty()
 
     val segments = ArrayList<AudioTranscriberResult.Segment>(2)
     val durationMs = (windowSamples.size.toLong() * 1000L) / sampleRateHz.toLong()
@@ -258,12 +312,28 @@ internal abstract class OnnxBufferedAudioTranscriber(
         val committedWords = newWindowWords.subList(0, commitCount)
         committedSeamTailWords =
           (committedSeamTailWords + committedWords).takeLast(SEAM_DEDUP_TAIL_WORDS)
+        val committedCount = minOf(commitCount, unstrippedTimings.size)
+        for (i in 0 until committedCount) {
+          val wt = unstrippedTimings[i]
+          committedWordTimings.add(
+            AsrWordTimestamp(wt.word, baseOffsetMs + wt.startMs, baseOffsetMs + wt.endMs)
+          )
+        }
         val committedText = committedWords.joinToString(" ").trim()
         if (committedText.isNotEmpty()) {
           segments.add(AudioTranscriberResult.Segment.create(committedText, true, 0L, durationMs))
         }
       }
       val remainingWords = newWindowWords.subList(commitCount, newWindowWords.size)
+      val remainingTimings =
+        if (commitCount < unstrippedTimings.size) {
+          unstrippedTimings.subList(commitCount, unstrippedTimings.size).map { wt ->
+            AsrWordTimestamp(wt.word, baseOffsetMs + wt.startMs, baseOffsetMs + wt.endMs)
+          }
+        } else {
+          emptyList()
+        }
+      lastWordTimestamps = committedWordTimings + remainingTimings
       val remainingText = remainingWords.joinToString(" ").trim()
       lastEmittedInterimText = remainingText
       if (remainingText.isNotEmpty()) {
@@ -271,10 +341,12 @@ internal abstract class OnnxBufferedAudioTranscriber(
       }
     } else {
       lastEmittedInterimText = ""
+      lastWordTimestamps = committedWordTimings.toList()
     }
 
     // Slide buffer down to retain only the overlap seam tail for right-context continuity.
     if (keepOverlap > 0 && keepOverlap < bufferedCount) {
+      discardedSampleOffset += (bufferedCount - keepOverlap).toLong()
       bufferedSamples.copyInto(
         destination = bufferedSamples,
         destinationOffset = 0,
@@ -283,6 +355,7 @@ internal abstract class OnnxBufferedAudioTranscriber(
       )
       bufferedCount = keepOverlap
     } else {
+      discardedSampleOffset += bufferedCount.toLong()
       bufferedCount = 0
     }
     samplesSinceLastDecode = 0
@@ -294,16 +367,20 @@ internal abstract class OnnxBufferedAudioTranscriber(
     return AudioTranscriberResult.create(segments, clockMs())
   }
 
-  private data class DecodedWindow(val text: String, val elapsedMs: Long)
+  private data class DecodedWindow(
+    val text: String,
+    val wordTimings: List<AsrWordTimestamp>,
+    val elapsedMs: Long,
+  )
 
   private fun decodeWindowIfSpeech(segmentSamples: FloatArray, isFinal: Boolean): DecodedWindow? {
     if (!hasSufficientSignal(segmentSamples)) {
       return null
     }
     val startMs = monotonicClockMs()
-    val transcript =
+    val (rawText, timings) =
       try {
-        transcribeSegment(segmentSamples, forcedLanguageCode, isFinal).trim()
+        transcribeSegmentWithTimings(segmentSamples, forcedLanguageCode, isFinal)
       } catch (t: Throwable) {
         OnnxAsrRuntime.logE(
           "AGOnnxBufferedAsr",
@@ -312,8 +389,18 @@ internal abstract class OnnxBufferedAudioTranscriber(
         )
         throw t
       }
+    val transcript = rawText.trim()
     val elapsedMs = (monotonicClockMs() - startMs).coerceAtLeast(0L)
-    return DecodedWindow(text = transcript, elapsedMs = elapsedMs)
+    return DecodedWindow(text = transcript, wordTimings = timings, elapsedMs = elapsedMs)
+  }
+
+  private fun dropLeadingWordTimings(
+    timings: List<AsrWordTimestamp>,
+    dropCount: Int,
+  ): List<AsrWordTimestamp> {
+    if (timings.isEmpty() || dropCount <= 0) return timings
+    if (dropCount >= timings.size) return emptyList()
+    return timings.subList(dropCount, timings.size)
   }
 
   private fun hasSufficientSignal(segmentSamples: FloatArray): Boolean {

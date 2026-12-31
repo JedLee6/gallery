@@ -77,6 +77,8 @@ internal interface AudioTranscribing : AutoCloseable {
   fun setStreamingInterimEnabled(enabled: Boolean) {}
 
   fun latestDetectedLanguage(): AsrDetectedLanguage? = null
+
+  fun latestWordTimestamps(): List<AsrWordTimestamp> = emptyList()
 }
 
 /** Default adapter routing calls to the MediaPipe [AudioTranscriber] instance. */
@@ -752,16 +754,17 @@ internal constructor(
       val merged = mergeAudioChunks(chunks)
       if (merged.isEmpty()) return
       currentCoroutineContext().ensureActive()
-      val (result, detectedLanguage) =
+      val (result, detectedLanguage, wordTimestamps) =
         withContext(engineDispatcher) {
           val res = transcriber.transcribe(merged, endOfStream = false)
-          res to transcriber.latestDetectedLanguage()
+          Triple(res, transcriber.latestDetectedLanguage(), transcriber.latestWordTimestamps())
         }
       val text =
         handleTranscriptionResult(
           result = result,
           includeInterim = showInterim,
           detectedLanguage = detectedLanguage,
+          wordTimestamps = wordTimestamps,
         )
       if (
         text.isNotEmpty() &&
@@ -803,18 +806,20 @@ internal constructor(
                   pendingFeed.clear()
                 }
                 if (pendingStreamPrewarm) {
-                  val (endResult, detectedLanguage) =
+                  val (endResult, detectedLanguage, wordTimestamps) =
                     withContext(engineDispatcher) {
                       val res = transcriber.finishStream()
                       val lang = transcriber.latestDetectedLanguage()
+                      val words = transcriber.latestWordTimestamps()
                       transcriber.prewarm()
-                      res to lang
+                      Triple(res, lang, words)
                     }
                   val endText =
                     handleTranscriptionResult(
                       result = endResult,
                       includeInterim = showInterim,
                       detectedLanguage = detectedLanguage,
+                      wordTimestamps = wordTimestamps,
                     )
                   if (
                     endText.isNotEmpty() &&

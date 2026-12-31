@@ -17,6 +17,8 @@
 package com.google.ai.edge.gallery.customtasks.audiotranscribe.models
 
 import com.google.ai.edge.gallery.proto.Language
+import com.google.ai.edge.gallery.services.asr.AsrWordTimestamp
+import com.google.gson.Gson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -418,5 +420,80 @@ class AudioPauseSegmenterAndSrtTest {
         FullscreenSubtitleSettings(visibility = FullscreenSubtitleVisibility.HIDDEN),
       )
     assertTrue(hidden.isEmpty)
+  }
+
+  @Test
+  fun splitterAndWordAlignerPreserveWordTimingsAndSnapCueBoundaries() {
+    val fullText = "Hello world today. River horse!"
+    val asrWords =
+      listOf(
+        AsrWordTimestamp("Hello", startMs = 200L, endMs = 520L),
+        AsrWordTimestamp("world", startMs = 520L, endMs = 880L),
+        AsrWordTimestamp("today", startMs = 880L, endMs = 1_300L),
+        AsrWordTimestamp("River", startMs = 2_400L, endMs = 2_800L),
+        AsrWordTimestamp("horse", startMs = 2_800L, endMs = 3_300L),
+      )
+
+    val cues =
+      SubtitleSegmentSplitter.splitToSubtitleSegments(
+        startMs = 10_000L,
+        endMs = 14_000L,
+        text = fullText,
+        startingIndex = 5,
+        asrWordTimings = asrWords,
+      )
+
+    assertEquals(2, cues.size)
+    assertEquals(5, cues[0].index)
+    assertEquals("Hello world today.", cues[0].originalText)
+    assertEquals("River horse!", cues[1].originalText)
+
+    // Cue 1 should begin right when "River" starts in global media timeline (10_000 + 2_400 = 12_400).
+    assertEquals(10_000L, cues[0].startMs)
+    assertEquals(12_400L, cues[0].endMs)
+    assertEquals(12_400L, cues[1].startMs)
+    assertEquals(14_000L, cues[1].endMs)
+
+    assertEquals(3, cues[0].safeWordTimings.size)
+    assertEquals(2, cues[1].safeWordTimings.size)
+    assertEquals("Hello", cues[0].originalText.substring(cues[0].safeWordTimings[0].startChar, cues[0].safeWordTimings[0].endCharExclusive))
+    assertEquals(10_200L, cues[0].safeWordTimings[0].startMs)
+    assertEquals("River", cues[1].originalText.substring(cues[1].safeWordTimings[0].startChar, cues[1].safeWordTimings[0].endCharExclusive))
+    assertEquals("horse", cues[1].originalText.substring(cues[1].safeWordTimings[1].startChar, cues[1].safeWordTimings[1].endCharExclusive))
+    assertEquals(12_800L, cues[1].safeWordTimings[1].startMs)
+
+    // Active word resolution across playback positions and fullscreen subtitle modes
+    val activeHello = resolveActiveWordTiming(posMs = 10_220L, segment = cues[0])
+    assertEquals(0, activeHello?.startChar)
+    val activeHorseLookahead = resolveActiveWordTiming(posMs = 12_770L, segment = cues[1], lookaheadMs = 45L)
+    assertEquals("horse", cues[1].originalText.substring(activeHorseLookahead!!.startChar, activeHorseLookahead.endCharExclusive))
+    assertNull(resolveActiveWordTiming(posMs = 13_700L, segment = cues[1]))
+
+    val withSub = cues[1].copy(translatedText = "河马！")
+    val fsBoth =
+      resolveFullscreenSubtitleLines(
+        segment = withSub,
+        settings = FullscreenSubtitleSettings(visibility = FullscreenSubtitleVisibility.BOTH),
+        posMs = 12_450L,
+      )
+    val activeFsWord = fsBoth.activeOriginalWord!!
+    assertEquals("River", fsBoth.originalLine.substring(activeFsWord.startChar, activeFsWord.endCharExclusive))
+
+    val fsTransOnly =
+      resolveFullscreenSubtitleLines(
+        segment = withSub,
+        settings = FullscreenSubtitleSettings(visibility = FullscreenSubtitleVisibility.TRANSLATED_ONLY),
+        posMs = 12_450L,
+      )
+    assertNull(fsTransOnly.activeOriginalWord)
+  }
+
+  @Test
+  fun legacyGsonSegmentWithoutWordTimingsDeserializesSafely() {
+    val legacyJson =
+      """{"id":"s1","index":0,"startMs":100,"endMs":900,"originalText":"Hello world"}"""
+    val seg = Gson().fromJson(legacyJson, TranscriptSegment::class.java)
+    assertTrue(seg.safeWordTimings.isEmpty())
+    assertNull(resolveActiveWordTiming(posMs = 400L, segment = seg))
   }
 }

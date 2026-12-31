@@ -134,13 +134,13 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -168,7 +168,9 @@ import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatte
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptWordTiming
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveActiveSubtitleSegment
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveActiveWordTiming
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveFullscreenSubtitleLines
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels.AudioTranscribeTranslationViewModel
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels.TranscriptPlaybackController
@@ -497,10 +499,17 @@ fun AudioTranscribeTranslationScreen(
             if (gapMs >= 3_000L) {
               PauseDividerChip(pauseSeconds = (gapMs / 1000L).toInt())
             }
+            val isBlockActive = uiState.activeSegmentId == segment.id
             OtterTranscriptBlockCard(
               blockNumber = idx + 1,
               segment = segment,
-              isActive = uiState.activeSegmentId == segment.id,
+              isActive = isBlockActive,
+              activeWordTiming =
+                if (isBlockActive) {
+                  resolveActiveWordTiming(uiState.playbackPositionMs, segment)
+                } else {
+                  null
+                },
               searchQuery = uiState.searchQuery,
               viewMode = uiState.viewMode,
               showTranslationSection =
@@ -790,8 +799,12 @@ private fun FullscreenVideoPlayerDialog(
       resolveActiveSubtitleSegment(uiState.playbackPositionMs, uiState.segments)
     }
   val subtitleLines =
-    remember(activeSubtitleSegment, uiState.fullscreenSubtitleSettings) {
-      resolveFullscreenSubtitleLines(activeSubtitleSegment, uiState.fullscreenSubtitleSettings)
+    remember(activeSubtitleSegment, uiState.fullscreenSubtitleSettings, uiState.playbackPositionMs) {
+      resolveFullscreenSubtitleLines(
+        segment = activeSubtitleSegment,
+        settings = uiState.fullscreenSubtitleSettings,
+        posMs = uiState.playbackPositionMs,
+      )
     }
 
   val totalMs = uiState.fileDurationMs.coerceAtLeast(1L)
@@ -976,6 +989,7 @@ private fun FullscreenVideoPlayerDialog(
           FullscreenSubtitleOverlay(
             originalLine = subtitleLines.originalLine,
             translatedLine = subtitleLines.translatedLine,
+            activeWordTiming = subtitleLines.activeOriginalWord,
             settings = uiState.fullscreenSubtitleSettings,
             modifier =
               Modifier.padding(
@@ -1095,10 +1109,13 @@ private fun FullscreenVideoPlayerDialog(
 private fun FullscreenSubtitleOverlay(
   originalLine: String,
   translatedLine: String,
+  activeWordTiming: TranscriptWordTiming?,
   settings: FullscreenSubtitleSettings,
   modifier: Modifier = Modifier,
 ) {
   val textColor = Color(settings.textColor.argb)
+  val wordHighlightBg = MaterialTheme.colorScheme.primary
+  val wordHighlightFg = MaterialTheme.colorScheme.onPrimary
   val textShadow =
     Shadow(
       color = Color.Black.copy(alpha = 0.9f),
@@ -1117,8 +1134,20 @@ private fun FullscreenSubtitleOverlay(
       modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
       if (originalLine.isNotEmpty()) {
+        val annotatedOriginal =
+          remember(originalLine, activeWordTiming, wordHighlightBg, wordHighlightFg) {
+            buildWordHighlightedAnnotatedString(
+              text = originalLine,
+              query = "",
+              searchHighlightBg = Color.Transparent,
+              searchHighlightFg = Color.Transparent,
+              activeWordTiming = activeWordTiming,
+              wordHighlightBg = wordHighlightBg,
+              wordHighlightFg = wordHighlightFg,
+            )
+          }
         Text(
-          text = originalLine,
+          text = annotatedOriginal,
           style =
             MaterialTheme.typography.bodyLarge.copy(
               fontSize = settings.textSize.originalSp.sp,
@@ -1488,6 +1517,15 @@ private fun SetupAndControlsCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
+                  if (uiState.asrSupportsWordTimestamps) {
+                    Text(
+                      text = stringResource(R.string.audiotranscribe_word_sync_badge),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.primary,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
                 }
               }
             }
@@ -2131,6 +2169,7 @@ private fun OtterTranscriptBlockCard(
   blockNumber: Int,
   segment: TranscriptSegment,
   isActive: Boolean,
+  activeWordTiming: TranscriptWordTiming?,
   searchQuery: String,
   viewMode: TranscriptViewMode,
   showTranslationSection: Boolean,
@@ -2205,6 +2244,7 @@ private fun OtterTranscriptBlockCard(
           HighlightedTranscriptText(
             text = segment.originalText,
             query = searchQuery,
+            activeWordTiming = activeWordTiming,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
           )
@@ -2275,41 +2315,89 @@ private fun HighlightedTranscriptText(
   query: String,
   style: androidx.compose.ui.text.TextStyle,
   color: androidx.compose.ui.graphics.Color,
+  activeWordTiming: TranscriptWordTiming? = null,
 ) {
   val trimmed = query.trim()
-  if (trimmed.isEmpty()) {
+  if (trimmed.isEmpty() && activeWordTiming == null) {
     Text(text = text, style = style, color = color)
     return
   }
-  val highlightBg = MaterialTheme.colorScheme.tertiaryContainer
-  val highlightFg = MaterialTheme.colorScheme.onTertiaryContainer
+  val searchHighlightBg = MaterialTheme.colorScheme.tertiaryContainer
+  val searchHighlightFg = MaterialTheme.colorScheme.onTertiaryContainer
+  val wordHighlightBg = MaterialTheme.colorScheme.primary
+  val wordHighlightFg = MaterialTheme.colorScheme.onPrimary
   val annotated =
-    remember(text, trimmed, highlightBg, highlightFg) {
-      buildAnnotatedString {
-        var cursor = 0
-        while (cursor < text.length) {
-          val matchIdx = text.indexOf(trimmed, startIndex = cursor, ignoreCase = true)
-          if (matchIdx < 0) {
-            append(text.substring(cursor))
-            break
-          }
-          if (matchIdx > cursor) {
-            append(text.substring(cursor, matchIdx))
-          }
-          withStyle(
-            SpanStyle(
-              background = highlightBg,
-              color = highlightFg,
-              fontWeight = FontWeight.SemiBold,
-            )
-          ) {
-            append(text.substring(matchIdx, matchIdx + trimmed.length))
-          }
-          cursor = matchIdx + trimmed.length
-        }
-      }
+    remember(
+      text,
+      trimmed,
+      activeWordTiming,
+      searchHighlightBg,
+      searchHighlightFg,
+      wordHighlightBg,
+      wordHighlightFg,
+    ) {
+      buildWordHighlightedAnnotatedString(
+        text = text,
+        query = trimmed,
+        searchHighlightBg = searchHighlightBg,
+        searchHighlightFg = searchHighlightFg,
+        activeWordTiming = activeWordTiming,
+        wordHighlightBg = wordHighlightBg,
+        wordHighlightFg = wordHighlightFg,
+      )
     }
   Text(text = annotated, style = style, color = color)
+}
+
+private fun buildWordHighlightedAnnotatedString(
+  text: String,
+  query: String,
+  searchHighlightBg: Color,
+  searchHighlightFg: Color,
+  activeWordTiming: TranscriptWordTiming?,
+  wordHighlightBg: Color,
+  wordHighlightFg: Color,
+): AnnotatedString {
+  if (query.isEmpty() && activeWordTiming == null) {
+    return AnnotatedString(text)
+  }
+  return buildAnnotatedString {
+    append(text)
+    if (query.isNotEmpty()) {
+      var cursor = 0
+      while (cursor < text.length) {
+        val matchIdx = text.indexOf(query, startIndex = cursor, ignoreCase = true)
+        if (matchIdx < 0) break
+        addStyle(
+          style =
+            SpanStyle(
+              background = searchHighlightBg,
+              color = searchHighlightFg,
+              fontWeight = FontWeight.SemiBold,
+            ),
+          start = matchIdx,
+          end = matchIdx + query.length,
+        )
+        cursor = matchIdx + query.length
+      }
+    }
+    if (activeWordTiming != null) {
+      val wordStart = activeWordTiming.startChar.coerceIn(0, text.length)
+      val wordEnd = activeWordTiming.endCharExclusive.coerceIn(wordStart, text.length)
+      if (wordEnd > wordStart) {
+        addStyle(
+          style =
+            SpanStyle(
+              background = wordHighlightBg,
+              color = wordHighlightFg,
+              fontWeight = FontWeight.SemiBold,
+            ),
+          start = wordStart,
+          end = wordEnd,
+        )
+      }
+    }
+  }
 }
 
 @Composable

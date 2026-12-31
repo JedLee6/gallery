@@ -679,6 +679,14 @@ object AsrModelRegistry {
     nameOrId?.contains("canary", ignoreCase = true) == true
 
   /**
+   * Returns `true` when [nameOrId] backs a transducer ASR model whose runtime emits frame-aligned
+   * acoustic word-by-word timestamps (`Parakeet Ultra 0.6B (ONNX)` / NeMo TDT ONNX and
+   * `Nemotron 3.5 Streaming 0.6B (LiteRT)`).
+   */
+  fun supportsWordTimestamps(nameOrId: String?): Boolean =
+    isParakeetOnnxModel(nameOrId) || isNemotronTfliteModel(nameOrId)
+
+  /**
    * Returns `true` if the model supports both automatic language detection and explicit language
    * steering ([AsrLanguageControlMode.AUTO_OR_FORCED]).
    */

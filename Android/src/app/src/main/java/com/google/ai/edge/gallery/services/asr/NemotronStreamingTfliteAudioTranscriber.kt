@@ -151,6 +151,8 @@ internal class NemotronTokenizer(
 
   fun isSpecialToken(tokenId: Int): Boolean = tokenId == blankTokenId || tokenId in specialIds
 
+  fun pieceOrNull(tokenId: Int): String? = idToPiece[tokenId]
+
   fun decode(tokenIds: List<Int>): String {
     if (tokenIds.isEmpty()) return ""
     val out = StringBuilder()
@@ -1751,6 +1753,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     var cState: FloatArray,
     var decOut: FloatArray,
     val emittedTokens: ArrayList<Int> = ArrayList(32),
+    val emittedTokenTimings: ArrayList<TimedSubwordToken> = ArrayList(32),
     var jointLogProbSum: Double = 0.0,
     var contentTokenCount: Int = 0,
     var lastDecodedText: String = "",
@@ -1787,7 +1790,9 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   private var decOut = FloatArray(backend.encDim)
   private var decoderPrimed = false
   private val emittedTokens = ArrayList<Int>(64)
+  private val emittedTokenTimings = ArrayList<TimedSubwordToken>(64)
   private var lastEmittedInterimText = ""
+  @Volatile private var lastWordTimestamps: List<AsrWordTimestamp> = emptyList()
   private var dualProbeBranches: Array<DualProbeBranchState>? = null
   private var dualProbeSpeechChunks = 0
   private var lockedForcedCandidate: DualProbeCandidate? = null
@@ -1824,13 +1829,15 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   override fun latestDetectedLanguage(): AsrDetectedLanguage? =
     activeDetectedLanguage ?: lastCompletedDetectedLanguage
 
+  override fun latestWordTimestamps(): List<AsrWordTimestamp> = lastWordTimestamps
+
   override fun prewarm() {
-    resetUtteranceState()
+    resetUtteranceState(clearWordTimestamps = true)
     lastCompletedDetectedLanguage = null
   }
 
   override fun discardStream(): AudioTranscriberResult? {
-    resetUtteranceState()
+    resetUtteranceState(clearWordTimestamps = true)
     lastCompletedDetectedLanguage = null
     return null
   }
@@ -1839,6 +1846,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     if (closed) return emptyResult()
     if (chunksProcessed == 0 && audioSamples.isNotEmpty()) {
       lastCompletedDetectedLanguage = null
+      lastWordTimestamps = emptyList()
     }
     if (audioSamples.isNotEmpty()) {
       appendSamples(audioSamples)
@@ -1857,18 +1865,21 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     if (!emittedAnyNewToken && lastEmittedInterimText.isEmpty()) {
       return emptyResult()
     }
+    val durationMs = (totalUtteranceSamples * 1000L) / SAMPLE_RATE_HZ
     val activeBranches = dualProbeBranches
     val text =
       if (activeBranches != null) {
-        selectLeadingProbeBranch(activeBranches).lastDecodedText
+        val leading = selectLeadingProbeBranch(activeBranches)
+        lastWordTimestamps = buildClampedWordTimestamps(leading.emittedTokenTimings, durationMs)
+        leading.lastDecodedText
       } else {
+        lastWordTimestamps = buildClampedWordTimestamps(emittedTokenTimings, durationMs)
         tokenizer.decode(emittedTokens)
       }
     if (text.isEmpty() || text == lastEmittedInterimText) {
       return emptyResult()
     }
     lastEmittedInterimText = text
-    val durationMs = (totalUtteranceSamples * 1000L) / SAMPLE_RATE_HZ
     val activeLang = activeDetectedLanguage
     val modeLabel =
       when {
@@ -1922,11 +1933,14 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     }
 
     val finalText = tokenizer.decode(emittedTokens)
+    val finalWordTimings = buildClampedWordTimestamps(emittedTokenTimings, utteranceDurationMs)
     val finalChunks = chunksProcessed
     val finalLang = activeDetectedLanguage ?: lastCompletedDetectedLanguage
     val lockedTag = lockedForcedCandidate?.languageTag
-    resetUtteranceState()
+    lastWordTimestamps = finalWordTimings
+    resetUtteranceState(clearWordTimestamps = false)
     if (finalText.isEmpty()) {
+      lastWordTimestamps = emptyList()
       logTrace {
         "[LT-LID][Nemotron] final(empty) chunks=$finalChunks durMs=$utteranceDurationMs lockedForced=$lockedTag detectedLang=${finalLang?.languageCode}(${formatConf(finalLang?.confidence)})"
       }
@@ -2014,6 +2028,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     val locked = lockedForcedCandidate
     if (locked != null) {
       return runSingleForcedLockedChunk(
+        chunkIndex = chunkIndex,
         embeds = preResult.embeds,
         mask = mask,
         q = q,
@@ -2058,6 +2073,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
           startIndex = frame * encDim,
           endIndex = (frame + 1) * encDim,
         )
+        val (fStartMs, fEndMs) = frameWindowMs(chunkIndex = chunkIndex, frameIndex = frame)
         var symsThisFrame = 0
         while (symsThisFrame < maxSymbolsPerFrame) {
           val logits = backend.runJoint(decOut = branch.decOut, encFrame = encFrame)
@@ -2070,6 +2086,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
             branch.contentTokenCount++
           }
           branch.emittedTokens.add(token)
+          branch.emittedTokenTimings.add(TimedSubwordToken(token, fStartMs, fEndMs))
           emittedAny = true
           val pred = backend.runPredict(tokenId = token, h = branch.hState, c = branch.cState)
           branch.decOut = pred.decOut
@@ -2087,6 +2104,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
   }
 
   private fun runSingleForcedLockedChunk(
+    chunkIndex: Int,
     embeds: FloatArray,
     mask: FloatArray,
     q: Int,
@@ -2105,6 +2123,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
         startIndex = frame * encDim,
         endIndex = (frame + 1) * encDim,
       )
+      val (fStartMs, fEndMs) = frameWindowMs(chunkIndex = chunkIndex, frameIndex = frame)
       var symsThisFrame = 0
       while (symsThisFrame < maxSymbolsPerFrame) {
         val logits = backend.runJoint(decOut = decOut, encFrame = encFrame)
@@ -2113,6 +2132,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
           break
         }
         emittedTokens.add(token)
+        emittedTokenTimings.add(TimedSubwordToken(token, fStartMs, fEndMs))
         emittedHere = true
         val pred = backend.runPredict(tokenId = token, h = hState, c = cState)
         decOut = pred.decOut
@@ -2162,6 +2182,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
 
     for (frame in 0 until q) {
       encProj.copyInto(encFrame, destinationOffset = 0, startIndex = frame * encDim, endIndex = (frame + 1) * encDim)
+      val (fStartMs, fEndMs) = frameWindowMs(chunkIndex = chunkIndex, frameIndex = frame)
       var symsThisFrame = 0
       while (symsThisFrame < maxSymbolsPerFrame) {
         val logits = backend.runJoint(decOut = decOut, encFrame = encFrame)
@@ -2195,6 +2216,7 @@ internal class NemotronStreamingTfliteAudioTranscriber(
           }
         }
         emittedTokens.add(token)
+        emittedTokenTimings.add(TimedSubwordToken(token, fStartMs, fEndMs))
         emittedHere = true
         val pred = backend.runPredict(tokenId = token, h = hState, c = cState)
         decOut = pred.decOut
@@ -2305,6 +2327,8 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     decOut = winner.decOut
     emittedTokens.clear()
     emittedTokens.addAll(winner.emittedTokens)
+    emittedTokenTimings.clear()
+    emittedTokenTimings.addAll(winner.emittedTokenTimings)
     lockedForcedCandidate = winner.candidate
     dualProbeBranches = null
 
@@ -2470,7 +2494,47 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     }
   }
 
-  private fun resetUtteranceState() {
+  private fun frameWindowMs(chunkIndex: Int, frameIndex: Int): Pair<Long, Long> {
+    val q = backend.chunkFrames.coerceAtLeast(1)
+    val endSample =
+      ((backend.firstMelFrames.toLong() + backend.nextMelFrames.toLong() * chunkIndex.toLong()) *
+        hopLength.toLong() - (nFft / 2).toLong())
+        .coerceAtLeast(1L)
+    val startSample =
+      if (chunkIndex == 0) {
+        0L
+      } else {
+        ((backend.firstMelFrames.toLong() + backend.nextMelFrames.toLong() * (chunkIndex - 1).toLong()) *
+          hopLength.toLong() - (nFft / 2).toLong())
+          .coerceIn(0L, endSample - 1L)
+      }
+    val span = (endSample - startSample).coerceAtLeast(q.toLong())
+    val fStart = startSample + (span * frameIndex.toLong()) / q.toLong()
+    val fEnd = startSample + (span * (frameIndex.toLong() + 1L)) / q.toLong()
+    val startMs = ((fStart * 1000L) / SAMPLE_RATE_HZ.toLong()).coerceAtLeast(0L)
+    val endMs = maxOf(startMs + 1L, (fEnd * 1000L) / SAMPLE_RATE_HZ.toLong())
+    return startMs to endMs
+  }
+
+  private fun buildClampedWordTimestamps(
+    rawTokens: List<TimedSubwordToken>,
+    utteranceDurationMs: Long,
+  ): List<AsrWordTimestamp> {
+    if (rawTokens.isEmpty()) return emptyList()
+    val safeDur = utteranceDurationMs.coerceAtLeast(1L)
+    return TokenWordTimestampBuilder.buildWordTimestamps(
+        tokens = rawTokens,
+        isSpecialToken = tokenizer::isSpecialToken,
+        pieceForToken = tokenizer::pieceOrNull,
+      )
+      .map { wt ->
+        val start = wt.startMs.coerceIn(0L, safeDur)
+        val end = wt.endMs.coerceIn(start + 1L, maxOf(start + 1L, safeDur))
+        wt.copy(startMs = start, endMs = end)
+      }
+  }
+
+  private fun resetUtteranceState(clearWordTimestamps: Boolean = true) {
     bufferedCount = 0
     bufferStartSample = 0L
     totalUtteranceSamples = 0L
@@ -2484,7 +2548,11 @@ internal class NemotronStreamingTfliteAudioTranscriber(
     decOut = FloatArray(backend.encDim)
     decoderPrimed = false
     emittedTokens.clear()
+    emittedTokenTimings.clear()
     lastEmittedInterimText = ""
+    if (clearWordTimestamps) {
+      lastWordTimestamps = emptyList()
+    }
     activeDetectedLanguage = null
     dualProbeBranches = null
     dualProbeSpeechChunks = 0
