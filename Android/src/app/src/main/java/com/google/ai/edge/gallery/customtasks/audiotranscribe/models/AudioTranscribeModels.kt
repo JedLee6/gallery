@@ -29,8 +29,10 @@ import com.google.ai.edge.gallery.services.asr.AsrWordTimestamp
 import com.google.gson.GsonBuilder
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
@@ -205,6 +207,11 @@ data class AudioTranscribeTranslationUiState(
   val activeSessionId: String? = null,
   val mediaPlaybackUnavailable: Boolean = false,
   val fullscreenSubtitleSettings: FullscreenSubtitleSettings = FullscreenSubtitleSettings(),
+  val isExportingSubtitledVideo: Boolean = false,
+  val subtitledVideoExportProgress: Float = 0f,
+  val exportedSubtitledVideoUri: String? = null,
+  val exportedSubtitledVideoName: String? = null,
+  val subtitledVideoExportError: String? = null,
 ) {
   val isBusy: Boolean
     get() =
@@ -1318,12 +1325,33 @@ enum class FullscreenSubtitleColor(val argb: Long) {
   GREEN(0xFF81C784L),
 }
 
-/** User-configurable appearance settings for fullscreen video subtitles. */
+const val DEFAULT_SUBTITLE_CENTER_X = 0.5f
+const val DEFAULT_SUBTITLE_CENTER_Y = 0.84f
+const val DEFAULT_SUBTITLE_WIDTH_FRACTION = 0.82f
+const val DEFAULT_SUBTITLE_TEXT_SCALE = 1.0f
+const val MIN_SUBTITLE_WIDTH_FRACTION = 0.28f
+const val MAX_SUBTITLE_WIDTH_FRACTION = 0.96f
+const val MIN_SUBTITLE_TEXT_SCALE = 0.65f
+const val MAX_SUBTITLE_TEXT_SCALE = 2.20f
+const val SUBTITLE_REFERENCE_SHORT_DP = 390f
+
+/** User-configurable appearance and layout settings for fullscreen video subtitles. */
 data class FullscreenSubtitleSettings(
   val visibility: FullscreenSubtitleVisibility = FullscreenSubtitleVisibility.BOTH,
   val textSize: FullscreenSubtitleTextSize = FullscreenSubtitleTextSize.MEDIUM,
   val textColor: FullscreenSubtitleColor = FullscreenSubtitleColor.WHITE,
-)
+  val normalizedCenterX: Float = DEFAULT_SUBTITLE_CENTER_X,
+  val normalizedCenterY: Float = DEFAULT_SUBTITLE_CENTER_Y,
+  val normalizedWidthFraction: Float = DEFAULT_SUBTITLE_WIDTH_FRACTION,
+  val textScaleFactor: Float = DEFAULT_SUBTITLE_TEXT_SCALE,
+) {
+  val hasCustomLayout: Boolean
+    get() =
+      abs(normalizedCenterX - DEFAULT_SUBTITLE_CENTER_X) > 0.005f ||
+        abs(normalizedCenterY - DEFAULT_SUBTITLE_CENTER_Y) > 0.005f ||
+        abs(normalizedWidthFraction - DEFAULT_SUBTITLE_WIDTH_FRACTION) > 0.005f ||
+        abs(textScaleFactor - DEFAULT_SUBTITLE_TEXT_SCALE) > 0.005f
+}
 
 /** Resolved original and translated subtitle lines to draw in fullscreen video playback. */
 data class FullscreenSubtitleLines(
@@ -1808,4 +1836,289 @@ object TranscriptWordEditorHelper {
       builder.append(sep)
     }
   }
+}
+
+/** Pixel bounds of the video rendered inside its viewport using FIT aspect scaling. */
+data class VideoFrameRect(
+  val leftPx: Float,
+  val topPx: Float,
+  val widthPx: Float,
+  val heightPx: Float,
+) {
+  val rightPx: Float
+    get() = leftPx + widthPx
+
+  val bottomPx: Float
+    get() = topPx + heightPx
+
+  val isValid: Boolean
+    get() = widthPx > 1f && heightPx > 1f
+}
+
+/** Aspect-matched subtitle box geometry and font sizes derived from [VideoFrameRect]. */
+data class SubtitleRenderMetrics(
+  val frame: VideoFrameRect,
+  val unitScale: Float,
+  val boxWidthPx: Float,
+  val horizontalPaddingPx: Float,
+  val verticalPaddingPx: Float,
+  val lineSpacingPx: Float,
+  val cornerRadiusPx: Float,
+  val originalFontPx: Float,
+  val translatedFontPx: Float,
+  val shadowOffsetPx: Float,
+  val shadowBlurPx: Float,
+)
+
+/** Clamped top-left pixel placement and normalized center inside a [VideoFrameRect]. */
+data class SubtitleBoxPosition(
+  val leftPx: Float,
+  val topPx: Float,
+  val clampedCenterX: Float,
+  val clampedCenterY: Float,
+)
+
+/** Computes the [VideoFrameRect] corresponding to `RESIZE_MODE_FIT` in [containerWidthPx]x[containerHeightPx]. */
+fun computeFitVideoFrameRect(
+  containerWidthPx: Float,
+  containerHeightPx: Float,
+  videoAspectRatio: Float,
+): VideoFrameRect {
+  if (containerWidthPx <= 0f || containerHeightPx <= 0f) {
+    return VideoFrameRect(leftPx = 0f, topPx = 0f, widthPx = 0f, heightPx = 0f)
+  }
+  val safeAspect =
+    if (videoAspectRatio.isFinite()) videoAspectRatio.coerceIn(0.25f, 4.0f) else (16f / 9f)
+  val containerAspect = containerWidthPx / containerHeightPx
+  return if (containerAspect > safeAspect) {
+    val drawnH = containerHeightPx
+    val drawnW = (drawnH * safeAspect).coerceAtMost(containerWidthPx)
+    VideoFrameRect(
+      leftPx = (containerWidthPx - drawnW) * 0.5f,
+      topPx = 0f,
+      widthPx = drawnW,
+      heightPx = drawnH,
+    )
+  } else {
+    val drawnW = containerWidthPx
+    val drawnH = (drawnW / safeAspect).coerceAtMost(containerHeightPx)
+    VideoFrameRect(
+      leftPx = 0f,
+      topPx = (containerHeightPx - drawnH) * 0.5f,
+      widthPx = drawnW,
+      heightPx = drawnH,
+    )
+  }
+}
+
+/** Computes shared typography and box spacing metrics matching preview and burned-in video export. */
+fun computeSubtitleRenderMetrics(
+  frame: VideoFrameRect,
+  settings: FullscreenSubtitleSettings,
+): SubtitleRenderMetrics {
+  val frameShortPx = if (frame.isValid) min(frame.widthPx, frame.heightPx) else SUBTITLE_REFERENCE_SHORT_DP
+  val unitScale = (frameShortPx / SUBTITLE_REFERENCE_SHORT_DP).coerceAtLeast(0.01f)
+  val clampedWidthFrac =
+    settings.normalizedWidthFraction.coerceIn(MIN_SUBTITLE_WIDTH_FRACTION, MAX_SUBTITLE_WIDTH_FRACTION)
+  val clampedScale =
+    settings.textScaleFactor.coerceIn(MIN_SUBTITLE_TEXT_SCALE, MAX_SUBTITLE_TEXT_SCALE)
+  val padScale = 0.85f + 0.15f * clampedScale
+  val boxWidthPx = (frame.widthPx * clampedWidthFrac).coerceAtLeast(1f)
+  return SubtitleRenderMetrics(
+    frame = frame,
+    unitScale = unitScale,
+    boxWidthPx = boxWidthPx,
+    horizontalPaddingPx = 16f * unitScale * padScale,
+    verticalPaddingPx = 10f * unitScale * padScale,
+    lineSpacingPx = 4f * unitScale,
+    cornerRadiusPx = 12f * unitScale,
+    originalFontPx = settings.textSize.originalSp * clampedScale * unitScale,
+    translatedFontPx = settings.textSize.translatedSp * clampedScale * unitScale,
+    shadowOffsetPx = 1.5f * unitScale,
+    shadowBlurPx = 4f * unitScale,
+  )
+}
+
+private fun clampNormalizedSubtitleCenter(
+  centerX: Float,
+  centerY: Float,
+  frame: VideoFrameRect,
+  boxWidthPx: Float,
+  boxHeightPx: Float,
+): Pair<Float, Float> {
+  if (!frame.isValid) return DEFAULT_SUBTITLE_CENTER_X to DEFAULT_SUBTITLE_CENTER_Y
+  val halfWFrac = ((boxWidthPx * 0.5f) / frame.widthPx).coerceIn(0.02f, 0.5f)
+  val halfHFrac =
+    if (boxHeightPx > 0f) ((boxHeightPx * 0.5f) / frame.heightPx).coerceIn(0.02f, 0.5f) else 0.04f
+  val minX = min(halfWFrac, 0.5f)
+  val maxX = max(1f - halfWFrac, 0.5f)
+  val minY = min(halfHFrac, 0.5f)
+  val maxY = max(1f - halfHFrac, 0.5f)
+  val safeX = if (centerX.isFinite()) centerX else DEFAULT_SUBTITLE_CENTER_X
+  val safeY = if (centerY.isFinite()) centerY else DEFAULT_SUBTITLE_CENTER_Y
+  return safeX.coerceIn(minX, maxX) to safeY.coerceIn(minY, maxY)
+}
+
+/** Resolves clamped top-left pixel coordinates inside [frame] for a subtitle box of [boxWidthPx]x[boxHeightPx]. */
+fun computeSubtitleBoxPosition(
+  frame: VideoFrameRect,
+  settings: FullscreenSubtitleSettings,
+  boxWidthPx: Float,
+  boxHeightPx: Float,
+): SubtitleBoxPosition {
+  if (!frame.isValid) {
+    return SubtitleBoxPosition(
+      leftPx = 0f,
+      topPx = 0f,
+      clampedCenterX = DEFAULT_SUBTITLE_CENTER_X,
+      clampedCenterY = DEFAULT_SUBTITLE_CENTER_Y,
+    )
+  }
+  val (clampedCx, clampedCy) =
+    clampNormalizedSubtitleCenter(
+      centerX = settings.normalizedCenterX,
+      centerY = settings.normalizedCenterY,
+      frame = frame,
+      boxWidthPx = boxWidthPx,
+      boxHeightPx = boxHeightPx,
+    )
+  val rawLeft = frame.leftPx + frame.widthPx * clampedCx - boxWidthPx * 0.5f
+  val rawTop = frame.topPx + frame.heightPx * clampedCy - boxHeightPx * 0.5f
+  val maxLeft = max(frame.leftPx, frame.rightPx - boxWidthPx)
+  val maxTop = max(frame.topPx, frame.bottomPx - boxHeightPx)
+  return SubtitleBoxPosition(
+    leftPx = rawLeft.coerceIn(frame.leftPx, maxLeft),
+    topPx = rawTop.coerceIn(frame.topPx, maxTop),
+    clampedCenterX = clampedCx,
+    clampedCenterY = clampedCy,
+  )
+}
+
+/** Applies a drag pan delta (in screen pixels) clamped to keep the subtitle box inside [frame]. */
+fun applySubtitleDragPan(
+  settings: FullscreenSubtitleSettings,
+  frame: VideoFrameRect,
+  boxWidthPx: Float,
+  boxHeightPx: Float,
+  panX: Float,
+  panY: Float,
+): FullscreenSubtitleSettings {
+  if (!frame.isValid) return settings
+  val deltaX = panX / frame.widthPx
+  val deltaY = panY / frame.heightPx
+  val (clampedX, clampedY) =
+    clampNormalizedSubtitleCenter(
+      centerX = settings.normalizedCenterX + deltaX,
+      centerY = settings.normalizedCenterY + deltaY,
+      frame = frame,
+      boxWidthPx = boxWidthPx,
+      boxHeightPx = boxHeightPx,
+    )
+  return settings.copy(normalizedCenterX = clampedX, normalizedCenterY = clampedY)
+}
+
+/** Applies a two-finger pinch zoom gesture uniformly to subtitle width and text scale. */
+fun applySubtitlePinchZoom(
+  settings: FullscreenSubtitleSettings,
+  frame: VideoFrameRect,
+  boxHeightPx: Float,
+  zoomFactor: Float,
+): FullscreenSubtitleSettings {
+  if (!zoomFactor.isFinite() || zoomFactor <= 0f) return settings
+  val nextWidthFrac =
+    (settings.normalizedWidthFraction * zoomFactor).coerceIn(
+      MIN_SUBTITLE_WIDTH_FRACTION,
+      MAX_SUBTITLE_WIDTH_FRACTION,
+    )
+  val nextTextScale =
+    (settings.textScaleFactor * zoomFactor).coerceIn(
+      MIN_SUBTITLE_TEXT_SCALE,
+      MAX_SUBTITLE_TEXT_SCALE,
+    )
+  if (!frame.isValid) {
+    return settings.copy(
+      normalizedWidthFraction = nextWidthFrac,
+      textScaleFactor = nextTextScale,
+    )
+  }
+  val (clampedX, clampedY) =
+    clampNormalizedSubtitleCenter(
+      centerX = settings.normalizedCenterX,
+      centerY = settings.normalizedCenterY,
+      frame = frame,
+      boxWidthPx = frame.widthPx * nextWidthFrac,
+      boxHeightPx = boxHeightPx,
+    )
+  return settings.copy(
+    normalizedCenterX = clampedX,
+    normalizedCenterY = clampedY,
+    normalizedWidthFraction = nextWidthFrac,
+    textScaleFactor = nextTextScale,
+  )
+}
+
+/** Applies a bottom-right corner grip drag to resize box width horizontally and text scale vertically. */
+fun applySubtitleCornerDrag(
+  settings: FullscreenSubtitleSettings,
+  frame: VideoFrameRect,
+  currentBoxHeightPx: Float,
+  deltaX: Float,
+  deltaY: Float,
+): FullscreenSubtitleSettings {
+  if (!frame.isValid) return settings
+  val oldWidthPx =
+    frame.widthPx *
+      settings.normalizedWidthFraction.coerceIn(
+        MIN_SUBTITLE_WIDTH_FRACTION,
+        MAX_SUBTITLE_WIDTH_FRACTION,
+      )
+  val minWidthPx = frame.widthPx * MIN_SUBTITLE_WIDTH_FRACTION
+  val maxWidthPx = frame.widthPx * MAX_SUBTITLE_WIDTH_FRACTION
+  val nextWidthFrac =
+    ((oldWidthPx + 2f * deltaX).coerceIn(minWidthPx, maxWidthPx) / frame.widthPx).coerceIn(
+      MIN_SUBTITLE_WIDTH_FRACTION,
+      MAX_SUBTITLE_WIDTH_FRACTION,
+    )
+  val verticalRefPx = max(currentBoxHeightPx, frame.heightPx * 0.14f)
+  val heightFactor = ((verticalRefPx + 2f * deltaY) / verticalRefPx).coerceIn(0.85f, 1.15f)
+  val nextScale =
+    (settings.textScaleFactor * heightFactor).coerceIn(
+      MIN_SUBTITLE_TEXT_SCALE,
+      MAX_SUBTITLE_TEXT_SCALE,
+    )
+  val (clampedX, clampedY) =
+    clampNormalizedSubtitleCenter(
+      centerX = settings.normalizedCenterX,
+      centerY = settings.normalizedCenterY,
+      frame = frame,
+      boxWidthPx = frame.widthPx * nextWidthFrac,
+      boxHeightPx = currentBoxHeightPx,
+    )
+  return settings.copy(
+    normalizedCenterX = clampedX,
+    normalizedCenterY = clampedY,
+    normalizedWidthFraction = nextWidthFrac,
+    textScaleFactor = nextScale,
+  )
+}
+
+/** Generates a safe `.mp4` output filename for a video exported with burned-in subtitles. */
+fun buildSubtitledVideoDisplayName(
+  sourceFileName: String?,
+  timestampMs: Long = System.currentTimeMillis(),
+): String {
+  val raw = sourceFileName?.trim().orEmpty()
+  val noExt =
+    if (raw.contains('.')) {
+      raw.substringBeforeLast('.')
+    } else {
+      raw
+    }
+  val sanitized =
+    noExt
+      .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+      .trim('_', '.', '-')
+      .take(48)
+      .ifBlank { "video_$timestampMs" }
+  return "${sanitized}_subtitled_${timestampMs % 100_000}.mp4"
 }

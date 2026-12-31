@@ -2731,4 +2731,19 @@
   <string name="audiotranscribe_edit_translated_label" translatable="true" description="Label above the editable translated text field. [CHAR_LIMIT=30]">Translated text</string>
   <string name="audiotranscribe_edit_translated_placeholder" translatable="true" description="Placeholder inside the translated text field when empty. [CHAR_LIMIT=60]">Enter or refine translation…</string>
   <string name="audiotranscribe_edit_save" translatable="true" description="Save button label inside edit transcript dialog. [CHAR_LIMIT=20]">Save</string>
+  <string name="audiotranscribe_subtitle_reset_layout" translatable="true" description="Button label to reset fullscreen subtitle position and size back to defaults. [CHAR_LIMIT=35]">Reset position &amp; size</string>
+  <string name="audiotranscribe_subtitle_resize_handle_cd" translatable="true" description="Accessibility label for the corner drag handle used to resize fullscreen subtitles. [CHAR_LIMIT=35]">Drag to resize subtitles</string>
+  <string name="audiotranscribe_subtitle_drag_hint" translatable="true" description="Short hint explaining how to move and resize fullscreen subtitles. [CHAR_LIMIT=75]">Drag subtitles to move, pinch or drag corner to resize</string>
+  <string name="audiotranscribe_export_video_label" translatable="true" description="Section heading in fullscreen subtitle settings for exporting the video with burned-in subtitles. [CHAR_LIMIT=30]">Video export</string>
+  <string name="audiotranscribe_export_video_button" translatable="true" description="Button in fullscreen subtitle settings to render and save a new video file with subtitles burned in. [CHAR_LIMIT=45]">Export video embedding subtitles</string>
+  <string name="audiotranscribe_export_video_no_subtitles" translatable="true" description="Helper message shown when subtitle export cannot start because no subtitles are available or visible. [CHAR_LIMIT=60]">No visible subtitles to embed</string>
+  <string name="audiotranscribe_export_video_preparing" translatable="true" description="Status label shown while preparing to encode a subtitled video. [CHAR_LIMIT=40]">Preparing video export…</string>
+  <string name="audiotranscribe_export_video_progress" translatable="true" description="Status label with percentage shown while burning subtitles into the video. [CHAR_LIMIT=40]">Exporting video… %1$d%%</string>
+  <string name="audiotranscribe_export_video_cancel" translatable="true" description="Button label to cancel an in-progress subtitled video export. [CHAR_LIMIT=25]">Cancel export</string>
+  <string name="audiotranscribe_export_video_cancelled" translatable="true" description="Toast or status message shown when subtitled video export is cancelled. [CHAR_LIMIT=40]">Video export cancelled</string>
+  <string name="audiotranscribe_export_video_saved" translatable="true" description="Confirmation message showing where the exported subtitled video was saved in Movies. [CHAR_LIMIT=80]">Saved to Movies/AIEdgeGallery/%1$s</string>
+  <string name="audiotranscribe_export_video_open" translatable="true" description="Button label to open the newly exported subtitled video in the system video player. [CHAR_LIMIT=15]">Open</string>
+  <string name="audiotranscribe_export_video_share" translatable="true" description="Button label to share the newly exported subtitled video. [CHAR_LIMIT=15]">Share</string>
+  <string name="audiotranscribe_export_video_failed" translatable="true" description="Error message shown when exporting a video with burned-in subtitles fails. [CHAR_LIMIT=100]">Failed to export subtitled video: %1$s</string>
+  <string name="audiotranscribe_export_video_chooser_title" translatable="true" description="System share sheet title when sharing an exported subtitled video. [CHAR_LIMIT=40]">Share subtitled video</string>
 </resources>

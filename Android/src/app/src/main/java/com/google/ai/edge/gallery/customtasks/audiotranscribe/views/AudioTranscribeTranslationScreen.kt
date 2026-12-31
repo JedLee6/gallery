@@ -24,6 +24,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.net.Uri
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -35,9 +36,15 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -52,11 +59,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -120,9 +129,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,8 +142,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -143,12 +160,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -169,11 +189,19 @@ import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.MAX_AUDIO_P
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.MIN_AUDIO_PLAYBACK_SPEED
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SubtitleRenderMetrics
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptWordEditorHelper
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptWordTiming
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.VideoFrameRect
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.applySubtitleCornerDrag
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.applySubtitleDragPan
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.applySubtitlePinchZoom
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.computeFitVideoFrameRect
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.computeSubtitleBoxPosition
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.computeSubtitleRenderMetrics
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.formatPlaybackSpeed
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.normalizePlaybackSpeed
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveActiveSubtitleSegment
@@ -190,6 +218,8 @@ import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import com.google.ai.edge.gallery.ui.theme.SystemBars
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -569,6 +599,13 @@ fun AudioTranscribeTranslationScreen(
       onUpdateSubtitleVisibility = { viewModel.updateFullscreenSubtitleVisibility(it) },
       onUpdateSubtitleTextSize = { viewModel.updateFullscreenSubtitleTextSize(it) },
       onUpdateSubtitleColor = { viewModel.updateFullscreenSubtitleColor(it) },
+      onUpdateSubtitleSettings = { viewModel.updateFullscreenSubtitleSettings(it) },
+      onResetSubtitleLayout = { viewModel.resetFullscreenSubtitleLayout() },
+      onExportSubtitledVideo = { bgArgb, fgArgb ->
+        viewModel.exportSubtitledVideo(wordHighlightBgArgb = bgArgb, wordHighlightFgArgb = fgArgb)
+      },
+      onCancelSubtitledVideoExport = { viewModel.cancelSubtitledVideoExport() },
+      onClearSubtitledVideoExportStatus = { viewModel.clearSubtitledVideoExportStatus() },
       onDismiss = { isVideoFullscreen = false },
     )
   }
@@ -816,17 +853,42 @@ private fun FullscreenVideoPlayerDialog(
   onUpdateSubtitleVisibility: (FullscreenSubtitleVisibility) -> Unit,
   onUpdateSubtitleTextSize: (FullscreenSubtitleTextSize) -> Unit,
   onUpdateSubtitleColor: (FullscreenSubtitleColor) -> Unit,
+  onUpdateSubtitleSettings: ((FullscreenSubtitleSettings) -> FullscreenSubtitleSettings) -> Unit,
+  onResetSubtitleLayout: () -> Unit,
+  onExportSubtitledVideo: (Int, Int) -> Unit,
+  onCancelSubtitledVideoExport: () -> Unit,
+  onClearSubtitledVideoExportStatus: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val context = LocalContext.current
+  val density = LocalDensity.current
   val activity = remember(context) { context.findActivity() }
   val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
   var showControls by remember { mutableStateOf(true) }
   var showSubtitleSettings by remember { mutableStateOf(false) }
   var showSpeedMenu by remember { mutableStateOf(false) }
+  var isAdjustingSubtitle by remember { mutableStateOf(false) }
+  val wordHighlightPrimaryArgb = MaterialTheme.colorScheme.primary.toArgb()
+  val wordHighlightOnPrimaryArgb = MaterialTheme.colorScheme.onPrimary.toArgb()
+  var containerSizePx by remember { mutableStateOf(IntSize.Zero) }
+  var subtitleBoxHeightPx by remember { mutableFloatStateOf(0f) }
 
-  LaunchedEffect(showControls, isPlaying, showSubtitleSettings, showSpeedMenu) {
-    if (showControls && isPlaying && !showSubtitleSettings && !showSpeedMenu) {
+  var lastNotifiedExportUri by remember { mutableStateOf<String?>(uiState.exportedSubtitledVideoUri) }
+  LaunchedEffect(uiState.exportedSubtitledVideoUri) {
+    val exportedUri = uiState.exportedSubtitledVideoUri
+    val exportedName = uiState.exportedSubtitledVideoName
+    if (exportedUri != null && exportedUri != lastNotifiedExportUri && exportedName != null) {
+      lastNotifiedExportUri = exportedUri
+      Toast.makeText(
+        context,
+        context.getString(R.string.audiotranscribe_export_video_saved, exportedName),
+        Toast.LENGTH_LONG,
+      ).show()
+    }
+  }
+
+  LaunchedEffect(showControls, isPlaying, showSubtitleSettings, showSpeedMenu, isAdjustingSubtitle) {
+    if (showControls && isPlaying && !showSubtitleSettings && !showSpeedMenu && !isAdjustingSubtitle) {
       delay(3_500L)
       showControls = false
     }
@@ -836,7 +898,7 @@ private fun FullscreenVideoPlayerDialog(
     remember(uiState.playbackPositionMs, uiState.segments) {
       resolveActiveSubtitleSegment(uiState.playbackPositionMs, uiState.segments)
     }
-  val subtitleLines =
+  val liveSubtitleLines =
     remember(activeSubtitleSegment, uiState.fullscreenSubtitleSettings, uiState.playbackPositionMs) {
       resolveFullscreenSubtitleLines(
         segment = activeSubtitleSegment,
@@ -844,6 +906,63 @@ private fun FullscreenVideoPlayerDialog(
         posMs = uiState.playbackPositionMs,
       )
     }
+  val previewFallbackSegment =
+    remember(uiState.segments) {
+      uiState.segments.firstOrNull { it.originalText.isNotBlank() || it.translatedText.isNotBlank() }
+    }
+  val displaySubtitleLines =
+    if (!liveSubtitleLines.isEmpty) {
+      liveSubtitleLines
+    } else if (
+      showSubtitleSettings &&
+        uiState.fullscreenSubtitleSettings.visibility != FullscreenSubtitleVisibility.HIDDEN &&
+        previewFallbackSegment != null
+    ) {
+      resolveFullscreenSubtitleLines(
+        segment = previewFallbackSegment,
+        settings = uiState.fullscreenSubtitleSettings,
+        posMs = null,
+      )
+    } else {
+      liveSubtitleLines
+    }
+  val hasExportableSubtitles =
+    uiState.fullscreenSubtitleSettings.visibility != FullscreenSubtitleVisibility.HIDDEN &&
+      uiState.segments.any { seg ->
+        when (uiState.fullscreenSubtitleSettings.visibility) {
+          FullscreenSubtitleVisibility.BOTH ->
+            seg.originalText.isNotBlank() || seg.translatedText.isNotBlank()
+          FullscreenSubtitleVisibility.ORIGINAL_ONLY -> seg.originalText.isNotBlank()
+          FullscreenSubtitleVisibility.TRANSLATED_ONLY -> seg.translatedText.isNotBlank()
+          FullscreenSubtitleVisibility.HIDDEN -> false
+        }
+      }
+
+  val videoFrame =
+    remember(containerSizePx, uiState.videoAspectRatio) {
+      computeFitVideoFrameRect(
+        containerWidthPx = containerSizePx.width.toFloat(),
+        containerHeightPx = containerSizePx.height.toFloat(),
+        videoAspectRatio = uiState.videoAspectRatio,
+      )
+    }
+  val renderMetrics =
+    remember(videoFrame, uiState.fullscreenSubtitleSettings) {
+      computeSubtitleRenderMetrics(videoFrame, uiState.fullscreenSubtitleSettings)
+    }
+  val subtitleBoxPosition =
+    remember(videoFrame, uiState.fullscreenSubtitleSettings, renderMetrics.boxWidthPx, subtitleBoxHeightPx) {
+      computeSubtitleBoxPosition(
+        frame = videoFrame,
+        settings = uiState.fullscreenSubtitleSettings,
+        boxWidthPx = renderMetrics.boxWidthPx,
+        boxHeightPx = subtitleBoxHeightPx,
+      )
+    }
+  val isVideoFrameCropped =
+    videoFrame.isValid &&
+      (videoFrame.widthPx < containerSizePx.width - 4f ||
+        videoFrame.heightPx < containerSizePx.height - 4f)
 
   val totalMs = uiState.fileDurationMs.coerceAtLeast(1L)
   val curMs = uiState.playbackPositionMs.coerceIn(0L, totalMs)
@@ -884,7 +1003,10 @@ private fun FullscreenVideoPlayerDialog(
     }
 
     Box(
-      modifier = Modifier.fillMaxSize().background(Color.Black),
+      modifier =
+        Modifier.fillMaxSize()
+          .background(Color.Black)
+          .onSizeChanged { containerSizePx = it },
     ) {
       AndroidView(
         factory = { ctx ->
@@ -919,10 +1041,10 @@ private fun FullscreenVideoPlayerDialog(
 
       // Top overlay bar: exit fullscreen, media title, subtitle settings, rotate screen.
       AnimatedVisibility(
-        visible = showControls || showSubtitleSettings || showSpeedMenu,
+        visible = (showControls || showSubtitleSettings || showSpeedMenu) && !isAdjustingSubtitle,
         enter = fadeIn(),
         exit = fadeOut(),
-        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().zIndex(4f),
       ) {
         Box(
           modifier =
@@ -1015,35 +1137,62 @@ private fun FullscreenVideoPlayerDialog(
         }
       }
 
-      // Bottom-center subtitle stack + animated playback control bar.
-      Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier =
-          Modifier.align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .navigationBarsPadding(),
-      ) {
-        if (!subtitleLines.isEmpty) {
-          FullscreenSubtitleOverlay(
-            originalLine = subtitleLines.originalLine,
-            translatedLine = subtitleLines.translatedLine,
-            activeWordTiming = subtitleLines.activeOriginalWord,
-            settings = uiState.fullscreenSubtitleSettings,
-            modifier =
-              Modifier.padding(
-                start = 24.dp,
-                end = 24.dp,
-                bottom = if (showControls || showSubtitleSettings || showSpeedMenu) 8.dp else 24.dp,
-              ),
-          )
-        }
+      // Show the rendered video frame bounds while repositioning/resizing on letterboxed/pillarboxed video.
+      if (isVideoFrameCropped && (isAdjustingSubtitle || showSubtitleSettings)) {
+        val frameWidthDp = with(density) { videoFrame.widthPx.toDp() }
+        val frameHeightDp = with(density) { videoFrame.heightPx.toDp() }
+        Box(
+          modifier =
+            Modifier.align(Alignment.TopStart)
+              .offset {
+                IntOffset(videoFrame.leftPx.roundToInt(), videoFrame.topPx.roundToInt())
+              }
+              .size(width = frameWidthDp, height = frameHeightDp)
+              .border(1.dp, Color.White.copy(alpha = 0.28f))
+              .zIndex(2f),
+        )
+      }
 
-        AnimatedVisibility(
-          visible = showControls || showSubtitleSettings || showSpeedMenu,
-          enter = fadeIn(),
-          exit = fadeOut(),
-          modifier = Modifier.fillMaxWidth(),
-        ) {
+      // Draggable and resizable fullscreen subtitle box positioned in rendered video frame coordinates.
+      if (videoFrame.isValid && !displaySubtitleLines.isEmpty) {
+        FullscreenSubtitleOverlay(
+          originalLine = displaySubtitleLines.originalLine,
+          translatedLine = displaySubtitleLines.translatedLine,
+          activeWordTiming = displaySubtitleLines.activeOriginalWord,
+          settings = uiState.fullscreenSubtitleSettings,
+          videoFrame = videoFrame,
+          metrics = renderMetrics,
+          measuredBoxHeightPx = subtitleBoxHeightPx,
+          showResizeChrome = showSubtitleSettings || isAdjustingSubtitle,
+          onMeasuredBoxHeightPx = { measuredH -> subtitleBoxHeightPx = measuredH },
+          onUpdateSubtitleSettings = onUpdateSubtitleSettings,
+          onAdjustingChanged = { adjusting -> isAdjustingSubtitle = adjusting },
+          onTap = {
+            when {
+              showSpeedMenu -> showSpeedMenu = false
+              showSubtitleSettings -> showSubtitleSettings = false
+              else -> showControls = !showControls
+            }
+          },
+          modifier =
+            Modifier.align(Alignment.TopStart)
+              .offset {
+                IntOffset(
+                  subtitleBoxPosition.leftPx.roundToInt(),
+                  subtitleBoxPosition.topPx.roundToInt(),
+                )
+              }
+              .zIndex(3f),
+        )
+      }
+
+      // Bottom-center animated playback control bar (auto-hidden when Subtitle Settings is open or dragging).
+      AnimatedVisibility(
+        visible = (showControls || showSpeedMenu) && !showSubtitleSettings && !isAdjustingSubtitle,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().zIndex(4f),
+      ) {
           Column(
             modifier =
               Modifier.fillMaxWidth()
@@ -1133,6 +1282,39 @@ private fun FullscreenVideoPlayerDialog(
             }
           }
         }
+
+      // Compact floating status banner when video export continues with Settings closed.
+      AnimatedVisibility(
+        visible =
+          !showSubtitleSettings &&
+            (uiState.isExportingSubtitledVideo ||
+              uiState.exportedSubtitledVideoUri != null ||
+              uiState.subtitledVideoExportError != null),
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier =
+          Modifier.align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .padding(top = 60.dp, start = 16.dp, end = 16.dp)
+            .zIndex(5f),
+      ) {
+        FullscreenVideoExportStatusPill(
+          isExporting = uiState.isExportingSubtitledVideo,
+          progress = uiState.subtitledVideoExportProgress,
+          exportedName = uiState.exportedSubtitledVideoName,
+          exportedUri = uiState.exportedSubtitledVideoUri,
+          errorMessage = uiState.subtitledVideoExportError,
+          onCancelExport = onCancelSubtitledVideoExport,
+          onOpenVideo = { uri -> openExportedVideo(context, uri) },
+          onShareVideo = { uri ->
+            shareExportedVideo(
+              context,
+              uri,
+              context.getString(R.string.audiotranscribe_export_video_chooser_title),
+            )
+          },
+          onDismissStatus = onClearSubtitledVideoExportStatus,
+        )
       }
 
       AnimatedVisibility(
@@ -1142,13 +1324,36 @@ private fun FullscreenVideoPlayerDialog(
         modifier =
           Modifier.align(Alignment.TopEnd)
             .statusBarsPadding()
-            .padding(top = 62.dp, end = 16.dp, start = 16.dp),
+            .padding(top = 62.dp, end = 16.dp, start = 16.dp)
+            .zIndex(5f),
       ) {
         FullscreenSubtitleSettingsPopup(
           settings = uiState.fullscreenSubtitleSettings,
+          hasExportableSubtitles = hasExportableSubtitles,
+          isExportingVideo = uiState.isExportingSubtitledVideo,
+          exportProgress = uiState.subtitledVideoExportProgress,
+          exportedVideoName = uiState.exportedSubtitledVideoName,
+          exportedVideoUri = uiState.exportedSubtitledVideoUri,
+          exportErrorMessage = uiState.subtitledVideoExportError,
           onSelectVisibility = onUpdateSubtitleVisibility,
           onSelectTextSize = onUpdateSubtitleTextSize,
           onSelectColor = onUpdateSubtitleColor,
+          onResetLayout = onResetSubtitleLayout,
+          onExportVideo = {
+            val highlightBg = wordHighlightPrimaryArgb
+            val highlightFg = wordHighlightOnPrimaryArgb
+            onExportSubtitledVideo(highlightBg, highlightFg)
+          },
+          onCancelExport = onCancelSubtitledVideoExport,
+          onOpenExportedVideo = { uri -> openExportedVideo(context, uri) },
+          onShareExportedVideo = { uri ->
+            shareExportedVideo(
+              context,
+              uri,
+              context.getString(R.string.audiotranscribe_export_video_chooser_title),
+            )
+          },
+          onClearExportStatus = onClearSubtitledVideoExportStatus,
           onClose = { showSubtitleSettings = false },
         )
       }
@@ -1162,78 +1367,410 @@ private fun FullscreenSubtitleOverlay(
   translatedLine: String,
   activeWordTiming: TranscriptWordTiming?,
   settings: FullscreenSubtitleSettings,
+  videoFrame: VideoFrameRect,
+  metrics: SubtitleRenderMetrics,
+  measuredBoxHeightPx: Float,
+  showResizeChrome: Boolean,
+  onMeasuredBoxHeightPx: (Float) -> Unit,
+  onUpdateSubtitleSettings: ((FullscreenSubtitleSettings) -> FullscreenSubtitleSettings) -> Unit,
+  onAdjustingChanged: (Boolean) -> Unit,
+  onTap: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val density = LocalDensity.current
   val textColor = Color(settings.textColor.argb)
   val wordHighlightBg = MaterialTheme.colorScheme.primary
   val wordHighlightFg = MaterialTheme.colorScheme.onPrimary
+
+  val currentFrame by rememberUpdatedState(videoFrame)
+  val currentBoxWidthPx by rememberUpdatedState(metrics.boxWidthPx)
+  val currentBoxHeightPx by rememberUpdatedState(measuredBoxHeightPx)
+  val currentOnUpdate by rememberUpdatedState(onUpdateSubtitleSettings)
+  val currentOnAdjusting by rememberUpdatedState(onAdjustingChanged)
+  val currentOnTap by rememberUpdatedState(onTap)
+
+  val boxWidthDp = with(density) { metrics.boxWidthPx.toDp() }
+  val cornerRadiusDp = with(density) { metrics.cornerRadiusPx.toDp() }
+  val hPadDp = with(density) { metrics.horizontalPaddingPx.toDp() }
+  val vPadDp = with(density) { metrics.verticalPaddingPx.toDp() }
+  val lineGapDp = with(density) { metrics.lineSpacingPx.toDp() }
+  val origFontSp = with(density) { metrics.originalFontPx.toSp() }
+  val origLineHeightSp = with(density) { (metrics.originalFontPx * 1.28f).toSp() }
+  val transFontSp = with(density) { metrics.translatedFontPx.toSp() }
+  val transLineHeightSp = with(density) { (metrics.translatedFontPx * 1.28f).toSp() }
+
   val textShadow =
     Shadow(
       color = Color.Black.copy(alpha = 0.9f),
-      offset = Offset(1.5f, 1.5f),
-      blurRadius = 4f,
+      offset = Offset(metrics.shadowOffsetPx, metrics.shadowOffsetPx),
+      blurRadius = metrics.shadowBlurPx,
     )
 
-  Surface(
-    color = Color.Black.copy(alpha = 0.65f),
-    shape = RoundedCornerShape(12.dp),
-    modifier = modifier.widthIn(max = 720.dp),
+  Box(
+    modifier =
+      modifier
+        .width(boxWidthDp)
+        .wrapContentHeight()
+        .onSizeChanged { size ->
+          if (size.height > 0) {
+            onMeasuredBoxHeightPx(size.height.toFloat())
+          }
+        }
+        .then(
+          if (showResizeChrome) {
+            Modifier.border(
+              width = 1.dp,
+              color = Color.White.copy(alpha = 0.65f),
+              shape = RoundedCornerShape(cornerRadiusDp),
+            )
+          } else {
+            Modifier
+          }
+        )
+        .pointerInput(Unit) {
+          awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var movedOrZoomed = false
+            var totalPan = Offset.Zero
+            val touchSlop = viewConfiguration.touchSlop
+            try {
+              do {
+                val event = awaitPointerEvent()
+                val canceled = event.changes.any { it.isConsumed }
+                if (!canceled) {
+                  val zoomChange = event.calculateZoom()
+                  val panChange = event.calculatePan()
+                  totalPan += panChange
+                  val isMultiTouch = event.changes.count { it.pressed } > 1
+                  if (
+                    !movedOrZoomed &&
+                      (isMultiTouch ||
+                        abs(zoomChange - 1f) > 0.01f ||
+                        totalPan.getDistance() > touchSlop)
+                  ) {
+                    movedOrZoomed = true
+                    currentOnAdjusting(true)
+                  }
+                  if (movedOrZoomed) {
+                    val frame = currentFrame
+                    val boxW = currentBoxWidthPx
+                    val boxH = currentBoxHeightPx
+                    if (panChange != Offset.Zero || abs(zoomChange - 1f) > 0.001f) {
+                      currentOnUpdate { latest ->
+                        var updated =
+                          if (panChange != Offset.Zero) {
+                            applySubtitleDragPan(
+                              settings = latest,
+                              frame = frame,
+                              boxWidthPx = boxW,
+                              boxHeightPx = boxH,
+                              panX = panChange.x,
+                              panY = panChange.y,
+                            )
+                          } else {
+                            latest
+                          }
+                        if (abs(zoomChange - 1f) > 0.001f) {
+                          updated =
+                            applySubtitlePinchZoom(
+                              settings = updated,
+                              frame = frame,
+                              boxHeightPx = boxH,
+                              zoomFactor = zoomChange,
+                            )
+                        }
+                        updated
+                      }
+                    }
+                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                  }
+                }
+              } while (event.changes.any { it.pressed })
+              if (!movedOrZoomed) {
+                currentOnTap()
+              }
+            } finally {
+              if (movedOrZoomed) {
+                currentOnAdjusting(false)
+              }
+            }
+          }
+        },
   ) {
-    Column(
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(4.dp),
-      modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+    Surface(
+      color = Color.Black.copy(alpha = 0.65f),
+      shape = RoundedCornerShape(cornerRadiusDp),
+      modifier = Modifier.align(Alignment.Center),
     ) {
-      if (originalLine.isNotEmpty()) {
-        val annotatedOriginal =
-          remember(originalLine, activeWordTiming, wordHighlightBg, wordHighlightFg) {
-            buildWordHighlightedAnnotatedString(
-              text = originalLine,
-              query = "",
-              searchHighlightBg = Color.Transparent,
-              searchHighlightFg = Color.Transparent,
-              activeWordTiming = activeWordTiming,
-              wordHighlightBg = wordHighlightBg,
-              wordHighlightFg = wordHighlightFg,
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(lineGapDp),
+        modifier = Modifier.padding(horizontal = hPadDp, vertical = vPadDp),
+      ) {
+        if (originalLine.isNotEmpty()) {
+          val annotatedOriginal =
+            remember(originalLine, activeWordTiming, wordHighlightBg, wordHighlightFg) {
+              buildWordHighlightedAnnotatedString(
+                text = originalLine,
+                query = "",
+                searchHighlightBg = Color.Transparent,
+                searchHighlightFg = Color.Transparent,
+                activeWordTiming = activeWordTiming,
+                wordHighlightBg = wordHighlightBg,
+                wordHighlightFg = wordHighlightFg,
+              )
+            }
+          Text(
+            text = annotatedOriginal,
+            style =
+              MaterialTheme.typography.bodyLarge.copy(
+                fontSize = origFontSp,
+                lineHeight = origLineHeightSp,
+                fontWeight = FontWeight.Medium,
+                shadow = textShadow,
+              ),
+            color = textColor,
+            textAlign = TextAlign.Center,
+          )
+        }
+        if (translatedLine.isNotEmpty()) {
+          Text(
+            text = translatedLine,
+            style =
+              MaterialTheme.typography.bodyMedium.copy(
+                fontSize = transFontSp,
+                lineHeight = transLineHeightSp,
+                fontWeight = FontWeight.Normal,
+                shadow = textShadow,
+              ),
+            color = textColor.copy(alpha = 0.94f),
+            textAlign = TextAlign.Center,
+          )
+        }
+      }
+    }
+
+    if (showResizeChrome) {
+      Box(
+        contentAlignment = Alignment.BottomEnd,
+        modifier =
+          Modifier.align(Alignment.BottomEnd)
+            .size(32.dp)
+            .pointerInput(Unit) {
+              detectDragGestures(
+                onDragStart = { currentOnAdjusting(true) },
+                onDragEnd = { currentOnAdjusting(false) },
+                onDragCancel = { currentOnAdjusting(false) },
+                onDrag = { change, dragAmount ->
+                  change.consume()
+                  val frame = currentFrame
+                  val boxH = currentBoxHeightPx
+                  currentOnUpdate { latest ->
+                    applySubtitleCornerDrag(
+                      settings = latest,
+                      frame = frame,
+                      currentBoxHeightPx = boxH,
+                      deltaX = dragAmount.x,
+                      deltaY = dragAmount.y,
+                    )
+                  }
+                },
+              )
+            }
+            .padding(3.dp),
+      ) {
+        Surface(
+          color = Color.Black.copy(alpha = 0.72f),
+          shape = CircleShape,
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.85f)),
+          modifier = Modifier.size(20.dp),
+        ) {
+          Canvas(modifier = Modifier.fillMaxSize().padding(4.dp)) {
+            val stroke = 2.dp.toPx()
+            drawLine(
+              color = Color.White,
+              start = Offset(size.width * 0.25f, size.height * 0.9f),
+              end = Offset(size.width * 0.9f, size.height * 0.9f),
+              strokeWidth = stroke,
+              cap = StrokeCap.Round,
+            )
+            drawLine(
+              color = Color.White,
+              start = Offset(size.width * 0.9f, size.height * 0.25f),
+              end = Offset(size.width * 0.9f, size.height * 0.9f),
+              strokeWidth = stroke,
+              cap = StrokeCap.Round,
             )
           }
-        Text(
-          text = annotatedOriginal,
-          style =
-            MaterialTheme.typography.bodyLarge.copy(
-              fontSize = settings.textSize.originalSp.sp,
-              lineHeight = (settings.textSize.originalSp * 1.28f).sp,
-              fontWeight = FontWeight.Medium,
-              shadow = textShadow,
-            ),
-          color = textColor,
-          textAlign = TextAlign.Center,
-        )
-      }
-      if (translatedLine.isNotEmpty()) {
-        Text(
-          text = translatedLine,
-          style =
-            MaterialTheme.typography.bodyMedium.copy(
-              fontSize = settings.textSize.translatedSp.sp,
-              lineHeight = (settings.textSize.translatedSp * 1.28f).sp,
-              fontWeight = FontWeight.Normal,
-              shadow = textShadow,
-            ),
-          color = textColor.copy(alpha = 0.94f),
-          textAlign = TextAlign.Center,
-        )
+        }
       }
     }
   }
 }
 
 @Composable
+private fun FullscreenVideoExportStatusPill(
+  isExporting: Boolean,
+  progress: Float,
+  exportedName: String?,
+  exportedUri: String?,
+  errorMessage: String?,
+  onCancelExport: () -> Unit,
+  onOpenVideo: (String) -> Unit,
+  onShareVideo: (String) -> Unit,
+  onDismissStatus: () -> Unit,
+) {
+  Surface(
+    color = Color(0xFF1A1C23).copy(alpha = 0.92f),
+    shape = RoundedCornerShape(14.dp),
+    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+    modifier = Modifier.widthIn(max = 460.dp),
+  ) {
+    when {
+      isExporting -> {
+        val pct = (progress * 100f).roundToInt().coerceIn(0, 100)
+        Column(
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Text(
+              text =
+                if (pct > 0) stringResource(R.string.audiotranscribe_export_video_progress, pct)
+                else stringResource(R.string.audiotranscribe_export_video_preparing),
+              style = MaterialTheme.typography.labelMedium,
+              color = Color.White,
+              modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onCancelExport, contentPadding = PaddingValues(horizontal = 8.dp)) {
+              Text(
+                text = stringResource(R.string.audiotranscribe_export_video_cancel),
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
+          }
+          LinearProgressIndicator(
+            progress = { progress.coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+          )
+        }
+      }
+      exportedUri != null && exportedName != null -> {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+          Text(
+            text = stringResource(R.string.audiotranscribe_export_video_saved, exportedName),
+            style = MaterialTheme.typography.labelMedium,
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          TextButton(
+            onClick = { onOpenVideo(exportedUri) },
+            contentPadding = PaddingValues(horizontal = 8.dp),
+          ) {
+            Text(text = stringResource(R.string.audiotranscribe_export_video_open))
+          }
+          TextButton(
+            onClick = { onShareVideo(exportedUri) },
+            contentPadding = PaddingValues(horizontal = 8.dp),
+          ) {
+            Text(text = stringResource(R.string.audiotranscribe_export_video_share))
+          }
+          IconButton(onClick = onDismissStatus, modifier = Modifier.size(28.dp)) {
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = stringResource(R.string.close),
+              tint = Color.White.copy(alpha = 0.78f),
+              modifier = Modifier.size(16.dp),
+            )
+          }
+        }
+      }
+      errorMessage != null -> {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+          Text(
+            text = stringResource(R.string.audiotranscribe_export_video_failed, errorMessage),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          IconButton(onClick = onDismissStatus, modifier = Modifier.size(28.dp)) {
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = stringResource(R.string.close),
+              tint = Color.White.copy(alpha = 0.78f),
+              modifier = Modifier.size(16.dp),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+private fun openExportedVideo(context: Context, uriString: String) {
+  val uri = Uri.parse(uriString)
+  val intent =
+    Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(uri, "video/mp4")
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+  runCatching { context.startActivity(intent) }.onFailure {
+    Toast.makeText(
+      context,
+      it.localizedMessage ?: "No video player available",
+      Toast.LENGTH_SHORT,
+    ).show()
+  }
+}
+
+private fun shareExportedVideo(context: Context, uriString: String, chooserTitle: String) {
+  val uri = Uri.parse(uriString)
+  val sendIntent =
+    Intent(Intent.ACTION_SEND).apply {
+      type = "video/mp4"
+      putExtra(Intent.EXTRA_STREAM, uri)
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+  val chooser =
+    Intent.createChooser(sendIntent, chooserTitle).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+  runCatching { context.startActivity(chooser) }
+}
+
+@Composable
 private fun FullscreenSubtitleSettingsPopup(
   settings: FullscreenSubtitleSettings,
+  hasExportableSubtitles: Boolean,
+  isExportingVideo: Boolean,
+  exportProgress: Float,
+  exportedVideoName: String?,
+  exportedVideoUri: String?,
+  exportErrorMessage: String?,
   onSelectVisibility: (FullscreenSubtitleVisibility) -> Unit,
   onSelectTextSize: (FullscreenSubtitleTextSize) -> Unit,
   onSelectColor: (FullscreenSubtitleColor) -> Unit,
+  onResetLayout: () -> Unit,
+  onExportVideo: () -> Unit,
+  onCancelExport: () -> Unit,
+  onOpenExportedVideo: (String) -> Unit,
+  onShareExportedVideo: (String) -> Unit,
+  onClearExportStatus: () -> Unit,
   onClose: () -> Unit,
 ) {
   Surface(
@@ -1242,7 +1779,7 @@ private fun FullscreenSubtitleSettingsPopup(
     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
     modifier =
       Modifier.widthIn(max = 360.dp)
-        .heightIn(max = 400.dp)
+        .heightIn(max = 460.dp)
         .clickable(
           indication = null,
           interactionSource = remember { MutableInteractionSource() },
@@ -1384,6 +1921,184 @@ private fun FullscreenSubtitleSettingsPopup(
                   selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                 ),
             )
+          }
+        }
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+          text = stringResource(R.string.audiotranscribe_subtitle_drag_hint),
+          style = MaterialTheme.typography.labelSmall,
+          color = Color.White.copy(alpha = 0.70f),
+        )
+        OutlinedButton(
+          onClick = onResetLayout,
+          enabled = settings.hasCustomLayout && !isExportingVideo,
+          border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = stringResource(R.string.audiotranscribe_subtitle_reset_layout),
+            color =
+              if (settings.hasCustomLayout && !isExportingVideo) Color.White
+              else Color.White.copy(alpha = 0.42f),
+          )
+        }
+      }
+
+      HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = stringResource(R.string.audiotranscribe_export_video_label),
+          style = MaterialTheme.typography.labelMedium,
+          color = Color.White.copy(alpha = 0.78f),
+        )
+
+        if (isExportingVideo) {
+          val pct = (exportProgress * 100f).roundToInt().coerceIn(0, 100)
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text =
+                  if (pct > 0) stringResource(R.string.audiotranscribe_export_video_progress, pct)
+                  else stringResource(R.string.audiotranscribe_export_video_preparing),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White,
+              )
+              TextButton(onClick = onCancelExport) {
+                Text(
+                  text = stringResource(R.string.audiotranscribe_export_video_cancel),
+                  color = MaterialTheme.colorScheme.error,
+                )
+              }
+            }
+            LinearProgressIndicator(
+              progress = { exportProgress.coerceIn(0f, 1f) },
+              modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+            )
+          }
+        } else {
+          Button(
+            onClick = onExportVideo,
+            enabled = hasExportableSubtitles,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Download,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(text = stringResource(R.string.audiotranscribe_export_video_button))
+          }
+          if (!hasExportableSubtitles) {
+            Text(
+              text = stringResource(R.string.audiotranscribe_export_video_no_subtitles),
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White.copy(alpha = 0.56f),
+            )
+          }
+        }
+
+        if (exportedVideoUri != null && exportedVideoName != null && !isExportingVideo) {
+          Surface(
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+              modifier = Modifier.padding(10.dp),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(
+                  text =
+                    stringResource(R.string.audiotranscribe_export_video_saved, exportedVideoName),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Color.White,
+                  modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClearExportStatus, modifier = Modifier.size(24.dp)) {
+                  Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.close),
+                    tint = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.size(14.dp),
+                  )
+                }
+              }
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                FilledTonalButton(
+                  onClick = { onOpenExportedVideo(exportedVideoUri) },
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Text(text = stringResource(R.string.audiotranscribe_export_video_open))
+                }
+                OutlinedButton(
+                  onClick = { onShareExportedVideo(exportedVideoUri) },
+                  border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                  contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(15.dp),
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text(
+                    text = stringResource(R.string.audiotranscribe_export_video_share),
+                    color = Color.White,
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        if (exportErrorMessage != null && !isExportingVideo) {
+          Surface(
+            color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier.padding(10.dp),
+            ) {
+              Text(
+                text =
+                  stringResource(R.string.audiotranscribe_export_video_failed, exportErrorMessage),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(onClick = onClearExportStatus, modifier = Modifier.size(24.dp)) {
+                Icon(
+                  imageVector = Icons.Rounded.Close,
+                  contentDescription = stringResource(R.string.close),
+                  tint = Color.White.copy(alpha = 0.72f),
+                  modifier = Modifier.size(14.dp),
+                )
+              }
+            }
           }
         }
       }

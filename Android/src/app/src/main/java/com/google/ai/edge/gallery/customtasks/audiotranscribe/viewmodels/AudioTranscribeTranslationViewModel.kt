@@ -33,7 +33,12 @@ import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTransc
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribePhase
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranslationPromptHelper
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.DEFAULT_SUBTITLE_CENTER_X
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.DEFAULT_SUBTITLE_CENTER_Y
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.DEFAULT_SUBTITLE_TEXT_SCALE
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.DEFAULT_SUBTITLE_WIDTH_FRACTION
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleColor
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleSettings
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleTextSize
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleVisibility
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
@@ -73,6 +78,7 @@ import com.google.ai.edge.gallery.services.asr.AsrService
 import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
 import com.google.ai.edge.gallery.services.asr.AsrServiceStatus
 import com.google.ai.edge.gallery.services.asr.AsrSessionSettings
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.VideoSubtitleExporter
 import com.google.ai.edge.gallery.services.asr.AsrSettingsRepository
 import com.google.ai.edge.gallery.services.asr.AsrUnavailabilityReason
 import com.google.ai.edge.litertlm.Contents
@@ -122,6 +128,7 @@ constructor(
   @param:ApplicationContext private val context: Context,
   private val streamingAudioFileDecoder: StreamingAudioFileDecoder,
   private val fileAsrTranscriber: FileAsrTranscriber,
+  private val videoSubtitleExporter: VideoSubtitleExporter,
   private val historyRepository: AudioTranscribeHistoryRepository,
   private val asrServiceProvider: AsrServiceProvider,
   private val asrSettingsRepository: AsrSettingsRepository,
@@ -150,6 +157,8 @@ constructor(
   private var externalPlaybackController: TranscriptPlaybackController? = null
   private var playbackTickerJob: Job? = null
   private var quickSwitchResolveJob: Job? = null
+  private var videoExportJob: Job? = null
+  private var activeVideoExportToken: String? = null
   private var hasInitializedHostSelection = false
   private var currentSessionId: String = UUID.randomUUID().toString()
   private var currentSessionStartTimestampMs: Long = 0L
@@ -583,6 +592,158 @@ constructor(
     }
   }
 
+  fun updateFullscreenSubtitleSettings(
+    transform: (FullscreenSubtitleSettings) -> FullscreenSubtitleSettings,
+  ) {
+    _uiState.update { state ->
+      state.copy(fullscreenSubtitleSettings = transform(state.fullscreenSubtitleSettings))
+    }
+  }
+
+  fun resetFullscreenSubtitleLayout() {
+    _uiState.update { state ->
+      state.copy(
+        fullscreenSubtitleSettings =
+          state.fullscreenSubtitleSettings.copy(
+            normalizedCenterX = DEFAULT_SUBTITLE_CENTER_X,
+            normalizedCenterY = DEFAULT_SUBTITLE_CENTER_Y,
+            normalizedWidthFraction = DEFAULT_SUBTITLE_WIDTH_FRACTION,
+            textScaleFactor = DEFAULT_SUBTITLE_TEXT_SCALE,
+          )
+      )
+    }
+  }
+
+  fun exportSubtitledVideo(
+    wordHighlightBgArgb: Int,
+    wordHighlightFgArgb: Int,
+  ) {
+    val state = _uiState.value
+    if (state.isExportingSubtitledVideo || !state.isVideoFile) return
+    val uriStr = state.selectedAudioUri ?: return
+    val hasVisibleSubtitles =
+      state.fullscreenSubtitleSettings.visibility != FullscreenSubtitleVisibility.HIDDEN &&
+        state.segments.any { seg ->
+          when (state.fullscreenSubtitleSettings.visibility) {
+            FullscreenSubtitleVisibility.BOTH ->
+              seg.originalText.isNotBlank() || seg.translatedText.isNotBlank()
+            FullscreenSubtitleVisibility.ORIGINAL_ONLY -> seg.originalText.isNotBlank()
+            FullscreenSubtitleVisibility.TRANSLATED_ONLY -> seg.translatedText.isNotBlank()
+            FullscreenSubtitleVisibility.HIDDEN -> false
+          }
+        }
+    if (!hasVisibleSubtitles) {
+      _uiState.update {
+        it.copy(
+          subtitledVideoExportError =
+            context.getString(R.string.audiotranscribe_export_video_no_subtitles)
+        )
+      }
+      return
+    }
+
+    // Pause active playback while encoding so MediaCodec hardware instances do not contend.
+    externalPlaybackController?.let { controller ->
+      if (runCatching { controller.isPlaying }.getOrDefault(false)) {
+        runCatching { controller.pause() }
+      }
+    }
+    pauseMediaPlayer()
+
+    val exportToken = UUID.randomUUID().toString()
+    activeVideoExportToken = exportToken
+    videoExportJob?.cancel()
+    _uiState.update {
+      it.copy(
+        isExportingSubtitledVideo = true,
+        subtitledVideoExportProgress = 0f,
+        exportedSubtitledVideoUri = null,
+        exportedSubtitledVideoName = null,
+        subtitledVideoExportError = null,
+      )
+    }
+
+    videoExportJob =
+      viewModelScope.launch {
+        try {
+          val result =
+            videoSubtitleExporter.exportVideoWithSubtitles(
+              sourceUri = Uri.parse(uriStr),
+              sourceFileName = state.selectedAudioName,
+              segments = state.segments,
+              settings = state.fullscreenSubtitleSettings,
+              wordHighlightBgArgb = wordHighlightBgArgb,
+              wordHighlightFgArgb = wordHighlightFgArgb,
+              onProgress = { progress ->
+                if (activeVideoExportToken == exportToken) {
+                  _uiState.update {
+                    it.copy(subtitledVideoExportProgress = progress.coerceIn(0f, 1f))
+                  }
+                }
+              },
+            )
+          if (activeVideoExportToken == exportToken) {
+            _uiState.update {
+              it.copy(
+                isExportingSubtitledVideo = false,
+                subtitledVideoExportProgress = 1f,
+                exportedSubtitledVideoUri = result.contentUri.toString(),
+                exportedSubtitledVideoName = result.displayName,
+                subtitledVideoExportError = null,
+              )
+            }
+          }
+        } catch (e: CancellationException) {
+          if (activeVideoExportToken == exportToken) {
+            _uiState.update {
+              it.copy(
+                isExportingSubtitledVideo = false,
+                subtitledVideoExportProgress = 0f,
+                subtitledVideoExportError = null,
+              )
+            }
+          }
+          throw e
+        } catch (t: Throwable) {
+          Log.w(TAG, "Failed to export video with embedded subtitles", t)
+          if (activeVideoExportToken == exportToken) {
+            _uiState.update {
+              it.copy(
+                isExportingSubtitledVideo = false,
+                subtitledVideoExportProgress = 0f,
+                subtitledVideoExportError =
+                  t.localizedMessage?.takeIf { msg -> msg.isNotBlank() }
+                    ?: t::class.java.simpleName,
+              )
+            }
+          }
+        }
+      }
+  }
+
+  fun cancelSubtitledVideoExport() {
+    activeVideoExportToken = null
+    videoExportJob?.cancel()
+    videoExportJob = null
+    _uiState.update {
+      it.copy(
+        isExportingSubtitledVideo = false,
+        subtitledVideoExportProgress = 0f,
+        subtitledVideoExportError = null,
+      )
+    }
+  }
+
+  fun clearSubtitledVideoExportStatus() {
+    _uiState.update {
+      it.copy(
+        exportedSubtitledVideoUri = null,
+        exportedSubtitledVideoName = null,
+        subtitledVideoExportError = null,
+      )
+    }
+  }
+
   fun openHistorySheet() {
     _uiState.update { it.copy(isHistorySheetOpen = true) }
   }
@@ -645,8 +806,16 @@ constructor(
         isHistorySheetOpen = false,
         activeSessionId = session.sessionId,
         mediaPlaybackUnavailable = false,
+        isExportingSubtitledVideo = false,
+        subtitledVideoExportProgress = 0f,
+        exportedSubtitledVideoUri = null,
+        exportedSubtitledVideoName = null,
+        subtitledVideoExportError = null,
       )
     }
+    activeVideoExportToken = null
+    videoExportJob?.cancel()
+    videoExportJob = null
     if (!session.isVideoFile && uriStr != null) {
       prepareMediaPlayer(Uri.parse(uriStr))
     }
@@ -662,6 +831,7 @@ constructor(
 
   fun onAudioFileSelected(uri: Uri) {
     cancelProcessing()
+    cancelSubtitledVideoExport()
     releaseMediaPlayer()
     runCatching {
       context.contentResolver.takePersistableUriPermission(
@@ -692,6 +862,11 @@ constructor(
           errorMessage = null,
           activeSessionId = null,
           mediaPlaybackUnavailable = false,
+          isExportingSubtitledVideo = false,
+          subtitledVideoExportProgress = 0f,
+          exportedSubtitledVideoUri = null,
+          exportedSubtitledVideoName = null,
+          subtitledVideoExportError = null,
         )
       }
       if (!metadata.isVideo) {
@@ -1469,6 +1644,7 @@ constructor(
     pipelineJob?.cancel()
     translationJob?.cancel()
     prepareAsrJob?.cancel()
+    videoExportJob?.cancel()
     releaseMediaPlayer()
     onRunningStateChangedCallback(false)
   }

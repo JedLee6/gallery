@@ -496,4 +496,122 @@ class AudioPauseSegmenterAndSrtTest {
     assertTrue(seg.safeWordTimings.isEmpty())
     assertNull(resolveActiveWordTiming(posMs = 400L, segment = seg))
   }
+
+  @Test
+  fun fitVideoFrameRectAndMetricsPreserveAspectRatioBetweenPreviewAndExport() {
+    val portraitFrame =
+      computeFitVideoFrameRect(
+        containerWidthPx = 1080f,
+        containerHeightPx = 2400f,
+        videoAspectRatio = 16f / 9f,
+      )
+    assertEquals(0f, portraitFrame.leftPx, 0.1f)
+    assertEquals(1080f, portraitFrame.widthPx, 0.1f)
+    assertEquals(607.5f, portraitFrame.heightPx, 0.5f)
+    assertEquals((2400f - 607.5f) * 0.5f, portraitFrame.topPx, 0.5f)
+
+    val landscapeFrame =
+      computeFitVideoFrameRect(
+        containerWidthPx = 2400f,
+        containerHeightPx = 1080f,
+        videoAspectRatio = 9f / 16f,
+      )
+    assertEquals(0f, landscapeFrame.topPx, 0.1f)
+    assertEquals(1080f, landscapeFrame.heightPx, 0.1f)
+    assertEquals(607.5f, landscapeFrame.widthPx, 0.5f)
+    assertEquals((2400f - 607.5f) * 0.5f, landscapeFrame.leftPx, 0.5f)
+
+    val customSettings =
+      FullscreenSubtitleSettings(
+        normalizedWidthFraction = 0.64f,
+        textScaleFactor = 1.25f,
+      )
+    val previewMetrics = computeSubtitleRenderMetrics(portraitFrame, customSettings)
+    val exportFrame = VideoFrameRect(leftPx = 0f, topPx = 0f, widthPx = 1920f, heightPx = 1080f)
+    val exportMetrics = computeSubtitleRenderMetrics(exportFrame, customSettings)
+    assertEquals(
+      previewMetrics.boxWidthPx / previewMetrics.originalFontPx,
+      exportMetrics.boxWidthPx / exportMetrics.originalFontPx,
+      0.001f,
+    )
+  }
+
+  @Test
+  fun subtitleDragPinchAndCornerResizeClampInsideVideoFrame() {
+    val frame = VideoFrameRect(leftPx = 0f, topPx = 300f, widthPx = 1000f, heightPx = 562.5f)
+    val defaults = FullscreenSubtitleSettings()
+    assertTrue(!defaults.hasCustomLayout)
+
+    val boxH = 80f
+    val topLeftDragged =
+      applySubtitleDragPan(
+        settings = defaults.copy(normalizedWidthFraction = 0.5f),
+        frame = frame,
+        boxWidthPx = 500f,
+        boxHeightPx = boxH,
+        panX = -5_000f,
+        panY = -5_000f,
+      )
+    assertTrue(topLeftDragged.hasCustomLayout)
+    val tlPos = computeSubtitleBoxPosition(frame, topLeftDragged, boxWidthPx = 500f, boxHeightPx = boxH)
+    assertEquals(frame.leftPx, tlPos.leftPx, 0.5f)
+    assertEquals(frame.topPx, tlPos.topPx, 0.5f)
+
+    val bottomRightDragged =
+      applySubtitleDragPan(
+        settings = topLeftDragged,
+        frame = frame,
+        boxWidthPx = 500f,
+        boxHeightPx = boxH,
+        panX = 5_000f,
+        panY = 5_000f,
+      )
+    val brPos =
+      computeSubtitleBoxPosition(frame, bottomRightDragged, boxWidthPx = 500f, boxHeightPx = boxH)
+    assertEquals(frame.rightPx - 500f, brPos.leftPx, 0.5f)
+    assertEquals(frame.bottomPx - boxH, brPos.topPx, 0.5f)
+
+    val pinchedMax =
+      applySubtitlePinchZoom(
+        settings = defaults,
+        frame = frame,
+        boxHeightPx = boxH,
+        zoomFactor = 10f,
+      )
+    assertEquals(MAX_SUBTITLE_WIDTH_FRACTION, pinchedMax.normalizedWidthFraction, 0.001f)
+    assertEquals(MAX_SUBTITLE_TEXT_SCALE, pinchedMax.textScaleFactor, 0.001f)
+
+    val cornerWideOnly =
+      applySubtitleCornerDrag(
+        settings = defaults.copy(normalizedWidthFraction = 0.5f, textScaleFactor = 1.0f),
+        frame = frame,
+        currentBoxHeightPx = boxH,
+        deltaX = 80f,
+        deltaY = 0f,
+      )
+    assertEquals(0.66f, cornerWideOnly.normalizedWidthFraction, 0.001f)
+    assertEquals(1.0f, cornerWideOnly.textScaleFactor, 0.001f)
+
+    val cornerDiagGrow =
+      applySubtitleCornerDrag(
+        settings = cornerWideOnly,
+        frame = frame,
+        currentBoxHeightPx = boxH,
+        deltaX = 40f,
+        deltaY = 20f,
+      )
+    assertTrue(cornerDiagGrow.normalizedWidthFraction > cornerWideOnly.normalizedWidthFraction)
+    assertTrue(cornerDiagGrow.textScaleFactor > cornerWideOnly.textScaleFactor)
+  }
+
+  @Test
+  fun subtitledVideoDisplayNameSanitizesSourceName() {
+    val name = buildSubtitledVideoDisplayName("Interview Clip (2026).mov", timestampMs = 123_456L)
+    assertTrue(name.startsWith("Interview_Clip_2026_subtitled_"))
+    assertTrue(name.endsWith(".mp4"))
+
+    val fallback = buildSubtitledVideoDisplayName("   ", timestampMs = 98_765L)
+    assertTrue(fallback.startsWith("video_"))
+    assertTrue(fallback.endsWith(".mp4"))
+  }
 }
