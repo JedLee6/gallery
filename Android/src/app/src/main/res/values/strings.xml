@@ -2697,4 +2697,26 @@
   <string name="offline_lens_selected_chars_summary" translatable="true" description="Summary pill showing selected character count. [CHAR_LIMIT=35]">%1$d chars selected</string>
   <string name="live_speech_recognizing_cd" translatable="true" description="Accessibility label for the inline spinner shown while speech recognition is active. [CHAR_LIMIT=35]">Recognizing speech</string>
   <string name="live_speech_countdown_cd" translatable="true" description="Accessibility label for the inline quiet-voice countdown pill shown before sending speech to AI. [CHAR_LIMIT=35]">Sending in %1$s</string>
+  <string name="audiotranscribe_fullscreen_video_cd" translatable="true" description="Accessibility label for the button to enter full screen video playback. [CHAR_LIMIT=35]">Full screen</string>
+  <string name="audiotranscribe_exit_fullscreen_cd" translatable="true" description="Accessibility label for the button to exit full screen video playback. [CHAR_LIMIT=35]">Exit full screen</string>
+  <string name="audiotranscribe_rotate_screen_cd" translatable="true" description="Accessibility label for the button to rotate the video screen orientation. [CHAR_LIMIT=35]">Rotate screen</string>
+  <string name="audiotranscribe_subtitle_settings_cd" translatable="true" description="Accessibility label for the button to open fullscreen video subtitle settings. [CHAR_LIMIT=35]">Subtitle settings</string>
+  <string name="audiotranscribe_subtitle_settings_title" translatable="true" description="Title for the fullscreen video subtitle settings popup. [CHAR_LIMIT=35]">Subtitle settings</string>
+  <string name="audiotranscribe_subtitle_visibility_label" translatable="true" description="Section label for choosing which subtitles are shown in fullscreen video. [CHAR_LIMIT=30]">Display</string>
+  <string name="audiotranscribe_subtitle_visibility_both" translatable="true" description="Option to show both transcribed and translated subtitles. [CHAR_LIMIT=25]">Both</string>
+  <string name="audiotranscribe_subtitle_visibility_transcribed" translatable="true" description="Option to show only transcribed subtitles. [CHAR_LIMIT=25]">Transcribed</string>
+  <string name="audiotranscribe_subtitle_visibility_translated" translatable="true" description="Option to show only translated subtitles. [CHAR_LIMIT=25]">Translated</string>
+  <string name="audiotranscribe_subtitle_visibility_hidden" translatable="true" description="Option to hide subtitles in fullscreen video. [CHAR_LIMIT=25]">Hidden</string>
+  <string name="audiotranscribe_subtitle_size_label" translatable="true" description="Section label for choosing subtitle text size in fullscreen video. [CHAR_LIMIT=30]">Text size</string>
+  <string name="audiotranscribe_subtitle_size_small" translatable="true" description="Small subtitle text size option. [CHAR_LIMIT=15]">Small</string>
+  <string name="audiotranscribe_subtitle_size_medium" translatable="true" description="Medium subtitle text size option. [CHAR_LIMIT=15]">Medium</string>
+  <string name="audiotranscribe_subtitle_size_large" translatable="true" description="Large subtitle text size option. [CHAR_LIMIT=15]">Large</string>
+  <string name="audiotranscribe_subtitle_size_extra_large" translatable="true" description="Extra large subtitle text size option. [CHAR_LIMIT=15]">XL</string>
+  <string name="audiotranscribe_subtitle_color_label" translatable="true" description="Section label for choosing subtitle text color in fullscreen video. [CHAR_LIMIT=30]">Text color</string>
+  <string name="audiotranscribe_subtitle_color_white" translatable="true" description="White subtitle text color option. [CHAR_LIMIT=20]">White</string>
+  <string name="audiotranscribe_subtitle_color_yellow" translatable="true" description="Yellow subtitle text color option. [CHAR_LIMIT=20]">Yellow</string>
+  <string name="audiotranscribe_subtitle_color_cyan" translatable="true" description="Cyan subtitle text color option. [CHAR_LIMIT=20]">Cyan</string>
+  <string name="audiotranscribe_subtitle_color_green" translatable="true" description="Green subtitle text color option. [CHAR_LIMIT=20]">Green</string>
+  <string name="audiotranscribe_seek_back_10s_cd" translatable="true" description="Accessibility label for rewinding playback by 10 seconds. [CHAR_LIMIT=35]">Rewind 10 seconds</string>
+  <string name="audiotranscribe_seek_forward_10s_cd" translatable="true" description="Accessibility label for fast-forwarding playback by 10 seconds. [CHAR_LIMIT=35]">Forward 10 seconds</string>
 </resources>

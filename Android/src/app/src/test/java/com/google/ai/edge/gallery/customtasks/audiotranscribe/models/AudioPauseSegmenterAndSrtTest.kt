@@ -18,6 +18,7 @@ package com.google.ai.edge.gallery.customtasks.audiotranscribe.models
 
 import com.google.ai.edge.gallery.proto.Language
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -345,5 +346,77 @@ class AudioPauseSegmenterAndSrtTest {
         sourceText = "Good morning team.",
       )
     assertEquals("Guten Morgen Team.", cleaned)
+  }
+
+  @Test
+  fun resolveActiveSubtitleSegmentIncludesPostSegmentHangoverAndHandlesGaps() {
+    val segments =
+      listOf(
+        TranscriptSegment(
+          id = "seg-1",
+          index = 0,
+          startMs = 0L,
+          endMs = 2_500L,
+          originalText = "How'd you say hippo in Chinese?",
+          translatedText = "用中文怎么说河马？",
+        ),
+        TranscriptSegment(
+          id = "seg-2",
+          index = 1,
+          startMs = 3_500L,
+          endMs = 6_000L,
+          originalText = "River horse.",
+          translatedText = "河马。",
+        ),
+      )
+
+    assertEquals("seg-1", resolveActiveSubtitleSegment(1_200L, segments)?.id)
+    assertEquals("seg-1", resolveActiveSubtitleSegment(2_850L, segments)?.id)
+    assertNull(resolveActiveSubtitleSegment(3_100L, segments))
+    assertEquals("seg-2", resolveActiveSubtitleSegment(4_000L, segments)?.id)
+  }
+
+  @Test
+  fun resolveFullscreenSubtitleLinesRespectsAllVisibilityModes() {
+    val segment =
+      TranscriptSegment(
+        id = "seg-1",
+        index = 0,
+        startMs = 0L,
+        endMs = 2_000L,
+        originalText = "  Makes a bit more sense.  ",
+        translatedText = "  这样就更合理了。  ",
+      )
+
+    val both =
+      resolveFullscreenSubtitleLines(
+        segment,
+        FullscreenSubtitleSettings(visibility = FullscreenSubtitleVisibility.BOTH),
+      )
+    assertEquals("Makes a bit more sense.", both.originalLine)
+    assertEquals("这样就更合理了。", both.translatedLine)
+
+    val origOnly =
+      resolveFullscreenSubtitleLines(
+        segment,
+        FullscreenSubtitleSettings(visibility = FullscreenSubtitleVisibility.ORIGINAL_ONLY),
+      )
+    assertEquals("Makes a bit more sense.", origOnly.originalLine)
+    assertEquals("", origOnly.translatedLine)
+
+    val transOnly =
+      resolveFullscreenSubtitleLines(
+        segment,
+        FullscreenSubtitleSettings(visibility = FullscreenSubtitleVisibility.TRANSLATED_ONLY),
+      )
+    assertEquals("", transOnly.originalLine)
+    assertEquals("这样就更合理了。", transOnly.translatedLine)
+
+    val hidden =
+      resolveFullscreenSubtitleLines(
+        segment,
+        FullscreenSubtitleSettings(visibility = FullscreenSubtitleVisibility.HIDDEN),
+      )
+    assertTrue(hidden.isEmpty)
   }
 }

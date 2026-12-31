@@ -74,6 +74,8 @@ internal interface AudioTranscribing : AutoCloseable {
 
   fun setCandidateLanguageCodes(languageCodes: List<String>) {}
 
+  fun setStreamingInterimEnabled(enabled: Boolean) {}
+
   fun latestDetectedLanguage(): AsrDetectedLanguage? = null
 }
 
@@ -687,6 +689,7 @@ internal constructor(
             externalAudioSource = options.externalAudioSource,
             enableEchoCancellation = options.enableEchoCancellation,
             enableContinuousVad = options.enableContinuousVad,
+            singleSegmentMode = options.singleSegmentMode,
           )
         }
       sessionJob.invokeOnCompletion { session.completion.complete(Unit) }
@@ -713,7 +716,11 @@ internal constructor(
     externalAudioSource: (() -> ParcelFileDescriptor?)? = null,
     enableEchoCancellation: Boolean = false,
     enableContinuousVad: Boolean = false,
+    singleSegmentMode: Boolean = false,
   ) {
+    withContext(engineDispatcher) {
+      transcriber.setStreamingInterimEnabled(!singleSegmentMode)
+    }
     val audioChannel = Channel<FloatArray>(Channel.UNLIMITED)
     val hasError = AtomicBoolean(false)
     val audioReaderJob = launch {

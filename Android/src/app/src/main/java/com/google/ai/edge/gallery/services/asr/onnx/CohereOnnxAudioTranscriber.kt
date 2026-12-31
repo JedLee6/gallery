@@ -181,7 +181,7 @@ private class OrtCohereBackend(
   ): CohereDecodeResult {
     val maxSteps =
       min(
-        max(32, (numFeatureFrames * 12) / 100),
+        max(48, (numFeatureFrames * 25) / 100),
         (maxSeqLen - promptIds.size).coerceAtLeast(1),
       )
     val initialSelfK = OnnxAsrRuntime.createZeroTensor(env, cacheShape, cacheType)
@@ -389,7 +389,7 @@ internal class CohereOnnxAudioTranscriber(
     val text = vocab.decode(tokenIds, stripSpaceBeforePunctuation = false)
     OnnxAsrRuntime.logI(
       TAG,
-      "Cohere transcribe: samples=${samples.size} frames=${features.numFrames} maxAbs=${features.maxAbsValue} lang=$languageCode prompt=${promptIds.contentToString()} tokens=${tokenIds.take(20)} (total=${tokenIds.size}) textLen=${text.length}",
+      "Cohere transcribe: isFinal=$isFinal samples=${samples.size} frames=${features.numFrames} maxAbs=${features.maxAbsValue} lang=$languageCode prompt=${promptIds.contentToString()} tokens=${tokenIds.take(20)} (total=${tokenIds.size}) textLen=${text.length} text=\"${text.take(100)}\"",
     )
     return text
   }

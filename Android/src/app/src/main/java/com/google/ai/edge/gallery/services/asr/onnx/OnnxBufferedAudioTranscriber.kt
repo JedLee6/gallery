@@ -84,10 +84,15 @@ internal abstract class OnnxBufferedAudioTranscriber(
   private var lastWindowNewWords: List<String> = emptyList()
   private var committedSeamTailWords: List<String> = emptyList()
   private var lastEmittedInterimText = ""
+  @Volatile private var streamingInterimEnabled = interimConfig.enabled
   private var closed = false
 
   override fun setLanguageCode(languageCode: String) {
     forcedLanguageCode = languageCode
+  }
+
+  override fun setStreamingInterimEnabled(enabled: Boolean) {
+    streamingInterimEnabled = interimConfig.enabled && enabled
   }
 
   override fun transcribe(audioSamples: FloatArray, endOfStream: Boolean): AudioTranscriberResult {
@@ -103,7 +108,7 @@ internal abstract class OnnxBufferedAudioTranscriber(
       return finishStream()
     }
 
-    if (!interimConfig.enabled) {
+    if (!streamingInterimEnabled) {
       if (bufferedCount >= maxSegmentSamples) {
         return finishStream()
       }
@@ -176,6 +181,7 @@ internal abstract class OnnxBufferedAudioTranscriber(
   }
 
   override fun prewarm() {
+    streamingInterimEnabled = interimConfig.enabled
     resetStreamState()
     onUtteranceReset(clearCompletedDetection = true)
   }
@@ -403,14 +409,17 @@ internal abstract class OnnxBufferedAudioTranscriber(
       }
 
       val maxSafeCommit = newWindowWords.size - 1
-      if (lcpCount > 0) {
-        return lcpCount.coerceAtMost(maxSafeCommit)
-      }
-
       val commitRatio =
         (1.0 - (overlapSampleCount.toDouble() / windowSampleCount.coerceAtLeast(1).toDouble()))
           .coerceIn(0.25, 0.90)
-      return (newWindowWords.size * commitRatio).toInt().coerceIn(1, maxSafeCommit)
+      val ratioCommitCount = (newWindowWords.size * commitRatio).toInt().coerceIn(1, maxSafeCommit)
+      if (lcpCount > 0) {
+        // Never commit fewer words than the discarded left window fraction even when
+        // previousWords lagged behind on an earlier short interim pass.
+        return maxOf(lcpCount, ratioCommitCount).coerceAtMost(maxSafeCommit)
+      }
+
+      return ratioCommitCount
     }
 
     /**

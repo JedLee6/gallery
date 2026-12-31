@@ -157,6 +157,7 @@ data class AudioTranscribeTranslationUiState(
   val isHistorySheetOpen: Boolean = false,
   val activeSessionId: String? = null,
   val mediaPlaybackUnavailable: Boolean = false,
+  val fullscreenSubtitleSettings: FullscreenSubtitleSettings = FullscreenSubtitleSettings(),
 ) {
   val isBusy: Boolean
     get() =
@@ -1067,4 +1068,73 @@ object AudioTranslationPromptHelper {
       rawOutput = rawOutput,
       sourceText = sourceText,
     )
+}
+
+/** Which subtitle tracks are overlaid in fullscreen video playback. */
+enum class FullscreenSubtitleVisibility {
+  BOTH,
+  ORIGINAL_ONLY,
+  TRANSLATED_ONLY,
+  HIDDEN,
+}
+
+/** Subtitle text scale presets for fullscreen video playback. */
+enum class FullscreenSubtitleTextSize(val originalSp: Float, val translatedSp: Float) {
+  SMALL(originalSp = 14f, translatedSp = 12f),
+  MEDIUM(originalSp = 17f, translatedSp = 15f),
+  LARGE(originalSp = 21f, translatedSp = 18f),
+  EXTRA_LARGE(originalSp = 25f, translatedSp = 21f),
+}
+
+/** Subtitle foreground text colors for fullscreen video playback. */
+enum class FullscreenSubtitleColor(val argb: Long) {
+  WHITE(0xFFFFFFFFL),
+  YELLOW(0xFFFFEB3BL),
+  CYAN(0xFF4DD0E1L),
+  GREEN(0xFF81C784L),
+}
+
+/** User-configurable appearance settings for fullscreen video subtitles. */
+data class FullscreenSubtitleSettings(
+  val visibility: FullscreenSubtitleVisibility = FullscreenSubtitleVisibility.BOTH,
+  val textSize: FullscreenSubtitleTextSize = FullscreenSubtitleTextSize.MEDIUM,
+  val textColor: FullscreenSubtitleColor = FullscreenSubtitleColor.WHITE,
+)
+
+/** Resolved original and translated subtitle lines to draw in fullscreen video playback. */
+data class FullscreenSubtitleLines(
+  val originalLine: String = "",
+  val translatedLine: String = "",
+) {
+  val isEmpty: Boolean
+    get() = originalLine.isEmpty() && translatedLine.isEmpty()
+}
+
+/** Resolves the transcript segment active at [posMs], allowing a brief post-segment hangover. */
+fun resolveActiveSubtitleSegment(
+  posMs: Long,
+  segments: List<TranscriptSegment>,
+): TranscriptSegment? =
+  segments.firstOrNull { posMs in it.startMs..it.endMs }
+    ?: segments.lastOrNull { posMs >= it.startMs && posMs <= it.endMs + 400L }
+
+/** Computes the fullscreen subtitle lines to render for [segment] under [settings]. */
+fun resolveFullscreenSubtitleLines(
+  segment: TranscriptSegment?,
+  settings: FullscreenSubtitleSettings,
+): FullscreenSubtitleLines {
+  if (segment == null || settings.visibility == FullscreenSubtitleVisibility.HIDDEN) {
+    return FullscreenSubtitleLines()
+  }
+  val orig = segment.originalText.trim()
+  val trans = segment.translatedText.trim()
+  return when (settings.visibility) {
+    FullscreenSubtitleVisibility.BOTH ->
+      FullscreenSubtitleLines(originalLine = orig, translatedLine = trans)
+    FullscreenSubtitleVisibility.ORIGINAL_ONLY ->
+      FullscreenSubtitleLines(originalLine = orig, translatedLine = "")
+    FullscreenSubtitleVisibility.TRANSLATED_ONLY ->
+      FullscreenSubtitleLines(originalLine = "", translatedLine = trans)
+    FullscreenSubtitleVisibility.HIDDEN -> FullscreenSubtitleLines()
+  }
 }

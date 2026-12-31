@@ -55,12 +55,18 @@ data class AsrPreparationConfig(
  *   [android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION] with hardware
  *   [android.media.audiofx.AcousticEchoCanceler] and [android.media.audiofx.NoiseSuppressor]
  *   enabled when supported by the device, preventing TTS playback from being transcribed by ASR.
+ * @property enableContinuousVad Whether to enable continuous VAD segmentation.
+ * @property singleSegmentMode Whether the input represents a single pre-cut bounded segment (such
+ *   as an offline audio/video segment from [FileAsrTranscriber]), instructing buffered ONNX ASR
+ *   engines to skip intermediate interim passes and mid-segment sliding-window cuts and decode the
+ *   entire segment once at EOF.
  */
 data class AsrRecordingOptions(
   val showInterimResults: Boolean = AsrDefaults.SHOW_INTERIM_RESULTS,
   val externalAudioSource: (() -> ParcelFileDescriptor?)? = null,
   val enableEchoCancellation: Boolean = false,
   val enableContinuousVad: Boolean = false,
+  val singleSegmentMode: Boolean = false,
 ) {
   companion object {
     val DEFAULT: AsrRecordingOptions = AsrRecordingOptions()

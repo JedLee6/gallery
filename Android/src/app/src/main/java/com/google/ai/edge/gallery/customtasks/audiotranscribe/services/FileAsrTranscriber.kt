@@ -20,6 +20,8 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.google.ai.edge.gallery.di.IoDispatcher
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrModelMetadata
+import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrRecordingOptions
 import com.google.ai.edge.gallery.services.asr.AsrService
 import java.io.IOException
@@ -57,9 +59,12 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
 
   suspend fun transcribeSegment(service: AsrService, pcm16Bytes: ByteArray): String {
     if (pcm16Bytes.isEmpty()) return ""
-    val useSpeechProcessorEnvelope = service.engineType == AsrEngineType.SPEECH_PROCESSOR
+    val useSpeechProcessorOptions = service.engineType == AsrEngineType.SPEECH_PROCESSOR
+    val activeModel = service.activeModel
+    val activeModelId = activeModel?.modelId?.ifBlank { activeModel.name } ?: "unknown"
+    val applySilenceEnvelope = shouldApplySilenceEnvelope(service.engineType, activeModel)
     val pipedPcmBytes =
-      if (useSpeechProcessorEnvelope) wrapWithSilenceEnvelope(pcm16Bytes) else pcm16Bytes
+      if (applySilenceEnvelope) wrapWithSilenceEnvelope(pcm16Bytes) else pcm16Bytes
     val segmentDurationMs = pcm16Bytes.size / BYTES_PER_MS
     val segmentTimeoutMs = maxOf(SEGMENT_TIMEOUT_MS, segmentDurationMs * SEGMENT_TIMEOUT_MULTIPLIER)
     return coroutineScope {
@@ -94,7 +99,7 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
       // may wait for stopRecognition()/stopListening() after EOF, so trigger stopRecording() once
       // pipe output drains if they haven't finalized on their own.
       val drainWatcherJob =
-        if (!useSpeechProcessorEnvelope) {
+        if (!useSpeechProcessorOptions) {
           launch {
             writerCompleted.await()
             delay(EXTERNAL_DRAIN_WAIT_MS)
@@ -112,8 +117,9 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
         val flow =
           service.startRecording(
             AsrRecordingOptions(
-              showInterimResults = useSpeechProcessorEnvelope,
+              showInterimResults = useSpeechProcessorOptions,
               enableEchoCancellation = false,
+              singleSegmentMode = useSpeechProcessorOptions,
               externalAudioSource = {
                 handedReadEndToService = true
                 readEnd
@@ -128,6 +134,10 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
             }
           }
         }
+        Log.i(
+          TAG,
+          "[FileAsr] segmentMs=$segmentDurationMs engine=${service.engineType} model=$activeModelId envelope=$applySilenceEnvelope textLen=${latestTranscript.length}",
+        )
         latestTranscript
       } catch (e: CancellationException) {
         withContext(NonCancellable) { runCatching { service.cancelRecording() } }
@@ -144,6 +154,28 @@ constructor(@IoDispatcher private val ioDispatcher: CoroutineDispatcher) {
   }
 
   internal companion object {
+    /**
+     * Returns whether [FileAsrTranscriber] should pad leading/trailing digital zero silence around
+     * pre-cut segments for the given ASR engine and model.
+     */
+    fun shouldApplySilenceEnvelope(
+      engineType: AsrEngineType,
+      model: AsrModelMetadata?,
+    ): Boolean {
+      if (engineType != AsrEngineType.SPEECH_PROCESSOR) return false
+      val isOnnxBufferedEngine =
+        listOfNotNull(model?.modelId, model?.name)
+          .filter { it.isNotBlank() }
+          .any { candidate ->
+            AsrModelRegistry.isCohereOnnxModel(candidate) ||
+              AsrModelRegistry.isParakeetOnnxModel(candidate) ||
+              AsrModelRegistry.isCanaryOnnxModel(candidate)
+          }
+      // Buffered ONNX engines normalize per-bin mel features across the whole segment; padding 0.9s
+      // of digital zeros skews mel mean/variance while AudioPauseSegmenter already provides pre-roll.
+      return !isOnnxBufferedEngine
+    }
+
     /**
      * Pads a pre-cut segment with leading and trailing digital silence so MediaPipe's internal
      * WebRTC VAD and 5s mel-spectrogram windowing observe clean speech onset/offset transitions.

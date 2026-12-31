@@ -16,8 +16,12 @@
 
 package com.google.ai.edge.gallery.customtasks.audiotranscribe.services
 
+import com.google.ai.edge.gallery.services.asr.AsrEngineType
+import com.google.ai.edge.gallery.services.asr.AsrModelMetadata
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FileAsrTranscriberTest {
@@ -41,5 +45,65 @@ class FileAsrTranscriberTest {
   fun wrapWithSilenceEnvelopeReturnsEmptyForEmptyInput() {
     val empty = ByteArray(0)
     assertEquals(0, FileAsrTranscriber.wrapWithSilenceEnvelope(empty).size)
+  }
+
+  @Test
+  fun shouldApplySilenceEnvelopeSkipsBufferedOnnxModelsButKeepsLiteRtAndSystemSpeechFalse() {
+    assertFalse(
+      FileAsrTranscriber.shouldApplySilenceEnvelope(
+        AsrEngineType.SPEECH_PROCESSOR,
+        AsrModelMetadata(
+          name = "Cohere Transcribe 2.0 (ONNX)",
+          modelId = "cohere-transcribe-2.0-onnx",
+          engineType = AsrEngineType.SPEECH_PROCESSOR,
+        ),
+      )
+    )
+    assertFalse(
+      FileAsrTranscriber.shouldApplySilenceEnvelope(
+        AsrEngineType.SPEECH_PROCESSOR,
+        AsrModelMetadata(
+          name = "Cohere Transcribe 2.0 Nano (ONNX)",
+          modelId = "cohere-transcribe-2.0-nano-onnx",
+          engineType = AsrEngineType.SPEECH_PROCESSOR,
+        ),
+      )
+    )
+    assertFalse(
+      FileAsrTranscriber.shouldApplySilenceEnvelope(
+        AsrEngineType.SPEECH_PROCESSOR,
+        AsrModelMetadata(
+          name = "Parakeet TDT 0.6B ASR (ONNX)",
+          modelId = "parakeet-tdt-0.6b-v3-onnx",
+          engineType = AsrEngineType.SPEECH_PROCESSOR,
+        ),
+      )
+    )
+    assertFalse(
+      FileAsrTranscriber.shouldApplySilenceEnvelope(
+        AsrEngineType.SPEECH_PROCESSOR,
+        AsrModelMetadata(
+          name = "Canary 1B v2 (ONNX)",
+          modelId = "canary-1b-v2-onnx",
+          engineType = AsrEngineType.SPEECH_PROCESSOR,
+        ),
+      )
+    )
+    assertTrue(
+      FileAsrTranscriber.shouldApplySilenceEnvelope(
+        AsrEngineType.SPEECH_PROCESSOR,
+        AsrModelMetadata(
+          name = "Qwen3-ASR 0.6B (LiteRT)",
+          modelId = "qwen3-asr-0.6b",
+          engineType = AsrEngineType.SPEECH_PROCESSOR,
+        ),
+      )
+    )
+    assertFalse(
+      FileAsrTranscriber.shouldApplySilenceEnvelope(
+        AsrEngineType.SYSTEM_DEFAULT,
+        AsrModelMetadata(name = "System Default", modelId = "android_system_asr"),
+      )
+    )
   }
 }

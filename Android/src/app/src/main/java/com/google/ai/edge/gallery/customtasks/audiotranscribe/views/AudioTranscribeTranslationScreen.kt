@@ -16,18 +16,30 @@
 
 package com.google.ai.edge.gallery.customtasks.audiotranscribe.views
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +54,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -68,7 +81,9 @@ import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Translate
@@ -93,6 +108,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -110,18 +126,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -132,11 +159,17 @@ import androidx.media3.ui.PlayerView
 import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribePhase
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleColor
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleSettings
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleTextSize
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleVisibility
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveActiveSubtitleSegment
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveFullscreenSubtitleLines
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels.AudioTranscribeTranslationViewModel
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.viewmodels.TranscriptPlaybackController
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPORTED_LANGUAGES
@@ -147,6 +180,8 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
 import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
+import com.google.ai.edge.gallery.ui.theme.SystemBars
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -170,7 +205,7 @@ fun AudioTranscribeTranslationScreen(
   var showVideoPreview by remember(uiState.selectedAudioUri, uiState.isVideoFile) {
     mutableStateOf(uiState.isVideoFile)
   }
-  var isVideoExpanded by remember(uiState.selectedAudioUri) { mutableStateOf(false) }
+  var isVideoFullscreen by remember(uiState.selectedAudioUri) { mutableStateOf(false) }
   var isExoPlaying by remember(uiState.selectedAudioUri) { mutableStateOf(false) }
   val exoPlayer =
     remember(context, uiState.selectedAudioUri, uiState.isVideoFile) {
@@ -429,10 +464,13 @@ fun AudioTranscribeTranslationScreen(
         exoPlayer = exoPlayer,
         aspectRatio = uiState.videoAspectRatio,
         isPlaying = isExoPlaying,
-        isExpanded = isVideoExpanded,
+        isFullscreenActive = isVideoFullscreen,
         onTogglePlayPause = { viewModel.togglePlayPause() },
-        onToggleExpand = { isVideoExpanded = !isVideoExpanded },
-        onHideVideo = { showVideoPreview = false },
+        onOpenFullscreen = { isVideoFullscreen = true },
+        onHideVideo = {
+          isVideoFullscreen = false
+          showVideoPreview = false
+        },
       )
     }
 
@@ -485,6 +523,26 @@ fun AudioTranscribeTranslationScreen(
         onSeekTo = { pos -> viewModel.seekTo(pos) },
       )
     }
+  }
+
+  if (
+    isVideoFullscreen &&
+      uiState.isVideoFile &&
+      exoPlayer != null &&
+      !uiState.mediaPlaybackUnavailable
+  ) {
+    FullscreenVideoPlayerDialog(
+      exoPlayer = exoPlayer,
+      uiState = uiState,
+      isPlaying = isExoPlaying,
+      onTogglePlayPause = { viewModel.togglePlayPause() },
+      onSeekRelative = { delta -> viewModel.seekRelative(delta) },
+      onSeekTo = { pos -> viewModel.seekTo(pos) },
+      onUpdateSubtitleVisibility = { viewModel.updateFullscreenSubtitleVisibility(it) },
+      onUpdateSubtitleTextSize = { viewModel.updateFullscreenSubtitleTextSize(it) },
+      onUpdateSubtitleColor = { viewModel.updateFullscreenSubtitleColor(it) },
+      onDismiss = { isVideoFullscreen = false },
+    )
   }
 
   if (showTargetLanguageSheet) {
@@ -596,19 +654,19 @@ private fun VideoPlayerCard(
   exoPlayer: ExoPlayer,
   aspectRatio: Float,
   isPlaying: Boolean,
-  isExpanded: Boolean,
+  isFullscreenActive: Boolean,
   onTogglePlayPause: () -> Unit,
-  onToggleExpand: () -> Unit,
+  onOpenFullscreen: () -> Unit,
   onHideVideo: () -> Unit,
 ) {
   val safeAspect = aspectRatio.coerceIn(0.5f, 2.2f)
   val playerBoxModifier =
     if (safeAspect >= 1f) {
       Modifier.fillMaxWidth()
-        .heightIn(min = 120.dp, max = if (isExpanded) 300.dp else 190.dp)
+        .heightIn(min = 120.dp, max = 190.dp)
         .aspectRatio(safeAspect)
     } else {
-      Modifier.fillMaxWidth().height(if (isExpanded) 280.dp else 180.dp)
+      Modifier.fillMaxWidth().height(180.dp)
     }
 
   Surface(
@@ -621,21 +679,25 @@ private fun VideoPlayerCard(
       contentAlignment = Alignment.Center,
       modifier = playerBoxModifier.clip(RoundedCornerShape(16.dp)),
     ) {
-      AndroidView(
-        factory = { ctx ->
-          PlayerView(ctx).apply {
-            useController = false
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            player = exoPlayer
-          }
-        },
-        update = { view ->
-          if (view.player !== exoPlayer) {
-            view.player = exoPlayer
-          }
-        },
-        modifier = Modifier.fillMaxSize(),
-      )
+      // Keep only a single PlayerView bound to exoPlayer at a time so fullscreen transitions
+      // never leave either surface blank.
+      if (!isFullscreenActive) {
+        AndroidView(
+          factory = { ctx ->
+            PlayerView(ctx).apply {
+              useController = false
+              resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+              player = exoPlayer
+            }
+          },
+          update = { view ->
+            if (view.player !== exoPlayer) {
+              view.player = exoPlayer
+            }
+          },
+          modifier = Modifier.fillMaxSize(),
+        )
+      }
 
       // Transparent tap layer keeps play/pause reliable on top of the Android PlayerView surface.
       Box(
@@ -668,11 +730,10 @@ private fun VideoPlayerCard(
             .clip(RoundedCornerShape(20.dp))
             .background(Color.Black.copy(alpha = 0.55f)),
       ) {
-        IconButton(onClick = onToggleExpand, modifier = Modifier.size(34.dp)) {
+        IconButton(onClick = onOpenFullscreen, modifier = Modifier.size(34.dp)) {
           Icon(
-            imageVector =
-              if (isExpanded) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-            contentDescription = stringResource(R.string.audiotranscribe_toggle_video_size),
+            imageVector = Icons.Rounded.Fullscreen,
+            contentDescription = stringResource(R.string.audiotranscribe_fullscreen_video_cd),
             tint = Color.White,
             modifier = Modifier.size(18.dp),
           )
@@ -684,6 +745,566 @@ private fun VideoPlayerCard(
             tint = Color.White,
             modifier = Modifier.size(18.dp),
           )
+        }
+      }
+    }
+  }
+}
+
+private tailrec fun Context.findActivity(): Activity? =
+  when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+  }
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun FullscreenVideoPlayerDialog(
+  exoPlayer: ExoPlayer,
+  uiState: AudioTranscribeTranslationUiState,
+  isPlaying: Boolean,
+  onTogglePlayPause: () -> Unit,
+  onSeekRelative: (Long) -> Unit,
+  onSeekTo: (Long) -> Unit,
+  onUpdateSubtitleVisibility: (FullscreenSubtitleVisibility) -> Unit,
+  onUpdateSubtitleTextSize: (FullscreenSubtitleTextSize) -> Unit,
+  onUpdateSubtitleColor: (FullscreenSubtitleColor) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val context = LocalContext.current
+  val activity = remember(context) { context.findActivity() }
+  val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+  var showControls by remember { mutableStateOf(true) }
+  var showSubtitleSettings by remember { mutableStateOf(false) }
+
+  LaunchedEffect(showControls, isPlaying, showSubtitleSettings) {
+    if (showControls && isPlaying && !showSubtitleSettings) {
+      delay(3_500L)
+      showControls = false
+    }
+  }
+
+  val activeSubtitleSegment =
+    remember(uiState.playbackPositionMs, uiState.segments) {
+      resolveActiveSubtitleSegment(uiState.playbackPositionMs, uiState.segments)
+    }
+  val subtitleLines =
+    remember(activeSubtitleSegment, uiState.fullscreenSubtitleSettings) {
+      resolveFullscreenSubtitleLines(activeSubtitleSegment, uiState.fullscreenSubtitleSettings)
+    }
+
+  val totalMs = uiState.fileDurationMs.coerceAtLeast(1L)
+  val curMs = uiState.playbackPositionMs.coerceIn(0L, totalMs)
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties =
+      DialogProperties(
+        usePlatformDefaultWidth = false,
+        decorFitsSystemWindows = false,
+      ),
+  ) {
+    val dialogView = LocalView.current
+    DisposableEffect(dialogView, activity) {
+      val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+      if (dialogWindow != null) {
+        WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+        dialogWindow.attributes =
+          dialogWindow.attributes.apply {
+            layoutInDisplayCutoutMode =
+              WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+          }
+        dialogWindow.insetsController?.apply {
+          hide(WindowInsets.Type.systemBars())
+          systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+      }
+      activity?.window?.insetsController?.apply {
+        hide(WindowInsets.Type.systemBars())
+        systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      }
+      onDispose {
+        dialogWindow?.insetsController?.show(WindowInsets.Type.systemBars())
+        activity?.window?.insetsController?.show(WindowInsets.Type.systemBars())
+        activity?.window?.let { SystemBars.configureEdgeToEdge(it) }
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+      }
+    }
+
+    Box(
+      modifier = Modifier.fillMaxSize().background(Color.Black),
+    ) {
+      AndroidView(
+        factory = { ctx ->
+          PlayerView(ctx).apply {
+            useController = false
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            player = exoPlayer
+          }
+        },
+        update = { view ->
+          if (view.player !== exoPlayer) {
+            view.player = exoPlayer
+          }
+        },
+        modifier = Modifier.fillMaxSize(),
+      )
+
+      // Tap anywhere on the video surface to toggle controls or dismiss the settings popup.
+      Box(
+        modifier =
+          Modifier.matchParentSize().clickable(
+            indication = null,
+            interactionSource = remember { MutableInteractionSource() },
+          ) {
+            if (showSubtitleSettings) {
+              showSubtitleSettings = false
+            } else {
+              showControls = !showControls
+            }
+          },
+      )
+
+      // Top overlay bar: exit fullscreen, media title, subtitle settings, rotate screen.
+      AnimatedVisibility(
+        visible = showControls || showSubtitleSettings,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+      ) {
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .background(
+                Brush.verticalGradient(
+                  colors = listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                )
+              )
+              .statusBarsPadding()
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.weight(1f),
+            ) {
+              Surface(
+                color = Color.Black.copy(alpha = 0.45f),
+                shape = CircleShape,
+              ) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
+                  Icon(
+                    imageVector = Icons.Rounded.FullscreenExit,
+                    contentDescription = stringResource(R.string.audiotranscribe_exit_fullscreen_cd),
+                    tint = Color.White,
+                  )
+                }
+              }
+              if (uiState.selectedAudioName.isNotBlank()) {
+                Text(
+                  text = uiState.selectedAudioName,
+                  style = MaterialTheme.typography.titleSmall,
+                  color = Color.White,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Surface(
+                color = Color.Black.copy(alpha = 0.45f),
+                shape = CircleShape,
+              ) {
+                IconButton(
+                  onClick = { showSubtitleSettings = !showSubtitleSettings },
+                  modifier = Modifier.size(40.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = stringResource(R.string.audiotranscribe_subtitle_settings_cd),
+                    tint = if (showSubtitleSettings) MaterialTheme.colorScheme.primary else Color.White,
+                  )
+                }
+              }
+              Surface(
+                color = Color.Black.copy(alpha = 0.45f),
+                shape = CircleShape,
+              ) {
+                IconButton(
+                  onClick = {
+                    val nextOrientation =
+                      if (isLandscape) {
+                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                      } else {
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                      }
+                    activity?.requestedOrientation = nextOrientation
+                  },
+                  modifier = Modifier.size(40.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.ScreenRotation,
+                    contentDescription = stringResource(R.string.audiotranscribe_rotate_screen_cd),
+                    tint = Color.White,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Bottom-center subtitle stack + animated playback control bar.
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier =
+          Modifier.align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .navigationBarsPadding(),
+      ) {
+        if (!subtitleLines.isEmpty) {
+          FullscreenSubtitleOverlay(
+            originalLine = subtitleLines.originalLine,
+            translatedLine = subtitleLines.translatedLine,
+            settings = uiState.fullscreenSubtitleSettings,
+            modifier =
+              Modifier.padding(
+                start = 24.dp,
+                end = 24.dp,
+                bottom = if (showControls || showSubtitleSettings) 8.dp else 24.dp,
+              ),
+          )
+        }
+
+        AnimatedVisibility(
+          visible = showControls || showSubtitleSettings,
+          enter = fadeIn(),
+          exit = fadeOut(),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Column(
+            modifier =
+              Modifier.fillMaxWidth()
+                .background(
+                  Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))
+                  )
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+          ) {
+            Slider(
+              value = curMs.toFloat(),
+              onValueChange = { onSeekTo(it.toLong()) },
+              valueRange = 0f..totalMs.toFloat(),
+              colors =
+                SliderDefaults.colors(
+                  thumbColor = Color.White,
+                  activeTrackColor = MaterialTheme.colorScheme.primary,
+                  inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+                ),
+              modifier = Modifier.fillMaxWidth().height(28.dp),
+            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = SrtFormatter.formatUiTimestamp(curMs),
+                style =
+                  MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = Color.White,
+              )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                IconButton(onClick = { onSeekRelative(-10_000L) }) {
+                  Icon(
+                    imageVector = Icons.Rounded.Replay10,
+                    contentDescription = stringResource(R.string.audiotranscribe_seek_back_10s_cd),
+                    tint = Color.White,
+                  )
+                }
+                Surface(
+                  color = MaterialTheme.colorScheme.primary,
+                  shape = CircleShape,
+                  modifier =
+                    Modifier.size(46.dp).clip(CircleShape).clickable(onClick = onTogglePlayPause),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector =
+                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.onPrimary,
+                    )
+                  }
+                }
+                IconButton(onClick = { onSeekRelative(10_000L) }) {
+                  Icon(
+                    imageVector = Icons.Rounded.Forward10,
+                    contentDescription = stringResource(R.string.audiotranscribe_seek_forward_10s_cd),
+                    tint = Color.White,
+                  )
+                }
+              }
+              Text(
+                text = SrtFormatter.formatUiTimestamp(totalMs),
+                style =
+                  MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = Color.White,
+              )
+            }
+          }
+        }
+      }
+
+      AnimatedVisibility(
+        visible = showSubtitleSettings,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier =
+          Modifier.align(Alignment.TopEnd)
+            .statusBarsPadding()
+            .padding(top = 62.dp, end = 16.dp, start = 16.dp),
+      ) {
+        FullscreenSubtitleSettingsPopup(
+          settings = uiState.fullscreenSubtitleSettings,
+          onSelectVisibility = onUpdateSubtitleVisibility,
+          onSelectTextSize = onUpdateSubtitleTextSize,
+          onSelectColor = onUpdateSubtitleColor,
+          onClose = { showSubtitleSettings = false },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun FullscreenSubtitleOverlay(
+  originalLine: String,
+  translatedLine: String,
+  settings: FullscreenSubtitleSettings,
+  modifier: Modifier = Modifier,
+) {
+  val textColor = Color(settings.textColor.argb)
+  val textShadow =
+    Shadow(
+      color = Color.Black.copy(alpha = 0.9f),
+      offset = Offset(1.5f, 1.5f),
+      blurRadius = 4f,
+    )
+
+  Surface(
+    color = Color.Black.copy(alpha = 0.65f),
+    shape = RoundedCornerShape(12.dp),
+    modifier = modifier.widthIn(max = 720.dp),
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+      modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+      if (originalLine.isNotEmpty()) {
+        Text(
+          text = originalLine,
+          style =
+            MaterialTheme.typography.bodyLarge.copy(
+              fontSize = settings.textSize.originalSp.sp,
+              lineHeight = (settings.textSize.originalSp * 1.28f).sp,
+              fontWeight = FontWeight.Medium,
+              shadow = textShadow,
+            ),
+          color = textColor,
+          textAlign = TextAlign.Center,
+        )
+      }
+      if (translatedLine.isNotEmpty()) {
+        Text(
+          text = translatedLine,
+          style =
+            MaterialTheme.typography.bodyMedium.copy(
+              fontSize = settings.textSize.translatedSp.sp,
+              lineHeight = (settings.textSize.translatedSp * 1.28f).sp,
+              fontWeight = FontWeight.Normal,
+              shadow = textShadow,
+            ),
+          color = textColor.copy(alpha = 0.94f),
+          textAlign = TextAlign.Center,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun FullscreenSubtitleSettingsPopup(
+  settings: FullscreenSubtitleSettings,
+  onSelectVisibility: (FullscreenSubtitleVisibility) -> Unit,
+  onSelectTextSize: (FullscreenSubtitleTextSize) -> Unit,
+  onSelectColor: (FullscreenSubtitleColor) -> Unit,
+  onClose: () -> Unit,
+) {
+  Surface(
+    color = Color(0xFF1A1C23).copy(alpha = 0.95f),
+    shape = RoundedCornerShape(16.dp),
+    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+    modifier =
+      Modifier.widthIn(max = 360.dp)
+        .heightIn(max = 400.dp)
+        .clickable(
+          indication = null,
+          interactionSource = remember { MutableInteractionSource() },
+        ) {},
+  ) {
+    Column(
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier.verticalScroll(rememberScrollState()).padding(14.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(
+          text = stringResource(R.string.audiotranscribe_subtitle_settings_title),
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = Color.White,
+        )
+        IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = stringResource(R.string.close),
+            tint = Color.White.copy(alpha = 0.85f),
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+          text = stringResource(R.string.audiotranscribe_subtitle_visibility_label),
+          style = MaterialTheme.typography.labelMedium,
+          color = Color.White.copy(alpha = 0.78f),
+        )
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ) {
+          val visibilityOptions =
+            listOf(
+              FullscreenSubtitleVisibility.BOTH to R.string.audiotranscribe_subtitle_visibility_both,
+              FullscreenSubtitleVisibility.ORIGINAL_ONLY to
+                R.string.audiotranscribe_subtitle_visibility_transcribed,
+              FullscreenSubtitleVisibility.TRANSLATED_ONLY to
+                R.string.audiotranscribe_subtitle_visibility_translated,
+              FullscreenSubtitleVisibility.HIDDEN to R.string.audiotranscribe_subtitle_visibility_hidden,
+            )
+          visibilityOptions.forEach { (option, labelRes) ->
+            FilterChip(
+              selected = settings.visibility == option,
+              onClick = { onSelectVisibility(option) },
+              label = { Text(text = stringResource(labelRes), maxLines = 1) },
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  containerColor = Color.White.copy(alpha = 0.08f),
+                  labelColor = Color.White,
+                  selectedContainerColor = MaterialTheme.colorScheme.primary,
+                  selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+          }
+        }
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+          text = stringResource(R.string.audiotranscribe_subtitle_size_label),
+          style = MaterialTheme.typography.labelMedium,
+          color = Color.White.copy(alpha = 0.78f),
+        )
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ) {
+          val sizeOptions =
+            listOf(
+              FullscreenSubtitleTextSize.SMALL to R.string.audiotranscribe_subtitle_size_small,
+              FullscreenSubtitleTextSize.MEDIUM to R.string.audiotranscribe_subtitle_size_medium,
+              FullscreenSubtitleTextSize.LARGE to R.string.audiotranscribe_subtitle_size_large,
+              FullscreenSubtitleTextSize.EXTRA_LARGE to
+                R.string.audiotranscribe_subtitle_size_extra_large,
+            )
+          sizeOptions.forEach { (option, labelRes) ->
+            FilterChip(
+              selected = settings.textSize == option,
+              onClick = { onSelectTextSize(option) },
+              label = { Text(text = stringResource(labelRes), maxLines = 1) },
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  containerColor = Color.White.copy(alpha = 0.08f),
+                  labelColor = Color.White,
+                  selectedContainerColor = MaterialTheme.colorScheme.primary,
+                  selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+          }
+        }
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+          text = stringResource(R.string.audiotranscribe_subtitle_color_label),
+          style = MaterialTheme.typography.labelMedium,
+          color = Color.White.copy(alpha = 0.78f),
+        )
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ) {
+          val colorOptions =
+            listOf(
+              FullscreenSubtitleColor.WHITE to R.string.audiotranscribe_subtitle_color_white,
+              FullscreenSubtitleColor.YELLOW to R.string.audiotranscribe_subtitle_color_yellow,
+              FullscreenSubtitleColor.CYAN to R.string.audiotranscribe_subtitle_color_cyan,
+              FullscreenSubtitleColor.GREEN to R.string.audiotranscribe_subtitle_color_green,
+            )
+          colorOptions.forEach { (option, labelRes) ->
+            val swatchColor = Color(option.argb)
+            FilterChip(
+              selected = settings.textColor == option,
+              onClick = { onSelectColor(option) },
+              leadingIcon = {
+                Box(
+                  modifier =
+                    Modifier.size(12.dp)
+                      .clip(CircleShape)
+                      .background(swatchColor)
+                      .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+                )
+              },
+              label = { Text(text = stringResource(labelRes), maxLines = 1) },
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  containerColor = Color.White.copy(alpha = 0.08f),
+                  labelColor = Color.White,
+                  selectedContainerColor = MaterialTheme.colorScheme.primary,
+                  selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+          }
         }
       }
     }
@@ -1534,21 +2155,17 @@ private fun OtterTranscriptBlockCard(
     color = containerColor,
     shape = RoundedCornerShape(16.dp),
     border = BorderStroke(if (isActive) 1.5.dp else 1.dp, borderColor),
-    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)),
+    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick),
   ) {
     Column(
       modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      // Otter-style timestamp + block badge row (tap header to jump playback to this segment)
+      // Otter-style timestamp + block badge row
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
-        modifier =
-          Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
       ) {
         Row(
           verticalAlignment = Alignment.CenterVertically,

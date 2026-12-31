@@ -33,12 +33,16 @@ import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTransc
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribePhase
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranslationPromptHelper
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleColor
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleTextSize
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleVisibility
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SubtitleSegmentSplitter
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveActiveSubtitleSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.AudioTranscribeHistoryRepository
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.FileAsrTranscriber
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.StreamingAudioFileDecoder
@@ -546,6 +550,30 @@ constructor(
 
   fun setReaderMode(enabled: Boolean) {
     _uiState.update { it.copy(isReaderMode = enabled) }
+  }
+
+  fun updateFullscreenSubtitleVisibility(visibility: FullscreenSubtitleVisibility) {
+    _uiState.update { state ->
+      state.copy(
+        fullscreenSubtitleSettings = state.fullscreenSubtitleSettings.copy(visibility = visibility)
+      )
+    }
+  }
+
+  fun updateFullscreenSubtitleTextSize(textSize: FullscreenSubtitleTextSize) {
+    _uiState.update { state ->
+      state.copy(
+        fullscreenSubtitleSettings = state.fullscreenSubtitleSettings.copy(textSize = textSize)
+      )
+    }
+  }
+
+  fun updateFullscreenSubtitleColor(textColor: FullscreenSubtitleColor) {
+    _uiState.update { state ->
+      state.copy(
+        fullscreenSubtitleSettings = state.fullscreenSubtitleSettings.copy(textColor = textColor)
+      )
+    }
   }
 
   fun openHistorySheet() {
@@ -1285,10 +1313,8 @@ constructor(
     }
   }
 
-  private fun findActiveSegmentId(posMs: Long, segments: List<TranscriptSegment>): String? {
-    return segments.firstOrNull { posMs in it.startMs..it.endMs }?.id
-      ?: segments.lastOrNull { posMs >= it.startMs && posMs <= it.endMs + 400L }?.id
-  }
+  private fun findActiveSegmentId(posMs: Long, segments: List<TranscriptSegment>): String? =
+    resolveActiveSubtitleSegment(posMs, segments)?.id
 
   fun buildExportContent(): String =
     SrtFormatter.formatTranscript(
