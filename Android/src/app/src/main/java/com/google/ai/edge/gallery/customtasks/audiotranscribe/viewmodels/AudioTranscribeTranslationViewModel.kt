@@ -42,6 +42,9 @@ import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SubtitleSeg
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptWordEditorHelper
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptWordTiming
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.normalizePlaybackSpeed
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveActiveSubtitleSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.AudioTranscribeHistoryRepository
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.services.FileAsrTranscriber
@@ -109,6 +112,7 @@ interface TranscriptPlaybackController {
   fun play()
   fun pause()
   fun seekTo(positionMs: Long)
+  fun setPlaybackSpeed(speed: Float) {}
 }
 
 @HiltViewModel
@@ -1135,6 +1139,46 @@ constructor(
     }
   }
 
+  fun saveEditedSegment(
+    segmentId: String,
+    editedOriginalText: String,
+    editedTranslatedText: String,
+    updatedWordTimings: List<TranscriptWordTiming>? = null,
+  ) {
+    val existing = _uiState.value.segments.firstOrNull { it.id == segmentId } ?: return
+    val cleanOriginal = editedOriginalText.trim()
+    val cleanTranslated = editedTranslatedText.trim()
+    val resolvedTimings =
+      when {
+        cleanOriginal.isEmpty() -> emptyList()
+        updatedWordTimings != null -> updatedWordTimings
+        existing.safeWordTimings.isNotEmpty() ->
+          TranscriptWordEditorHelper.realignAfterFreeTextEdit(existing, cleanOriginal).wordTimings
+        else -> emptyList()
+      }
+    _uiState.update { current ->
+      val updatedSegments =
+        current.segments.map { seg ->
+          if (seg.id == segmentId) {
+            seg.copy(
+              originalText = cleanOriginal,
+              translatedText = cleanTranslated,
+              isTranslating = false,
+              translationError = null,
+              wordTimings = resolvedTimings,
+            )
+          } else {
+            seg
+          }
+        }
+      current.copy(
+        segments = updatedSegments,
+        translatedSegmentCount = updatedSegments.count { it.translatedText.isNotBlank() },
+      )
+    }
+    viewModelScope.launch { autoSaveCurrentSession() }
+  }
+
   private fun updateSegment(id: String, transform: (TranscriptSegment) -> TranscriptSegment) {
     _uiState.update { current ->
       current.copy(
@@ -1175,6 +1219,7 @@ constructor(
 
   fun attachExternalPlaybackController(controller: TranscriptPlaybackController) {
     externalPlaybackController = controller
+    runCatching { controller.setPlaybackSpeed(_uiState.value.playbackSpeed) }
     if (controller.isPlaying) {
       startExternalPlaybackTicker()
     }
@@ -1251,9 +1296,34 @@ constructor(
     }
   }
 
+  fun onPlaybackSpeedChanged(speed: Float) {
+    val normalized = normalizePlaybackSpeed(speed)
+    _uiState.update { it.copy(playbackSpeed = normalized) }
+    externalPlaybackController?.let { controller ->
+      runCatching { controller.setPlaybackSpeed(normalized) }
+    }
+    mediaPlayer?.let { player ->
+      if (runCatching { player.isPlaying }.getOrDefault(false)) {
+        applyMediaPlayerSpeed(player, normalized)
+      }
+    }
+  }
+
+  private fun applyMediaPlayerSpeed(player: MediaPlayer, speed: Float) {
+    runCatching {
+      val activeSpeed = runCatching { player.playbackParams.speed }.getOrDefault(1.0f)
+      if (kotlin.math.abs(activeSpeed - speed) > 0.01f) {
+        player.playbackParams = player.playbackParams.setSpeed(speed)
+      }
+    }
+  }
+
   private fun startMediaPlayer() {
     val player = mediaPlayer ?: return
-    runCatching { player.start() }
+    runCatching {
+      player.start()
+      applyMediaPlayerSpeed(player, _uiState.value.playbackSpeed)
+    }
     _uiState.update { it.copy(isPlayingAudio = true) }
     playbackTickerJob?.cancel()
     playbackTickerJob =

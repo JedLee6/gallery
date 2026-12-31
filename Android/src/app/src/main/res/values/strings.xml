@@ -2720,4 +2720,15 @@
   <string name="audiotranscribe_seek_back_10s_cd" translatable="true" description="Accessibility label for rewinding playback by 10 seconds. [CHAR_LIMIT=35]">Rewind 10 seconds</string>
   <string name="audiotranscribe_seek_forward_10s_cd" translatable="true" description="Accessibility label for fast-forwarding playback by 10 seconds. [CHAR_LIMIT=35]">Forward 10 seconds</string>
   <string name="audiotranscribe_word_sync_badge" translatable="true" description="Short badge shown when the active speech recognition model supports word-by-word timestamps. [CHAR_LIMIT=24]">Word timestamps</string>
+  <string name="audiotranscribe_playback_speed_cd" translatable="true" description="Accessibility label for playback speed selector button. [CHAR_LIMIT=30]">Playback speed</string>
+  <string name="audiotranscribe_playback_speed_title" translatable="true" description="Title inside playback speed adjustment dropdown. [CHAR_LIMIT=30]">Playback speed</string>
+  <string name="audiotranscribe_edit_segment_cd" translatable="true" description="Accessibility label for editing a transcribed card. [CHAR_LIMIT=30]">Edit block</string>
+  <string name="audiotranscribe_edit_dialog_title" translatable="true" description="Title for the edit transcript segment dialog. [CHAR_LIMIT=35]">Edit transcript #%1$d</string>
+  <string name="audiotranscribe_edit_mode_words" translatable="true" description="Tab/chip label to edit each word alongside its acoustic timestamp. [CHAR_LIMIT=25]">Word by word</string>
+  <string name="audiotranscribe_edit_mode_free_text" translatable="true" description="Tab/chip label to freely edit the full transcribed sentence. [CHAR_LIMIT=25]">Free text</string>
+  <string name="audiotranscribe_edit_words_hint" translatable="true" description="Hint explaining each word row shows start and end timestamps around the editable word. [CHAR_LIMIT=110]">Edit any word between its start and end timestamps, or switch to Free text.</string>
+  <string name="audiotranscribe_edit_original_label" translatable="true" description="Label above the editable transcribed text field. [CHAR_LIMIT=30]">Transcribed text</string>
+  <string name="audiotranscribe_edit_translated_label" translatable="true" description="Label above the editable translated text field. [CHAR_LIMIT=30]">Translated text</string>
+  <string name="audiotranscribe_edit_translated_placeholder" translatable="true" description="Placeholder inside the translated text field when empty. [CHAR_LIMIT=60]">Enter or refine translation…</string>
+  <string name="audiotranscribe_edit_save" translatable="true" description="Save button label inside edit transcript dialog. [CHAR_LIMIT=20]">Save</string>
 </resources>

@@ -35,6 +35,32 @@ import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
+const val MIN_AUDIO_PLAYBACK_SPEED = 0.2f
+const val MAX_AUDIO_PLAYBACK_SPEED = 3.0f
+const val DEFAULT_AUDIO_PLAYBACK_SPEED = 1.0f
+val AUDIO_PLAYBACK_SPEED_PRESETS = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f)
+
+/** Clamps [speed] into [0.2f, 3.0f] and rounds cleanly to 0.05x increments. */
+fun normalizePlaybackSpeed(speed: Float): Float {
+  if (!speed.isFinite()) return DEFAULT_AUDIO_PLAYBACK_SPEED
+  val clamped = speed.coerceIn(MIN_AUDIO_PLAYBACK_SPEED, MAX_AUDIO_PLAYBACK_SPEED)
+  return ((clamped * 20f).roundToInt() / 20f).coerceIn(
+    MIN_AUDIO_PLAYBACK_SPEED,
+    MAX_AUDIO_PLAYBACK_SPEED,
+  )
+}
+
+/** Formats playback speed compactly for button badges and slider readouts (e.g. `0.2x`, `1.25x`). */
+fun formatPlaybackSpeed(speed: Float): String {
+  val normalized = normalizePlaybackSpeed(speed)
+  val hundredths = (normalized * 100f).roundToInt()
+  return if (hundredths % 10 == 0) {
+    String.format(Locale.US, "%.1fx", normalized)
+  } else {
+    String.format(Locale.US, "%.2fx", normalized)
+  }
+}
+
 /** Lifecycle phases for a long-audio Transcribe & Translation job. */
 enum class AudioTranscribePhase {
   IDLE,
@@ -144,6 +170,7 @@ data class AudioTranscribeTranslationUiState(
   val progressFraction: Float = 0f,
   val playbackPositionMs: Long = 0L,
   val isPlayingAudio: Boolean = false,
+  val playbackSpeed: Float = DEFAULT_AUDIO_PLAYBACK_SPEED,
   val activeSegmentId: String? = null,
   val phase: AudioTranscribePhase = AudioTranscribePhase.IDLE,
   val asrReadiness: SpeechEngineReadiness = SpeechEngineReadiness.WARMING,
@@ -1051,6 +1078,22 @@ object SrtFormatter {
     }
   }
 
+  /** Formats millisecond word timestamps compactly (e.g. `00:12.45` or `1:02:12.4`). */
+  fun formatWordTimestampMs(ms: Long): String {
+    val safeMs = ms.coerceAtLeast(0L)
+    val totalSeconds = safeMs / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    val centiseconds = ((safeMs % 1000L) / 10L).toInt()
+    return if (hours > 0L) {
+      val tenths = centiseconds / 10
+      String.format(Locale.US, "%d:%02d:%02d.%d", hours, minutes, seconds, tenths)
+    } else {
+      String.format(Locale.US, "%02d:%02d.%02d", minutes, seconds, centiseconds)
+    }
+  }
+
   /** Resolves segment body text according to [mode]. */
   fun resolveSegmentBody(segment: TranscriptSegment, mode: SrtExportMode): String {
     val original = segment.originalText.trim()
@@ -1563,5 +1606,206 @@ internal object TranscriptWordAligner {
       block == Character.UnicodeBlock.HIRAGANA ||
       block == Character.UnicodeBlock.KATAKANA ||
       block == Character.UnicodeBlock.HANGUL_SYLLABLES
+  }
+}
+
+/** One editable word slot backed by a word-level acoustic timestamp interval `[startMs, endMs]`. */
+data class EditableWordSlot(
+  val leadingText: String,
+  val originalWord: String,
+  val editedWord: String,
+  val startMs: Long,
+  val endMs: Long,
+)
+
+/** Editable representation of a [TranscriptSegment]'s original text split around word timings. */
+data class EditableWordDraft(
+  val slots: List<EditableWordSlot>,
+  val trailingText: String,
+)
+
+/** Result of rebuilding [TranscriptSegment.originalText] and updated character [wordTimings]. */
+data class RebuiltSegmentTextAndTimings(
+  val originalText: String,
+  val wordTimings: List<TranscriptWordTiming>,
+)
+
+/** Helpers for word-by-word and free-text editing of transcribed segments with timestamp preservation. */
+object TranscriptWordEditorHelper {
+
+  fun extractDraft(segment: TranscriptSegment): EditableWordDraft {
+    val text = segment.originalText
+    val timings = segment.safeWordTimings
+    if (text.isEmpty() || timings.isEmpty()) {
+      return EditableWordDraft(slots = emptyList(), trailingText = text)
+    }
+    var cursor = 0
+    val slots = ArrayList<EditableWordSlot>(timings.size)
+    for (wt in timings) {
+      val s = wt.startChar.coerceIn(cursor, text.length)
+      val e = wt.endCharExclusive.coerceIn(s, text.length)
+      val leading = text.substring(cursor, s)
+      val word = text.substring(s, e)
+      cursor = e
+      if (word.isNotEmpty() || leading.isNotEmpty()) {
+        slots.add(
+          EditableWordSlot(
+            leadingText = leading,
+            originalWord = word,
+            editedWord = word,
+            startMs = wt.startMs.coerceAtLeast(0L),
+            endMs = maxOf(wt.startMs.coerceAtLeast(0L) + 1L, wt.endMs),
+          )
+        )
+      }
+    }
+    val trailing = text.substring(cursor)
+    return EditableWordDraft(slots = slots, trailingText = trailing)
+  }
+
+  fun rebuildFromSlots(
+    slots: List<EditableWordSlot>,
+    trailingText: String,
+  ): RebuiltSegmentTextAndTimings {
+    val builder = StringBuilder()
+    val rawTimings = ArrayList<TranscriptWordTiming>(slots.size)
+    for (slot in slots) {
+      val wordText = slot.editedWord.trim()
+      if (wordText.isEmpty()) {
+        // Keep punctuation from a deleted slot's separator, avoiding duplicate pure spaces.
+        val cleanedSep = slot.leadingText
+        if (cleanedSep.any { !it.isWhitespace() }) {
+          appendNormalizedSeparator(builder, cleanedSep)
+        }
+        continue
+      }
+      appendNormalizedSeparator(builder, slot.leadingText)
+      val wordStart = builder.length
+      builder.append(wordText)
+      val wordEnd = builder.length
+
+      val startMs = slot.startMs.coerceAtLeast(0L)
+      val endMs = maxOf(startMs + 1L, slot.endMs)
+      val subTokens = TranscriptWordAligner.tokenizeDisplayWords(wordText)
+      when {
+        subTokens.isEmpty() -> {
+          rawTimings.add(
+            TranscriptWordTiming(
+              startChar = wordStart,
+              endCharExclusive = wordEnd,
+              startMs = startMs,
+              endMs = endMs,
+            )
+          )
+        }
+        subTokens.size == 1 -> {
+          val tok = subTokens[0]
+          rawTimings.add(
+            TranscriptWordTiming(
+              startChar = wordStart + tok.startChar,
+              endCharExclusive = wordStart + tok.endCharExclusive,
+              startMs = startMs,
+              endMs = endMs,
+            )
+          )
+        }
+        else -> {
+          val totalDur = (endMs - startMs).coerceAtLeast(1L)
+          val totalWeight = subTokens.sumOf { it.weight }.coerceAtLeast(1.0)
+          var accWeight = 0.0
+          var curMs = startMs
+          for (i in subTokens.indices) {
+            val tok = subTokens[i]
+            accWeight += tok.weight
+            val subEndMs =
+              if (i == subTokens.lastIndex) {
+                maxOf(curMs + 1L, endMs)
+              } else {
+                (startMs + ((accWeight / totalWeight) * totalDur).roundToLong().coerceAtLeast(1L))
+                  .coerceIn(curMs + 1L, maxOf(curMs + 1L, endMs))
+              }
+            rawTimings.add(
+              TranscriptWordTiming(
+                startChar = wordStart + tok.startChar,
+                endCharExclusive = wordStart + tok.endCharExclusive,
+                startMs = curMs,
+                endMs = subEndMs,
+              )
+            )
+            curMs = subEndMs
+          }
+        }
+      }
+    }
+    if (trailingText.isNotEmpty()) {
+      appendNormalizedSeparator(builder, trailingText)
+    }
+
+    val rawStr = builder.toString()
+    val leadingTrimmed = rawStr.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) rawStr.length else it }
+    val trimmed = rawStr.trim()
+    val adjustedTimings =
+      if (trimmed.isEmpty()) {
+        emptyList()
+      } else {
+        rawTimings.mapNotNull { wt ->
+          val s = (wt.startChar - leadingTrimmed).coerceIn(0, trimmed.length)
+          val e = (wt.endCharExclusive - leadingTrimmed).coerceIn(s, trimmed.length)
+          if (e > s) wt.copy(startChar = s, endCharExclusive = e) else null
+        }
+      }
+    return RebuiltSegmentTextAndTimings(
+      originalText = trimmed,
+      wordTimings = adjustedTimings,
+    )
+  }
+
+  fun realignAfterFreeTextEdit(
+    segment: TranscriptSegment,
+    newOriginalText: String,
+  ): RebuiltSegmentTextAndTimings {
+    val trimmed = newOriginalText.trim()
+    val oldTimings = segment.safeWordTimings
+    if (trimmed.isEmpty() || oldTimings.isEmpty()) {
+      return RebuiltSegmentTextAndTimings(originalText = trimmed, wordTimings = emptyList())
+    }
+    val oldText = segment.originalText
+    val segStart = segment.startMs.coerceAtLeast(0L)
+    val asrWords =
+      oldTimings.mapNotNull { wt ->
+        val s = wt.startChar.coerceIn(0, oldText.length)
+        val e = wt.endCharExclusive.coerceIn(s, oldText.length)
+        val w = oldText.substring(s, e).trim()
+        if (w.isEmpty()) {
+          null
+        } else {
+          AsrWordTimestamp(
+            word = w,
+            startMs = (wt.startMs - segStart).coerceAtLeast(0L),
+            endMs = (wt.endMs - segStart).coerceAtLeast((wt.startMs - segStart).coerceAtLeast(0L) + 1L),
+          )
+        }
+      }
+    val effectiveSegEnd =
+      maxOf(segment.endMs, oldTimings.maxOfOrNull { it.endMs } ?: segment.endMs, segStart + 1L)
+    val realigned =
+      TranscriptWordAligner.alignWords(
+        text = trimmed,
+        segmentStartMs = segStart,
+        segmentEndMs = effectiveSegEnd,
+        asrWordTimings = asrWords,
+      )
+    return RebuiltSegmentTextAndTimings(originalText = trimmed, wordTimings = realigned)
+  }
+
+  private fun appendNormalizedSeparator(builder: StringBuilder, sep: String) {
+    if (sep.isEmpty()) return
+    if (builder.isEmpty()) {
+      builder.append(sep.trimStart())
+    } else if (builder.last().isWhitespace() && sep.first().isWhitespace()) {
+      builder.append(sep.trimStart())
+    } else {
+      builder.append(sep)
+    }
   }
 }

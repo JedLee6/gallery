@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Forward10
@@ -157,18 +158,24 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AUDIO_PLAYBACK_SPEED_PRESETS
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribePhase
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleColor
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleSettings
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleTextSize
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleVisibility
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.MAX_AUDIO_PLAYBACK_SPEED
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.MIN_AUDIO_PLAYBACK_SPEED
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptWordEditorHelper
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptWordTiming
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.formatPlaybackSpeed
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.normalizePlaybackSpeed
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveActiveSubtitleSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveActiveWordTiming
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.resolveFullscreenSubtitleLines
@@ -204,6 +211,9 @@ fun AudioTranscribeTranslationScreen(
   }
   var showTargetLanguageSheet by remember { mutableStateOf(false) }
   var showAutoDetectInfoDialog by remember { mutableStateOf(false) }
+  var editingSegmentEntry by remember(uiState.selectedAudioUri, uiState.activeSessionId) {
+    mutableStateOf<Pair<Int, TranscriptSegment>?>(null)
+  }
   var showVideoPreview by remember(uiState.selectedAudioUri, uiState.isVideoFile) {
     mutableStateOf(uiState.isVideoFile)
   }
@@ -223,6 +233,7 @@ fun AudioTranscribeTranslationScreen(
     if (exoPlayer != null && uri != null) {
       isExoPlaying = false
       exoPlayer.setMediaItem(MediaItem.fromUri(uri))
+      exoPlayer.setPlaybackSpeed(uiState.playbackSpeed)
       exoPlayer.prepare()
     }
   }
@@ -292,6 +303,10 @@ fun AudioTranscribeTranslationScreen(
 
           override fun seekTo(positionMs: Long) {
             exoPlayer.seekTo(positionMs.coerceAtLeast(0L))
+          }
+
+          override fun setPlaybackSpeed(speed: Float) {
+            exoPlayer.setPlaybackSpeed(speed)
           }
         }
 
@@ -517,7 +532,9 @@ fun AudioTranscribeTranslationScreen(
                   segment.translatedText.isNotBlank() ||
                   segment.isTranslating ||
                   segment.translationError != null,
+              isEditEnabled = !uiState.isBusy,
               onClick = { viewModel.onSegmentClicked(segment) },
+              onEditClick = { editingSegmentEntry = (idx + 1) to segment },
             )
           }
         }
@@ -530,6 +547,7 @@ fun AudioTranscribeTranslationScreen(
         onTogglePlayPause = { viewModel.togglePlayPause() },
         onSeekRelative = { delta -> viewModel.seekRelative(delta) },
         onSeekTo = { pos -> viewModel.seekTo(pos) },
+        onPlaybackSpeedChanged = { speed -> viewModel.onPlaybackSpeedChanged(speed) },
       )
     }
   }
@@ -547,6 +565,7 @@ fun AudioTranscribeTranslationScreen(
       onTogglePlayPause = { viewModel.togglePlayPause() },
       onSeekRelative = { delta -> viewModel.seekRelative(delta) },
       onSeekTo = { pos -> viewModel.seekTo(pos) },
+      onPlaybackSpeedChanged = { speed -> viewModel.onPlaybackSpeedChanged(speed) },
       onUpdateSubtitleVisibility = { viewModel.updateFullscreenSubtitleVisibility(it) },
       onUpdateSubtitleTextSize = { viewModel.updateFullscreenSubtitleTextSize(it) },
       onUpdateSubtitleColor = { viewModel.updateFullscreenSubtitleColor(it) },
@@ -621,6 +640,23 @@ fun AudioTranscribeTranslationScreen(
       onDeleteSession = { viewModel.deleteHistorySession(it) },
       onClearAll = { viewModel.clearAllHistorySessions() },
       onDismiss = { viewModel.dismissHistorySheet() },
+    )
+  }
+
+  editingSegmentEntry?.let { (blockNumber, targetSegment) ->
+    EditTranscriptSegmentDialog(
+      blockNumber = blockNumber,
+      segment = targetSegment,
+      onSave = { editedOriginal, editedTranslated, updatedTimings ->
+        viewModel.saveEditedSegment(
+          segmentId = targetSegment.id,
+          editedOriginalText = editedOriginal,
+          editedTranslatedText = editedTranslated,
+          updatedWordTimings = updatedTimings,
+        )
+        editingSegmentEntry = null
+      },
+      onDismiss = { editingSegmentEntry = null },
     )
   }
 
@@ -776,6 +812,7 @@ private fun FullscreenVideoPlayerDialog(
   onTogglePlayPause: () -> Unit,
   onSeekRelative: (Long) -> Unit,
   onSeekTo: (Long) -> Unit,
+  onPlaybackSpeedChanged: (Float) -> Unit,
   onUpdateSubtitleVisibility: (FullscreenSubtitleVisibility) -> Unit,
   onUpdateSubtitleTextSize: (FullscreenSubtitleTextSize) -> Unit,
   onUpdateSubtitleColor: (FullscreenSubtitleColor) -> Unit,
@@ -786,9 +823,10 @@ private fun FullscreenVideoPlayerDialog(
   val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
   var showControls by remember { mutableStateOf(true) }
   var showSubtitleSettings by remember { mutableStateOf(false) }
+  var showSpeedMenu by remember { mutableStateOf(false) }
 
-  LaunchedEffect(showControls, isPlaying, showSubtitleSettings) {
-    if (showControls && isPlaying && !showSubtitleSettings) {
+  LaunchedEffect(showControls, isPlaying, showSubtitleSettings, showSpeedMenu) {
+    if (showControls && isPlaying && !showSubtitleSettings && !showSpeedMenu) {
       delay(3_500L)
       showControls = false
     }
@@ -871,17 +909,17 @@ private fun FullscreenVideoPlayerDialog(
             indication = null,
             interactionSource = remember { MutableInteractionSource() },
           ) {
-            if (showSubtitleSettings) {
-              showSubtitleSettings = false
-            } else {
-              showControls = !showControls
+            when {
+              showSpeedMenu -> showSpeedMenu = false
+              showSubtitleSettings -> showSubtitleSettings = false
+              else -> showControls = !showControls
             }
           },
       )
 
       // Top overlay bar: exit fullscreen, media title, subtitle settings, rotate screen.
       AnimatedVisibility(
-        visible = showControls || showSubtitleSettings,
+        visible = showControls || showSubtitleSettings || showSpeedMenu,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
@@ -995,13 +1033,13 @@ private fun FullscreenVideoPlayerDialog(
               Modifier.padding(
                 start = 24.dp,
                 end = 24.dp,
-                bottom = if (showControls || showSubtitleSettings) 8.dp else 24.dp,
+                bottom = if (showControls || showSubtitleSettings || showSpeedMenu) 8.dp else 24.dp,
               ),
           )
         }
 
         AnimatedVisibility(
-          visible = showControls || showSubtitleSettings,
+          visible = showControls || showSubtitleSettings || showSpeedMenu,
           enter = fadeIn(),
           exit = fadeOut(),
           modifier = Modifier.fillMaxWidth(),
@@ -1041,9 +1079,12 @@ private fun FullscreenVideoPlayerDialog(
               )
               Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
               ) {
-                IconButton(onClick = { onSeekRelative(-10_000L) }) {
+                IconButton(
+                  onClick = { onSeekRelative(-10_000L) },
+                  modifier = Modifier.size(40.dp),
+                ) {
                   Icon(
                     imageVector = Icons.Rounded.Replay10,
                     contentDescription = stringResource(R.string.audiotranscribe_seek_back_10s_cd),
@@ -1065,13 +1106,23 @@ private fun FullscreenVideoPlayerDialog(
                     )
                   }
                 }
-                IconButton(onClick = { onSeekRelative(10_000L) }) {
+                IconButton(
+                  onClick = { onSeekRelative(10_000L) },
+                  modifier = Modifier.size(40.dp),
+                ) {
                   Icon(
                     imageVector = Icons.Rounded.Forward10,
                     contentDescription = stringResource(R.string.audiotranscribe_seek_forward_10s_cd),
                     tint = Color.White,
                   )
                 }
+                PlaybackSpeedDropdownControl(
+                  playbackSpeed = uiState.playbackSpeed,
+                  expanded = showSpeedMenu,
+                  onExpandedChange = { showSpeedMenu = it },
+                  onPlaybackSpeedChanged = onPlaybackSpeedChanged,
+                  onDarkOverlay = true,
+                )
               }
               Text(
                 text = SrtFormatter.formatUiTimestamp(totalMs),
@@ -2173,7 +2224,9 @@ private fun OtterTranscriptBlockCard(
   searchQuery: String,
   viewMode: TranscriptViewMode,
   showTranslationSection: Boolean,
+  isEditEnabled: Boolean,
   onClick: () -> Unit,
+  onEditClick: () -> Unit,
 ) {
   val containerColor by
     animateColorAsState(
@@ -2232,11 +2285,28 @@ private fun OtterTranscriptBlockCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        Text(
-          text = "#$blockNumber",
-          style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = "#$blockNumber",
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          IconButton(
+            onClick = onEditClick,
+            enabled = isEditEnabled,
+            modifier = Modifier.size(30.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Edit,
+              contentDescription = stringResource(R.string.audiotranscribe_edit_segment_cd),
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(16.dp),
+            )
+          }
+        }
       }
 
       if (viewMode != TranscriptViewMode.TRANSLATED_ONLY || segment.translatedText.isBlank()) {
@@ -2424,7 +2494,9 @@ private fun DockedAudioPlayerBar(
   onTogglePlayPause: () -> Unit,
   onSeekRelative: (Long) -> Unit,
   onSeekTo: (Long) -> Unit,
+  onPlaybackSpeedChanged: (Float) -> Unit,
 ) {
+  var showSpeedMenu by remember { mutableStateOf(false) }
   val totalMs = uiState.fileDurationMs.coerceAtLeast(1L)
   val curMs = uiState.playbackPositionMs.coerceIn(0L, totalMs)
   Surface(
@@ -2452,9 +2524,12 @@ private fun DockedAudioPlayerBar(
         )
         Row(
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          IconButton(onClick = { onSeekRelative(-10_000L) }) {
+          IconButton(
+            onClick = { onSeekRelative(-10_000L) },
+            modifier = Modifier.size(40.dp),
+          ) {
             Icon(Icons.Rounded.Replay10, contentDescription = "-10s")
           }
           Surface(
@@ -2470,15 +2545,378 @@ private fun DockedAudioPlayerBar(
               )
             }
           }
-          IconButton(onClick = { onSeekRelative(10_000L) }) {
+          IconButton(
+            onClick = { onSeekRelative(10_000L) },
+            modifier = Modifier.size(40.dp),
+          ) {
             Icon(Icons.Rounded.Forward10, contentDescription = "+10s")
           }
+          PlaybackSpeedDropdownControl(
+            playbackSpeed = uiState.playbackSpeed,
+            expanded = showSpeedMenu,
+            onExpandedChange = { showSpeedMenu = it },
+            onPlaybackSpeedChanged = onPlaybackSpeedChanged,
+            onDarkOverlay = false,
+          )
         }
         Text(
           text = SrtFormatter.formatUiTimestamp(totalMs),
           style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+      }
+    }
+  }
+}
+
+@Composable
+private fun PlaybackSpeedDropdownControl(
+  playbackSpeed: Float,
+  expanded: Boolean,
+  onExpandedChange: (Boolean) -> Unit,
+  onPlaybackSpeedChanged: (Float) -> Unit,
+  onDarkOverlay: Boolean,
+) {
+  val isCustomSpeed = kotlin.math.abs(playbackSpeed - 1.0f) >= 0.02f
+  Box {
+    Surface(
+      shape = CircleShape,
+      color =
+        when {
+          onDarkOverlay && isCustomSpeed -> MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+          onDarkOverlay -> Color.White.copy(alpha = 0.16f)
+          isCustomSpeed -> MaterialTheme.colorScheme.primaryContainer
+          else -> MaterialTheme.colorScheme.surfaceContainerHighest
+        },
+      border =
+        if (onDarkOverlay) {
+          BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+        } else {
+          null
+        },
+      modifier =
+        Modifier.clip(CircleShape).clickable { onExpandedChange(true) },
+    ) {
+      Text(
+        text = formatPlaybackSpeed(playbackSpeed),
+        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+        fontWeight = FontWeight.SemiBold,
+        color =
+          when {
+            onDarkOverlay -> Color.White
+            isCustomSpeed -> MaterialTheme.colorScheme.onPrimaryContainer
+            else -> MaterialTheme.colorScheme.onSurfaceVariant
+          },
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+      )
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { onExpandedChange(false) },
+      modifier = Modifier.width(268.dp),
+    ) {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = stringResource(R.string.audiotranscribe_playback_speed_title),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = formatPlaybackSpeed(playbackSpeed),
+            style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+
+        Slider(
+          value = playbackSpeed.coerceIn(MIN_AUDIO_PLAYBACK_SPEED, MAX_AUDIO_PLAYBACK_SPEED),
+          onValueChange = { onPlaybackSpeedChanged(normalizePlaybackSpeed(it)) },
+          valueRange = MIN_AUDIO_PLAYBACK_SPEED..MAX_AUDIO_PLAYBACK_SPEED,
+          modifier = Modifier.fillMaxWidth(),
+        )
+
+        Row(
+          horizontalArrangement = Arrangement.SpaceBetween,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = formatPlaybackSpeed(MIN_AUDIO_PLAYBACK_SPEED),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = formatPlaybackSpeed(1.0f),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = formatPlaybackSpeed(MAX_AUDIO_PLAYBACK_SPEED),
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          AUDIO_PLAYBACK_SPEED_PRESETS.forEach { preset ->
+            val selected = kotlin.math.abs(playbackSpeed - preset) < 0.02f
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color =
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+              modifier =
+                Modifier.weight(1f)
+                  .clip(RoundedCornerShape(8.dp))
+                  .clickable { onPlaybackSpeedChanged(preset) },
+            ) {
+              Text(
+                text = formatPlaybackSpeed(preset),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color =
+                  if (selected) MaterialTheme.colorScheme.onPrimary
+                  else MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier.padding(vertical = 6.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun EditTranscriptSegmentDialog(
+  blockNumber: Int,
+  segment: TranscriptSegment,
+  onSave: (String, String, List<TranscriptWordTiming>?) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val initialDraft =
+    remember(segment.id, segment.originalText, segment.safeWordTimings) {
+      TranscriptWordEditorHelper.extractDraft(segment)
+    }
+  val hasWordTimings = initialDraft.slots.isNotEmpty()
+  var isWordByWordMode by remember(segment.id) { mutableStateOf(hasWordTimings) }
+  var wordSlots by remember(segment.id) { mutableStateOf(initialDraft.slots) }
+  var trailingText by remember(segment.id) { mutableStateOf(initialDraft.trailingText) }
+  var freeTextOriginal by remember(segment.id) { mutableStateOf(segment.originalText) }
+  var editedTranslated by remember(segment.id) { mutableStateOf(segment.translatedText) }
+
+  val currentOriginalPreview =
+    if (isWordByWordMode && wordSlots.isNotEmpty()) {
+      TranscriptWordEditorHelper.rebuildFromSlots(wordSlots, trailingText).originalText
+    } else {
+      freeTextOriginal.trim()
+    }
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(24.dp),
+      color = MaterialTheme.colorScheme.surface,
+      tonalElevation = 6.dp,
+      modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp).heightIn(max = 680.dp),
+    ) {
+      Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(20.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(
+            text = stringResource(R.string.audiotranscribe_edit_dialog_title, blockNumber),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text =
+              "${SrtFormatter.formatUiTimestamp(segment.startMs)} – ${SrtFormatter.formatUiTimestamp(segment.endMs)}",
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+
+        if (hasWordTimings) {
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            FilterChip(
+              selected = isWordByWordMode,
+              onClick = {
+                if (!isWordByWordMode) {
+                  val realigned =
+                    TranscriptWordEditorHelper.realignAfterFreeTextEdit(segment, freeTextOriginal)
+                  val updatedDraft =
+                    TranscriptWordEditorHelper.extractDraft(
+                      segment.copy(
+                        originalText = realigned.originalText,
+                        wordTimings = realigned.wordTimings,
+                      )
+                    )
+                  if (updatedDraft.slots.isNotEmpty()) {
+                    wordSlots = updatedDraft.slots
+                    trailingText = updatedDraft.trailingText
+                    isWordByWordMode = true
+                  }
+                }
+              },
+              label = { Text(stringResource(R.string.audiotranscribe_edit_mode_words)) },
+            )
+            FilterChip(
+              selected = !isWordByWordMode,
+              onClick = {
+                if (isWordByWordMode) {
+                  freeTextOriginal =
+                    TranscriptWordEditorHelper.rebuildFromSlots(wordSlots, trailingText).originalText
+                  isWordByWordMode = false
+                }
+              },
+              label = { Text(stringResource(R.string.audiotranscribe_edit_mode_free_text)) },
+            )
+          }
+        }
+
+        Column(
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+          modifier =
+            Modifier.weight(1f, fill = false)
+              .fillMaxWidth()
+              .verticalScroll(rememberScrollState()),
+        ) {
+          if (isWordByWordMode && wordSlots.isNotEmpty()) {
+            Text(
+              text = stringResource(R.string.audiotranscribe_edit_words_hint),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            wordSlots.forEachIndexed { index, slot ->
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Surface(
+                  shape = RoundedCornerShape(8.dp),
+                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                  Text(
+                    text = SrtFormatter.formatWordTimestampMs(slot.startMs),
+                    style =
+                      MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                      ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                  )
+                }
+
+                OutlinedTextField(
+                  value = slot.editedWord,
+                  onValueChange = { updated ->
+                    wordSlots =
+                      wordSlots.mapIndexed { idx, cur ->
+                        if (idx == index) cur.copy(editedWord = updated) else cur
+                      }
+                  },
+                  singleLine = true,
+                  textStyle = MaterialTheme.typography.bodyMedium,
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.weight(1f),
+                )
+
+                Surface(
+                  shape = RoundedCornerShape(8.dp),
+                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                  Text(
+                    text = SrtFormatter.formatWordTimestampMs(slot.endMs),
+                    style =
+                      MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                      ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                  )
+                }
+              }
+            }
+          } else {
+            OutlinedTextField(
+              value = freeTextOriginal,
+              onValueChange = { freeTextOriginal = it },
+              label = { Text(stringResource(R.string.audiotranscribe_edit_original_label)) },
+              minLines = 3,
+              maxLines = 6,
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+          OutlinedTextField(
+            value = editedTranslated,
+            onValueChange = { editedTranslated = it },
+            label = { Text(stringResource(R.string.audiotranscribe_edit_translated_label)) },
+            placeholder = {
+              Text(stringResource(R.string.audiotranscribe_edit_translated_placeholder))
+            },
+            minLines = 2,
+            maxLines = 6,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+
+        Row(
+          horizontalArrangement = Arrangement.End,
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          TextButton(onClick = onDismiss) {
+            Text(stringResource(android.R.string.cancel))
+          }
+          Spacer(Modifier.width(8.dp))
+          Button(
+            enabled = currentOriginalPreview.isNotBlank(),
+            onClick = {
+              if (isWordByWordMode && wordSlots.isNotEmpty()) {
+                val rebuilt = TranscriptWordEditorHelper.rebuildFromSlots(wordSlots, trailingText)
+                onSave(rebuilt.originalText, editedTranslated, rebuilt.wordTimings)
+              } else {
+                onSave(freeTextOriginal, editedTranslated, null)
+              }
+            },
+          ) {
+            Text(stringResource(R.string.audiotranscribe_edit_save))
+          }
+        }
       }
     }
   }
