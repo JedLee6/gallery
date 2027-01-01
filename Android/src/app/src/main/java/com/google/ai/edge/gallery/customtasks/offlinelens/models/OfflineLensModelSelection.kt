@@ -22,6 +22,7 @@ import com.google.ai.edge.gallery.data.ModelSelectionConfig
 import com.google.ai.edge.gallery.data.ModelSelectionSection
 import com.google.ai.edge.gallery.data.ModelSelectionTarget
 import com.google.ai.edge.gallery.data.ModelType
+import com.google.ai.edge.gallery.runtime.voxnexus.isVoxNexusMtModel
 
 /** Section ID for the required OCR text spotting model (`PP-OCRv6` ONNX or `PaddleOCR-VL-1.6`). */
 const val OFFLINE_LENS_OCR_MODEL_SECTION_ID = "offline_lens_ocr"
@@ -31,9 +32,10 @@ const val OFFLINE_LENS_TTS_MODEL_SECTION_ID = "offline_lens_tts"
 
 /** Returns `true` when [model] runs the native ONNX two-stage PP-OCRv6 (`det` + `rec`) pipeline. */
 internal fun isPpOcrV6OnnxModel(model: Model): Boolean =
-  model.name.contains("PP-OCRv6", ignoreCase = true) ||
-    model.modelId.contains("PP-OCRv6", ignoreCase = true) ||
-    model.downloadInfo.downloadFileName.endsWith(".onnx", ignoreCase = true)
+  !isVoxNexusMtModel(model) &&
+    (model.name.contains("PP-OCRv6", ignoreCase = true) ||
+      model.modelId.contains("PP-OCRv6", ignoreCase = true) ||
+      (model.supportImage && model.downloadInfo.downloadFileName.endsWith(".onnx", ignoreCase = true)))
 
 /** Accepts PaddleOCR-VL-1.6, PP-OCRv6 ONNX models, or user-imported custom OCR models. */
 internal fun isOfflineLensOcrModel(model: Model): Boolean =

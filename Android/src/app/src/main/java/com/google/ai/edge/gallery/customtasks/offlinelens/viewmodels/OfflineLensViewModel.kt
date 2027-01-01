@@ -59,6 +59,8 @@ import com.google.ai.edge.gallery.di.IoDispatcher
 import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.runtime.aicore.EXTRA_CONTEXT_EPHEMERAL_INFERENCE
 import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.runtime.voxnexus.VoxNexusTranslationContext
+import com.google.ai.edge.gallery.runtime.voxnexus.isVoxNexusMtModel
 import com.google.ai.edge.gallery.services.tts.DEFAULT_TTS_LANGUAGE_CODE
 import com.google.ai.edge.gallery.services.tts.TtsConfig
 import com.google.ai.edge.gallery.services.tts.TtsModelIdentifier
@@ -878,7 +880,8 @@ constructor(
             return@launch
           }
 
-          val detectedIso = identifyLanguageTag(activeText)?.substringBefore('-')?.lowercase(Locale.ROOT)
+          val detectedTag = identifyLanguageTag(activeText)
+          val detectedIso = detectedTag?.substringBefore('-')?.lowercase(Locale.ROOT)
           val sourceLanguage =
             ALL_SUPPORTED_LANGUAGES.firstOrNull { it.toIsoLanguageCode() == detectedIso }
               ?: Language.LANGUAGE_ENGLISH
@@ -890,7 +893,17 @@ constructor(
               sourceLanguage = sourceLanguage,
               targetLanguage = _uiState.value.targetLanguage,
             )
-          val rawTranslation = runSingleTranslationInference(translator, fullPrompt)
+          val rawTranslation =
+            runSingleTranslationInference(
+              model = translator,
+              prompt = fullPrompt,
+              extraTranslationContext =
+                VoxNexusTranslationContext.create(
+                  sourceText = activeText,
+                  targetLanguage = _uiState.value.targetLanguage,
+                  sourceLanguageTag = detectedTag,
+                ),
+            )
           val cleanTranslation =
             LiveTranslateLanguageHelper.sanitizeTranslationOutput(rawTranslation, activeText)
           _uiState.update {
@@ -936,27 +949,59 @@ constructor(
             }
           } else if (paragraphs.size > 1) {
             val translatedById = mutableMapOf<String, String>()
-            for (chunk in paragraphs.chunked(OVERLAY_TRANSLATE_CHUNK_SIZE)) {
-              currentCoroutineContext().ensureActive()
-              val batchPrompt =
-                OfflineLensTextFormatter.buildParagraphTranslationPrompt(
-                  paragraphs = chunk,
-                  targetLanguage = _uiState.value.targetLanguage,
-                )
-              val batchRaw = runSingleTranslationInference(translator, batchPrompt)
-              val parsed =
-                OfflineLensTextFormatter.parseNumberedOverlayTranslations(
-                  rawOutput = batchRaw,
-                  expectedCount = chunk.size,
-                )
-              parsed.forEach { (idx, txParagraph) ->
-                val distributed =
-                  OfflineLensTextFormatter.distributeParagraphTranslationAcrossLines(
-                    translatedParagraph = txParagraph,
-                    linesInParagraph = chunk[idx].second,
-                    aspectRatio = bitmapAspect,
+            if (isVoxNexusMtModel(translator)) {
+              for ((_, linesInPara) in paragraphs) {
+                currentCoroutineContext().ensureActive()
+                val joinedPara =
+                  linesInPara
+                    .joinToString(" ") { it.text.trim() }
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                if (joinedPara.isEmpty()) continue
+                val txParagraph =
+                  runSingleTranslationInference(
+                    model = translator,
+                    prompt = joinedPara,
+                    extraTranslationContext =
+                      VoxNexusTranslationContext.create(
+                        sourceText = joinedPara,
+                        targetLanguage = _uiState.value.targetLanguage,
+                        sourceLanguageTag = detectedTag,
+                      ),
+                  ).trim()
+                if (txParagraph.isNotEmpty()) {
+                  val distributed =
+                    OfflineLensTextFormatter.distributeParagraphTranslationAcrossLines(
+                      translatedParagraph = txParagraph,
+                      linesInParagraph = linesInPara,
+                      aspectRatio = bitmapAspect,
+                    )
+                  translatedById.putAll(distributed)
+                }
+              }
+            } else {
+              for (chunk in paragraphs.chunked(OVERLAY_TRANSLATE_CHUNK_SIZE)) {
+                currentCoroutineContext().ensureActive()
+                val batchPrompt =
+                  OfflineLensTextFormatter.buildParagraphTranslationPrompt(
+                    paragraphs = chunk,
+                    targetLanguage = _uiState.value.targetLanguage,
                   )
-                translatedById.putAll(distributed)
+                val batchRaw = runSingleTranslationInference(translator, batchPrompt)
+                val parsed =
+                  OfflineLensTextFormatter.parseNumberedOverlayTranslations(
+                    rawOutput = batchRaw,
+                    expectedCount = chunk.size,
+                  )
+                parsed.forEach { (idx, txParagraph) ->
+                  val distributed =
+                    OfflineLensTextFormatter.distributeParagraphTranslationAcrossLines(
+                      translatedParagraph = txParagraph,
+                      linesInParagraph = chunk[idx].second,
+                      aspectRatio = bitmapAspect,
+                    )
+                  translatedById.putAll(distributed)
+                }
               }
             }
             if (translatedById.isNotEmpty()) {
@@ -1002,7 +1047,11 @@ constructor(
     return false
   }
 
-  private suspend fun runSingleTranslationInference(model: Model, prompt: String): String =
+  private suspend fun runSingleTranslationInference(
+    model: Model,
+    prompt: String,
+    extraTranslationContext: Map<String, String> = emptyMap(),
+  ): String =
     withContext(inferenceDispatcher) {
       currentCoroutineContext().ensureActive()
       val completion = CompletableDeferred<String>()
@@ -1011,7 +1060,7 @@ constructor(
       model.runtimeHelper.runInference(
         model = model,
         input = prompt,
-        extraContext = mapOf(EXTRA_CONTEXT_EPHEMERAL_INFERENCE to "true"),
+        extraContext = extraTranslationContext + (EXTRA_CONTEXT_EPHEMERAL_INFERENCE to "true"),
         resultListener = { partialResult, done, _ ->
           if (partialResult.isNotEmpty()) {
             rawBuilder.append(partialResult)

@@ -72,6 +72,8 @@ class ModelAllowlistBundledModelsTest {
         "Qwen3.5-2B",
         "Qwen3.5-4B",
         "Hy-MT3-1.8B",
+        "VoxNexus-MT-0.6B (INT4)",
+        "VoxNexus-MT-0.6B (INT8)",
         // Offline Lens OCR
         "PaddleOCR-VL-1.6",
         "PaddleOCR-VL-1.6 (INT8)",
@@ -240,6 +242,50 @@ class ModelAllowlistBundledModelsTest {
     assertFalse(BuiltInTaskId.LLM_LIVE_CHAT in hyMt3.taskTypes.orEmpty())
     assertFalse(BuiltInTaskId.LLM_PROMPT_LAB in hyMt3.taskTypes.orEmpty())
 
+    val voxNexusInt4 = byName["VoxNexus-MT-0.6B (INT4)"]!!
+    val voxNexusInt4Model = voxNexusInt4.toModel(soc = "")!!
+    assertTrue(voxNexusInt4Model.isLlm)
+    assertEquals(ModelType.TASK, voxNexusInt4Model.modelType)
+    assertTrue(voxNexusInt4Model.visibleInLiveFeatures)
+    assertEquals(listOf(Accelerator.GPU, Accelerator.CPU), voxNexusInt4Model.backendSpec.accelerators)
+    assertEquals(512, voxNexusInt4Model.llmProfile?.maxTokens)
+    assertEquals("encoder.onnx", voxNexusInt4Model.downloadInfo.downloadFileName)
+    assertEquals(843_263L, voxNexusInt4Model.downloadInfo.sizeInBytes)
+    assertEquals(
+      listOf(
+        "decoder.onnx" to 431_829L,
+        "shared_weights.data" to 468_433_584L,
+        "tokenizer.json" to 15_722_628L,
+        "tokenizer_config.json" to 2_025L,
+      ),
+      voxNexusInt4Model.downloadInfo.extraDataFiles.map { it.downloadFileName to it.sizeInBytes },
+    )
+    assertEquals(hyMt3.taskTypes, voxNexusInt4.taskTypes)
+    assertFalse(BuiltInTaskId.LLM_CHAT in voxNexusInt4.taskTypes.orEmpty())
+    assertFalse(BuiltInTaskId.LLM_LIVE_CHAT in voxNexusInt4.taskTypes.orEmpty())
+
+    val voxNexusInt8 = byName["VoxNexus-MT-0.6B (INT8)"]!!
+    val voxNexusInt8Model = voxNexusInt8.toModel(soc = "")!!
+    assertTrue(voxNexusInt8Model.isLlm)
+    assertEquals(ModelType.TASK, voxNexusInt8Model.modelType)
+    assertTrue(voxNexusInt8Model.visibleInLiveFeatures)
+    assertEquals(listOf(Accelerator.CPU), voxNexusInt8Model.backendSpec.accelerators)
+    assertEquals(512, voxNexusInt8Model.llmProfile?.maxTokens)
+    assertEquals("encoder.onnx", voxNexusInt8Model.downloadInfo.downloadFileName)
+    assertEquals(1_003_672L, voxNexusInt8Model.downloadInfo.sizeInBytes)
+    assertEquals(
+      listOf(
+        "decoder.onnx" to 495_911L,
+        "shared_weights.data" to 780_710_983L,
+        "tokenizer.json" to 15_722_628L,
+        "tokenizer_config.json" to 2_025L,
+      ),
+      voxNexusInt8Model.downloadInfo.extraDataFiles.map { it.downloadFileName to it.sizeInBytes },
+    )
+    assertEquals(hyMt3.taskTypes, voxNexusInt8.taskTypes)
+    assertFalse(BuiltInTaskId.LLM_CHAT in voxNexusInt8.taskTypes.orEmpty())
+    assertFalse(BuiltInTaskId.LLM_LIVE_CHAT in voxNexusInt8.taskTypes.orEmpty())
+
     val nemotron = byName["Nemotron 3.5 Streaming 0.6B (LiteRT)"]!!
     val nemotronModel = nemotron.toModel(soc = "")!!
     assertEquals(ModelType.ASR, nemotronModel.modelType)
@@ -295,5 +341,58 @@ class ModelAllowlistBundledModelsTest {
     assertEquals(bundled.models.map { it.name }, merged.models.map { it.name })
     assertFalse(merged.models.any { it.name == "Qwen3.5-0.8B-VL" })
     assertFalse(merged.models.any { it.name == "Qwen3.5-0.8B" })
+  }
+
+  @Test
+  fun gsonDeserializedExtraDataFiles_withOmittedOrNullTargetTaskTypes_hashCleanlyInMap() {
+    val bundledFile =
+      resolveRepoFile(
+        relativeFromAndroidApp = "src/main/assets/model_allowlist.json",
+        relativeFromRepoRoot = "Android/src/app/src/main/assets/model_allowlist.json",
+      )
+    val allowlist = loadAllowlist(bundledFile)
+    val mapByModel = linkedMapOf<Model, List<String>>()
+    for (entry in allowlist.models) {
+      val model = entry.toModel(soc = "")!!
+      mapByModel[model] = entry.taskTypes.orEmpty()
+      for (extra in model.downloadInfo.extraDataFiles) {
+        extra.isTargeted(BuiltInTaskId.LLM_LIVE_TRANSLATE)
+      }
+    }
+    assertEquals(allowlist.models.size, mapByModel.size)
+
+    val jsonWithOmittedAndNullTargets =
+      """
+      {
+        "name": "VoxNexus-Test",
+        "modelId": "csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int4",
+        "modelFile": "encoder.onnx",
+        "commitHash": "abc123",
+        "description": "test",
+        "sizeInBytes": 1234,
+        "extraDataFiles": [
+          {
+            "name": "omitted targets",
+            "url": "https://example.com/a",
+            "downloadFileName": "a.onnx",
+            "sizeInBytes": 10
+          },
+          {
+            "name": "explicit null targets",
+            "url": "https://example.com/b",
+            "downloadFileName": "b.data",
+            "sizeInBytes": 20,
+            "targetTaskTypes": null
+          }
+        ],
+        "taskTypes": ["llm_live_translate"]
+      }
+      """.trimIndent()
+    val parsedEntry = Gson().fromJson(jsonWithOmittedAndNullTargets, AllowedModel::class.java)
+    val converted = parsedEntry.toModel(soc = "")!!
+    val testMap = linkedMapOf<Model, List<String>>()
+    testMap[converted] = parsedEntry.taskTypes.orEmpty()
+    assertEquals(listOf("llm_live_translate"), testMap[converted])
+    assertTrue(converted.downloadInfo.extraDataFiles.all { it.isTargeted("llm_live_translate") })
   }
 }

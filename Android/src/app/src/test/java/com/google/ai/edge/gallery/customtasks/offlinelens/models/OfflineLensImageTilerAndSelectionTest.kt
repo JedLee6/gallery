@@ -18,6 +18,7 @@ package com.google.ai.edge.gallery.customtasks.offlinelens.models
 
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.data.ModelDownloadInfo
 import com.google.ai.edge.gallery.data.ModelType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -120,6 +121,13 @@ class OfflineLensImageTilerAndSelectionTest {
         declaredModelType = ModelType.TASK,
         supportImage = true,
       )
+    val voxNexus =
+      Model(
+        name = "VoxNexus-MT-0.6B (INT4)",
+        modelId = "csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int4",
+        declaredModelType = ModelType.TASK,
+        downloadInfo = ModelDownloadInfo(downloadFileName = "encoder.onnx"),
+      )
     val systemTts =
       Model(
         name = "Android System TTS",
@@ -143,6 +151,8 @@ class OfflineLensImageTilerAndSelectionTest {
     assertTrue(isPpOcrV6OnnxModel(ppOcrMedium))
 
     assertFalse(isOfflineLensOcrModel(gemma))
+    assertFalse(isOfflineLensOcrModel(voxNexus))
+    assertFalse(isPpOcrV6OnnxModel(voxNexus))
     assertFalse(isOfflineLensOcrModel(systemTts))
 
     assertTrue(isOfflineLensTtsModel(systemTts))

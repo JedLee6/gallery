@@ -70,6 +70,7 @@ import com.google.ai.edge.gallery.di.DefaultDispatcher
 import com.google.ai.edge.gallery.di.IoDispatcher
 import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.runtime.voxnexus.VoxNexusTranslationContext
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
 import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
@@ -1216,12 +1217,26 @@ constructor(
           text = sourceText,
           targetLanguage = targetLanguage,
         )
+      val forcedSourceTag =
+        _uiState.value.let { state ->
+          if (state.asrLanguageControlMode == AsrLanguageControlMode.FORCED_SINGLE) {
+            state.asrLanguageCode
+          } else {
+            null
+          }
+        }
       val completion = CompletableDeferred<String>()
       val rawBuilder = StringBuilder()
 
       model.runtimeHelper.runInference(
         model = model,
         input = prompt,
+        extraContext =
+          VoxNexusTranslationContext.create(
+            sourceText = sourceText,
+            targetLanguage = targetLanguage,
+            sourceLanguageTag = forcedSourceTag,
+          ),
         resultListener = { partialResult, done, _ ->
           if (partialResult.isNotEmpty()) {
             rawBuilder.append(partialResult)

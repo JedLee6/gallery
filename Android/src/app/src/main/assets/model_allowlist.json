@@ -385,6 +385,108 @@
       "learnMoreUrl": "https://huggingface.co/litert-community/Hy-MT3-1.8B"
     },
     {
+      "name": "VoxNexus-MT-0.6B (INT4)",
+      "modelId": "csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int4",
+      "modelFile": "encoder.onnx",
+      "description": "VoxNexus-MT 0.6B multilingual neural machine translation model (ONNX 4-bit quantized, WebGPU GPU/CPU, 512-token context) supporting 33 languages. Built by VoxNexus / sherpa-onnx (VoxNexus MT Community License 1.0 & Gemma Terms). Available in Live Translate, Audio Live Caption, Audio/Video Translate & Transcribe, and Offline Lens.",
+      "sizeInBytes": 843263,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "88a05164efafb619d328a4fd1e4f291060f08110",
+      "llmSupportImage": false,
+      "llmSupportAudio": false,
+      "extraDataFiles": [
+        {
+          "name": "VoxNexus-MT decoder (INT4)",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int4/resolve/88a05164efafb619d328a4fd1e4f291060f08110/decoder.onnx?download=true",
+          "downloadFileName": "decoder.onnx",
+          "sizeInBytes": 431829
+        },
+        {
+          "name": "VoxNexus-MT shared weights (INT4)",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int4/resolve/88a05164efafb619d328a4fd1e4f291060f08110/shared_weights.data?download=true",
+          "downloadFileName": "shared_weights.data",
+          "sizeInBytes": 468433584
+        },
+        {
+          "name": "VoxNexus-MT tokenizer",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int4/resolve/88a05164efafb619d328a4fd1e4f291060f08110/tokenizer.json?download=true",
+          "downloadFileName": "tokenizer.json",
+          "sizeInBytes": 15722628
+        },
+        {
+          "name": "VoxNexus-MT tokenizer config",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int4/resolve/88a05164efafb619d328a4fd1e4f291060f08110/tokenizer_config.json?download=true",
+          "downloadFileName": "tokenizer_config.json",
+          "sizeInBytes": 2025
+        }
+      ],
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 512,
+        "accelerators": "gpu,cpu"
+      },
+      "taskTypes": [
+        "llm_live_translate",
+        "llm_live_caption",
+        "llm_audio_transcribe_translation",
+        "llm_offline_lens"
+      ],
+      "learnMoreUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int4"
+    },
+    {
+      "name": "VoxNexus-MT-0.6B (INT8)",
+      "modelId": "csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int8",
+      "modelFile": "encoder.onnx",
+      "description": "VoxNexus-MT 0.6B multilingual neural machine translation model (ONNX 8-bit dynamic quantized, CPU, 512-token context) supporting 33 languages. Built by VoxNexus / sherpa-onnx (VoxNexus MT Community License 1.0 & Gemma Terms). Available in Live Translate, Audio Live Caption, Audio/Video Translate & Transcribe, and Offline Lens.",
+      "sizeInBytes": 1003672,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "7ca7c2fa49571a5846d28e1be4c757e6f44e8018",
+      "llmSupportImage": false,
+      "llmSupportAudio": false,
+      "extraDataFiles": [
+        {
+          "name": "VoxNexus-MT decoder (INT8)",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int8/resolve/7ca7c2fa49571a5846d28e1be4c757e6f44e8018/decoder.onnx?download=true",
+          "downloadFileName": "decoder.onnx",
+          "sizeInBytes": 495911
+        },
+        {
+          "name": "VoxNexus-MT shared weights (INT8)",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int8/resolve/7ca7c2fa49571a5846d28e1be4c757e6f44e8018/shared_weights.data?download=true",
+          "downloadFileName": "shared_weights.data",
+          "sizeInBytes": 780710983
+        },
+        {
+          "name": "VoxNexus-MT tokenizer",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int8/resolve/7ca7c2fa49571a5846d28e1be4c757e6f44e8018/tokenizer.json?download=true",
+          "downloadFileName": "tokenizer.json",
+          "sizeInBytes": 15722628
+        },
+        {
+          "name": "VoxNexus-MT tokenizer config",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int8/resolve/7ca7c2fa49571a5846d28e1be4c757e6f44e8018/tokenizer_config.json?download=true",
+          "downloadFileName": "tokenizer_config.json",
+          "sizeInBytes": 2025
+        }
+      ],
+      "defaultConfig": {
+        "topK": 1,
+        "topP": 1.0,
+        "temperature": 0.0,
+        "maxTokens": 512,
+        "accelerators": "cpu"
+      },
+      "taskTypes": [
+        "llm_live_translate",
+        "llm_live_caption",
+        "llm_audio_transcribe_translation",
+        "llm_offline_lens"
+      ],
+      "learnMoreUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int8"
+    },
+    {
       "name": "PaddleOCR-VL-1.6",
       "modelId": "litert-community/PaddleOCR-VL-1.6",
       "modelFile": "PaddleOCR-VL-1.6.litertlm",

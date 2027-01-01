@@ -72,6 +72,7 @@ import com.google.ai.edge.gallery.di.DefaultDispatcher
 import com.google.ai.edge.gallery.di.IoDispatcher
 import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.runtime.runtimeHelper
+import com.google.ai.edge.gallery.runtime.voxnexus.VoxNexusTranslationContext
 import com.google.ai.edge.gallery.services.asr.AsrEngineType
 import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import com.google.ai.edge.gallery.services.asr.AsrService
@@ -1197,6 +1198,12 @@ constructor(
         item.model.runtimeHelper.runInference(
           model = item.model,
           input = prompt,
+          extraContext =
+            VoxNexusTranslationContext.create(
+              sourceText = item.spokenText,
+              targetLanguage = item.direction.targetLanguage,
+              sourceLanguage = item.direction.sourceLanguage,
+            ),
           resultListener = { partialResult, done, _ ->
             if (sessionEpoch.get() != item.turnEpoch) {
               itemCompleted.complete(Unit)

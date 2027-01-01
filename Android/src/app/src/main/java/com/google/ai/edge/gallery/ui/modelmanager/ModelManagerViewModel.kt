@@ -2588,7 +2588,10 @@ constructor(
                   )
                 )
                 _uiState.update {
-                  it.copy(loadingModelAllowlistError = "Failed to load model list")
+                  it.copy(
+                    loadingModelAllowlist = false,
+                    loadingModelAllowlistError = "Failed to load model list",
+                  )
                 }
                 return@launch
               }
@@ -2651,7 +2654,12 @@ constructor(
                   }
                 }
 
-                val model = allowedModel.toModel(soc = effectiveSoc) ?: continue
+                val model =
+                  runCatching { allowedModel.toModel(soc = effectiveSoc) }
+                    .onFailure { err ->
+                      Log.e(TAG, "Skipping invalid model allowlist entry '${allowedModel.name}'", err)
+                    }
+                    .getOrNull() ?: continue
 
                 if (model.isSupplementary) {
                   if (!shouldIncludeSupplementaryAllowlistModel(model)) {
@@ -2802,6 +2810,23 @@ constructor(
               throw e
             } catch (e: Exception) {
               Log.e(TAG, "Failed to load model allowlist", e)
+              val fallbackSavedModels = runCatching { readSavedLastMainModels() }.getOrDefault(emptyMap())
+              val recoveredState = runCatching {
+                processTasks()
+                createUiState(savedLastMainModels = fallbackSavedModels)
+                  .copy(
+                    loadingModelAllowlist = false,
+                    tasks = getActiveCustomTasks().map { it.task },
+                    tasksByCategory = groupTasksByCategory(),
+                  )
+              }.getOrNull()
+              _uiState.update { current ->
+                (recoveredState ?: current).copy(
+                  loadingModelAllowlist = false,
+                  loadingModelAllowlistError =
+                    current.loadingModelAllowlistError.ifEmpty { "Failed to load model list" },
+                )
+              }
             }
           }
         }

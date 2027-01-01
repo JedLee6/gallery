@@ -33,22 +33,22 @@ private const val TAG = "AGModelAllowlist"
 fun getBaseFileName(path: String): String = path.substringAfterLast('/')
 
 data class DefaultConfig(
-  @SerializedName("topK") val topK: Int?,
-  @SerializedName("topP") val topP: Float?,
-  @SerializedName("temperature") val temperature: Float?,
-  @SerializedName("accelerators") val accelerators: String?,
-  @SerializedName("visionAccelerator") val visionAccelerator: String?,
+  @SerializedName("topK") val topK: Int? = null,
+  @SerializedName("topP") val topP: Float? = null,
+  @SerializedName("temperature") val temperature: Float? = null,
+  @SerializedName("accelerators") val accelerators: String? = null,
+  @SerializedName("visionAccelerator") val visionAccelerator: String? = null,
   @SerializedName("audioAccelerator") val audioAccelerator: String? = null,
-  @SerializedName("maxContextLength") val maxContextLength: Int?,
-  @SerializedName("maxTokens") val maxTokens: Int?,
+  @SerializedName("maxContextLength") val maxContextLength: Int? = null,
+  @SerializedName("maxTokens") val maxTokens: Int? = null,
 )
 
 /** A model file on HF for a specific SOC. */
 data class SocModelFile(
-  @SerializedName("modelFile") val modelFile: String?,
-  @SerializedName("url") val url: String?,
-  @SerializedName("commitHash") val commitHash: String?,
-  @SerializedName("sizeInBytes") val sizeInBytes: Long?,
+  @SerializedName("modelFile") val modelFile: String? = null,
+  @SerializedName("url") val url: String? = null,
+  @SerializedName("commitHash") val commitHash: String? = null,
+  @SerializedName("sizeInBytes") val sizeInBytes: Long? = null,
 )
 
 /**
@@ -87,12 +87,12 @@ data class AllowedAsrConfig(@SerializedName("languages") val languages: List<Str
 /** A model in the model allowlist. */
 @Suppress("AvoidNullableCollections")
 data class AllowedModel(
-  val name: String,
-  val modelId: String,
-  val modelFile: String,
-  val commitHash: String,
-  val description: String,
-  val sizeInBytes: Long,
+  val name: String = "",
+  val modelId: String = "",
+  val modelFile: String = "",
+  val commitHash: String = "",
+  val description: String = "",
+  val sizeInBytes: Long = 0L,
   val defaultConfig: DefaultConfig? = null,
   val taskTypes: List<String>? = null,
   val disabled: Boolean? = null,
@@ -295,11 +295,12 @@ data class AllowedModel(
         sizeInBytes = sizeInBytes,
         downloadFileName = downloadedFileName,
         version = version,
-        extraDataFiles = extraDataFiles ?: emptyList(),
+        extraDataFiles = (extraDataFiles ?: emptyList()).filterNotNull().map { it.sanitized() },
         localModelFilePathOverride = localModelFilePathOverride ?: "",
         updatableModelFiles =
-          updatableModelFiles?.map { it.copy(fileName = getBaseFileName(it.fileName)) }
-            ?: emptyList(),
+          (updatableModelFiles ?: emptyList())
+            .filterNotNull()
+            .map { file -> file.sanitized().let { it.copy(fileName = getBaseFileName(it.fileName)) } },
         updateInfo = updateInfo ?: "",
       )
     val llmProfile =
@@ -317,10 +318,15 @@ data class AllowedModel(
       }
     val ttsProfile =
       if (effectiveModelType == ModelType.TTS && ttsConfig != null) {
+        @Suppress("USELESS_ELVIS")
+        val rawVoices: List<AllowedTtsVoice> = ttsConfig.voices ?: emptyList()
+        @Suppress("USELESS_ELVIS")
+        val rawLanguages: List<String> = ttsConfig.languages ?: emptyList()
         TtsProfile(
-          engineModelId = ttsConfig.engineModelId,
+          engineModelId = @Suppress("USELESS_ELVIS") (ttsConfig.engineModelId ?: ""),
           voices =
-            ttsConfig.voices
+            rawVoices
+              .filterNotNull()
               .filter { it.id.isNotBlank() }
               .map {
                 TtsVoice(
@@ -330,7 +336,7 @@ data class AllowedModel(
                 )
               },
           defaultVoiceId = ttsConfig.defaultVoice,
-          languages = ttsConfig.languages,
+          languages = rawLanguages.filterNotNull(),
         )
       } else {
         null

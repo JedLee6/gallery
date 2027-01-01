@@ -23,19 +23,37 @@ import com.google.gson.annotations.SerializedName
 /**
  * Represents metadata about an additional or supplementary data file that must be downloaded
  * alongside the main model.
+ *
+ * All properties have defaults so that Gson uses the generated no-arg constructor and preserves
+ * defaults (e.g. an empty [targetTaskTypes] list) when optional fields are omitted in JSON.
  */
 data class ModelDataFile(
   /** The user-facing name of the data file. */
-  val name: String,
+  val name: String = "",
   /** The URL to download the data file from. */
-  val url: String,
+  val url: String = "",
   /** The name of the downloaded data file. */
-  val downloadFileName: String,
+  val downloadFileName: String = "",
   /** The size of the data file in bytes. */
-  val sizeInBytes: Long,
+  val sizeInBytes: Long = 0L,
   /** The task types this data file is targeted for. */
   val targetTaskTypes: List<String> = emptyList(),
 ) {
+  /** Returns a copy whose fields are guaranteed non-null even if Gson deserialized explicit JSON nulls. */
+  @Suppress("USELESS_ELVIS")
+  fun sanitized(): ModelDataFile {
+    val safeName = name ?: ""
+    val safeUrl = url ?: ""
+    val safeFileName = downloadFileName ?: ""
+    val safeTargetTaskTypes = (targetTaskTypes ?: emptyList()).filterNotNull()
+    return ModelDataFile(
+      name = safeName,
+      url = safeUrl,
+      downloadFileName = safeFileName,
+      sizeInBytes = sizeInBytes,
+      targetTaskTypes = safeTargetTaskTypes,
+    )
+  }
   /**
    * The user-facing label for this optional component with capitalized first letter (e.g. "Sample
    * images").
@@ -65,18 +83,27 @@ data class ModelDataFile(
    * Returns whether this data file targets the given task id. If [targetTaskTypes] is empty, it
    * targets all tasks.
    */
+  @Suppress("USELESS_ELVIS")
   fun isTargeted(taskId: String? = null): Boolean {
-    if (targetTaskTypes.isEmpty()) {
+    val safeTargetTaskTypes: List<String>? = targetTaskTypes
+    if (safeTargetTaskTypes.isNullOrEmpty()) {
       return true
     }
     if (taskId == null) {
       return false
     }
-    return targetTaskTypes.contains(taskId)
+    return safeTargetTaskTypes.contains(taskId)
   }
 }
 
 data class ModelFile(
-  @SerializedName("fileName") val fileName: String,
-  @SerializedName("commitHash") val commitHash: String,
-)
+  @SerializedName("fileName") val fileName: String = "",
+  @SerializedName("commitHash") val commitHash: String = "",
+) {
+  @Suppress("USELESS_ELVIS")
+  fun sanitized(): ModelFile =
+    ModelFile(
+      fileName = fileName ?: "",
+      commitHash = commitHash ?: "",
+    )
+}
