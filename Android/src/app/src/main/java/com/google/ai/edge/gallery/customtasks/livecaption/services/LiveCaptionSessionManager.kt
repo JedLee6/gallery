@@ -37,6 +37,9 @@ import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiSt
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVoiceClipRecorder
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.DispatchedStripResult
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveClauseCommitTrigger
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveClausePacingTracker
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.splitConfirmedAndInterim
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
@@ -131,6 +134,12 @@ constructor(
   private val utteranceGroupCounter = AtomicLong(1L)
   @Volatile private var activeUtteranceGroupId: Long = 1L
   private val activeSegmentDispatchedWords = AtomicInteger(0)
+  @Volatile private var activeSegmentDispatchedPrefix: String = ""
+  @Volatile private var lastRawCumulativeText: String = ""
+  @Volatile private var lastRawConfirmedText: String = ""
+  @Volatile private var lastRawInterimText: String = ""
+  private val clausePacingTracker = LiveClausePacingTracker()
+  private val pacingLock = Any()
 
   internal val sessionSaveMutex = Mutex()
   internal val deletedSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -419,7 +428,14 @@ constructor(
     transcriptTracker.resetForNewSegment()
     silenceEndpointDetector.reset()
     audioClipRecorder.reset()
-    activeSegmentDispatchedWords.set(0)
+    synchronized(pacingLock) {
+      activeSegmentDispatchedWords.set(0)
+      activeSegmentDispatchedPrefix = ""
+      lastRawCumulativeText = ""
+      lastRawConfirmedText = ""
+      lastRawInterimText = ""
+      clausePacingTracker.reset()
+    }
     pendingAudioByEntryId.clear()
     currentSessionIdInternal = UUID.randomUUID().toString()
     currentSessionStartTimestampMs = System.currentTimeMillis()
@@ -600,7 +616,14 @@ constructor(
       val service = activeAsrService ?: prepareSelectedAsrService().first ?: break
       val controller = captureController ?: break
       transcriptTracker.resetForNewSegment()
-      activeSegmentDispatchedWords.set(0)
+      synchronized(pacingLock) {
+        activeSegmentDispatchedWords.set(0)
+        activeSegmentDispatchedPrefix = ""
+        lastRawCumulativeText = ""
+        lastRawConfirmedText = ""
+        lastRawInterimText = ""
+        clausePacingTracker.reset()
+      }
       silenceEndpointDetector.reset()
       var sessionFailedFatal = false
 
@@ -687,49 +710,80 @@ constructor(
         ignoredPrefix = "",
       )
 
-    var stripped =
-      LiveTranslateSentenceStreamer.stripDispatchedWords(
-        fullText = cleanCumulative,
-        confirmedText = confirmed,
-        interimText = interim,
-        dispatchedWordCount = activeSegmentDispatchedWords.get(),
-      )
+    val nowMs = SystemClock.elapsedRealtime()
+    val completedSentences: List<String>
+    val stripped: DispatchedStripResult
+    synchronized(pacingLock) {
+      lastRawCumulativeText = cleanCumulative
+      lastRawConfirmedText = confirmed
+      lastRawInterimText = interim
 
-    val completedSentences =
-      LiveTranslateSentenceStreamer.extractCompletedSentences(
-        remainingConfirmedText = stripped.remainingConfirmedText,
-        remainingFullText = stripped.remainingFullText,
+      var currentStrip =
+        LiveTranslateSentenceStreamer.stripDispatchedPrefix(
+          fullText = cleanCumulative,
+          confirmedText = confirmed,
+          interimText = interim,
+          dispatchedPrefixText = activeSegmentDispatchedPrefix,
+          dispatchedWordCount = activeSegmentDispatchedWords.get(),
+        )
+
+      completedSentences =
+        LiveTranslateSentenceStreamer.extractCompletedSentences(
+          remainingConfirmedText = currentStrip.remainingConfirmedText,
+          remainingFullText = currentStrip.remainingFullText,
+        )
+      if (completedSentences.isNotEmpty()) {
+        for (sentence in completedSentences) {
+          activeSegmentDispatchedWords.addAndGet(LiveTranslateSentenceStreamer.countWords(sentence))
+          activeSegmentDispatchedPrefix =
+            LiveTranslateSentenceStreamer.joinClauses(listOf(activeSegmentDispatchedPrefix, sentence))
+        }
+        currentStrip =
+          LiveTranslateSentenceStreamer.stripDispatchedPrefix(
+            fullText = cleanCumulative,
+            confirmedText = confirmed,
+            interimText = interim,
+            dispatchedPrefixText = activeSegmentDispatchedPrefix,
+            dispatchedWordCount = activeSegmentDispatchedWords.get(),
+          )
+        clausePacingTracker.onImmediateClausesCommitted(
+          remainingAfterCommit = currentStrip.remainingFullText,
+          nowMs = nowMs,
+        )
+      }
+      clausePacingTracker.onPendingTranscriptChanged(
+        remainingFullText = currentStrip.remainingFullText,
+        nowMs = nowMs,
       )
+      stripped = currentStrip
+    }
+
+    val groupId = activeUtteranceGroupId
     if (completedSentences.isNotEmpty()) {
-      val groupId = activeUtteranceGroupId
       for (sentence in completedSentences) {
         val sentenceAudio = audioClipRecorder.consumeUtterance()
-        activeSegmentDispatchedWords.addAndGet(LiveTranslateSentenceStreamer.countWords(sentence))
         commitCaptionSegment(
           sourceText = sentence,
           audioPcm16 = sentenceAudio,
           utteranceGroupId = groupId,
         )
       }
-      stripped =
-        LiveTranslateSentenceStreamer.stripDispatchedWords(
-          fullText = cleanCumulative,
-          confirmedText = confirmed,
-          interimText = interim,
-          dispatchedWordCount = activeSegmentDispatchedWords.get(),
-        )
     }
 
     val remainingFull = stripped.remainingFullText
-    val nowMs = SystemClock.elapsedRealtime()
+    val hasGroupEntries = _uiState.value.entries.any { it.utteranceGroupId == groupId }
     val changed =
-      if (remainingFull.isNotBlank()) {
-        silenceEndpointDetector.onUserTranscriptUpdated(remainingFull, nowMs)
-      } else {
-        silenceEndpointDetector.reset()
-        false
+      when {
+        remainingFull.isNotBlank() ->
+          silenceEndpointDetector.onUserTranscriptUpdated(remainingFull, nowMs)
+        completedSentences.isNotEmpty() || hasGroupEntries ->
+          silenceEndpointDetector.onUserTranscriptUpdated(cleanCumulative, nowMs)
+        else -> {
+          silenceEndpointDetector.reset()
+          false
+        }
       }
-    if (changed && remainingFull.isNotBlank()) {
+    if (changed && (remainingFull.isNotBlank() || completedSentences.isNotEmpty())) {
       audioClipRecorder.markSpeechActivity()
     }
     val endpointStatus =
@@ -748,7 +802,7 @@ constructor(
       )
     }
 
-    if (remainingFull.isNotBlank()) {
+    if (remainingFull.isNotBlank() || hasGroupEntries || completedSentences.isNotEmpty()) {
       if (changed || pauseFlushJob?.isActive != true) {
         scheduleSilenceCountdown(epoch)
       }
@@ -768,8 +822,11 @@ constructor(
         ) {
           val nowMs = SystemClock.elapsedRealtime()
           val state = _uiState.value
-          val hasPending = state.liveOriginalText.isNotBlank()
-          if (!hasPending) {
+          val hasPendingText = state.liveOriginalText.isNotBlank()
+          val groupId = state.activeUtteranceGroupId
+          val hasGroupEntries = state.entries.any { it.utteranceGroupId == groupId }
+          val hasPendingWork = hasPendingText || hasGroupEntries
+          if (!hasPendingWork) {
             if (state.silenceEndpointStatus.phase != com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase.NONE) {
               _uiState.update { it.copy(silenceEndpointStatus = SilenceEndpointStatus()) }
             }
@@ -781,9 +838,91 @@ constructor(
             hasPendingTranscript = true,
             nowMs = nowMs,
           )
+
+          if (hasPendingText) {
+            var forcedToCommit: Pair<LiveClauseCommitTrigger, List<String>>? = null
+            var updatedStrip: DispatchedStripResult? = null
+            synchronized(pacingLock) {
+              val rawFull = lastRawCumulativeText.ifBlank { state.liveOriginalText }
+              if (rawFull.isNotBlank()) {
+                val rawConfirmed =
+                  if (lastRawCumulativeText.isNotBlank()) lastRawConfirmedText
+                  else state.liveConfirmedText
+                val rawInterim =
+                  if (lastRawCumulativeText.isNotBlank()) lastRawInterimText
+                  else state.liveInterimText
+                val currentStrip =
+                  LiveTranslateSentenceStreamer.stripDispatchedPrefix(
+                    fullText = rawFull,
+                    confirmedText = rawConfirmed,
+                    interimText = rawInterim,
+                    dispatchedPrefixText = activeSegmentDispatchedPrefix,
+                    dispatchedWordCount = activeSegmentDispatchedWords.get(),
+                  )
+                val quietDurationMs = silenceEndpointDetector.quietDurationMs(nowMs)
+                val forced =
+                  clausePacingTracker.evaluateForcedCommit(
+                    remainingConfirmedText = currentStrip.remainingConfirmedText,
+                    remainingFullText = currentStrip.remainingFullText,
+                    quietDurationMs = quietDurationMs,
+                    lastSpeechActivityMs = nowMs - quietDurationMs,
+                    isFinalizingAsr = false,
+                    nowMs = nowMs,
+                  )
+                if (forced != null) {
+                  forcedToCommit = forced
+                  for (clause in forced.second) {
+                    activeSegmentDispatchedWords.addAndGet(
+                      LiveTranslateSentenceStreamer.countWords(clause)
+                    )
+                    activeSegmentDispatchedPrefix =
+                      LiveTranslateSentenceStreamer.joinClauses(
+                        listOf(activeSegmentDispatchedPrefix, clause)
+                      )
+                  }
+                  val nextStrip =
+                    LiveTranslateSentenceStreamer.stripDispatchedPrefix(
+                      fullText = rawFull,
+                      confirmedText = rawConfirmed,
+                      interimText = rawInterim,
+                      dispatchedPrefixText = activeSegmentDispatchedPrefix,
+                      dispatchedWordCount = activeSegmentDispatchedWords.get(),
+                    )
+                  clausePacingTracker.onImmediateClausesCommitted(
+                    remainingAfterCommit = nextStrip.remainingFullText,
+                    nowMs = nowMs,
+                  )
+                  updatedStrip = nextStrip
+                }
+              }
+            }
+
+            forcedToCommit?.let { (_, forcedClauses) ->
+              for (clause in forcedClauses) {
+                val clauseAudio = audioClipRecorder.consumeUtterance()
+                commitCaptionSegment(
+                  sourceText = clause,
+                  audioPcm16 = clauseAudio,
+                  utteranceGroupId = groupId,
+                )
+              }
+              updatedStrip?.let { next ->
+                _uiState.update {
+                  it.copy(
+                    liveOriginalText = next.remainingFullText,
+                    liveConfirmedText = next.remainingConfirmedText,
+                    liveInterimText = next.remainingInterimText,
+                  )
+                }
+              }
+            }
+          }
+
+          val currentState = _uiState.value
+          val stillHasPendingText = currentState.liveOriginalText.isNotBlank()
           val status =
             silenceEndpointDetector.status(
-              hasPendingTranscript = true,
+              hasPendingTranscript = stillHasPendingText,
               isFinalizingAsr = false,
               nowMs = nowMs,
             )
@@ -792,14 +931,23 @@ constructor(
           }
           val remainingMs = silenceEndpointDetector.remainingDelayMs(nowMs)
           if (remainingMs <= 0L) break
-          delay(remainingMs.coerceAtMost(SILENCE_TICK_INTERVAL_MS))
+          val clauseWakeMs =
+            if (stillHasPendingText) {
+              clausePacingTracker.nextWakeDelayMs(nowMs).let {
+                if (it <= 0L) SILENCE_TICK_INTERVAL_MS else it
+              }
+            } else {
+              SILENCE_TICK_INTERVAL_MS
+            }
+          delay(minOf(remainingMs, clauseWakeMs, SILENCE_TICK_INTERVAL_MS))
         }
         val state = _uiState.value
+        val hasGroupEntries = state.entries.any { it.utteranceGroupId == state.activeUtteranceGroupId }
         if (
           sessionEpoch.get() == epoch &&
             state.phase == LiveCaptionPhase.CAPTURING &&
             !state.isPaused &&
-            state.liveOriginalText.isNotBlank()
+            (state.liveOriginalText.isNotBlank() || hasGroupEntries)
         ) {
           flushPendingLiveTail()
         }
@@ -814,6 +962,14 @@ constructor(
     val nextGroupId =
       if (tail.isNotEmpty() || hadGroupEntries) allocateNextUtteranceGroup()
       else finishingGroupId
+    synchronized(pacingLock) {
+      clausePacingTracker.reset()
+      if (tail.isNotEmpty()) {
+        activeSegmentDispatchedWords.addAndGet(LiveTranslateSentenceStreamer.countWords(tail))
+        activeSegmentDispatchedPrefix =
+          LiveTranslateSentenceStreamer.joinClauses(listOf(activeSegmentDispatchedPrefix, tail))
+      }
+    }
     silenceEndpointDetector.reset()
     _uiState.update {
       it.copy(
@@ -825,7 +981,6 @@ constructor(
       )
     }
     if (tail.isNotEmpty()) {
-      activeSegmentDispatchedWords.addAndGet(LiveTranslateSentenceStreamer.countWords(tail))
       val tailAudio = audioClipRecorder.consumeUtterance()
       commitCaptionSegment(
         sourceText = tail,

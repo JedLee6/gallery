@@ -48,11 +48,13 @@ import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livecaption.models.FloatingWindowBounds
 import com.google.ai.edge.gallery.customtasks.livecaption.models.FloatingWindowBoundsCalculator
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionDisplayMode
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionEntry
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionFontSize
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiState
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
 import com.google.ai.edge.gallery.customtasks.livechat.views.formatSilenceCountdownSeconds
 import com.google.ai.edge.gallery.customtasks.livechat.views.resolveStreamingEndpointPhase
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toEnglishName
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -420,7 +422,8 @@ class LiveCaptionFloatingWindowController(
     splitDividerView?.visibility =
       if (state.displayMode == LiveCaptionDisplayMode.BILINGUAL) View.VISIBLE else View.GONE
 
-    val recentEntries = state.entries.takeLast(RECENT_ENTRIES_IN_OVERLAY)
+    val groupedRecentCards =
+      rememberGroupedOverlayEntries(state.entries)
     val confirmedTail = state.liveConfirmedText.trim()
     val interimTail =
       when {
@@ -439,18 +442,49 @@ class LiveCaptionFloatingWindowController(
       )
 
     val origBuilder = SpannableStringBuilder()
-    for (entry in recentEntries) {
-      if (entry.sourceText.isBlank()) continue
+    var lastCardContinuesActive = false
+    groupedRecentCards.forEachIndexed { index, group ->
+      val joinedSource =
+        LiveTranslateSentenceStreamer.joinClauses(group.map { it.sourceText })
+      if (joinedSource.isBlank()) return@forEachIndexed
       if (origBuilder.isNotEmpty()) origBuilder.append('\n')
-      origBuilder.append(entry.sourceText.trim())
+      origBuilder.append(joinedSource)
+      if (
+        index == groupedRecentCards.lastIndex &&
+          state.activeUtteranceGroupId > 0L &&
+          group.first().utteranceGroupId == state.activeUtteranceGroupId
+      ) {
+        lastCardContinuesActive = true
+      }
     }
     if (confirmedTail.isNotEmpty()) {
-      if (origBuilder.isNotEmpty()) origBuilder.append('\n')
-      origBuilder.append(confirmedTail)
+      if (origBuilder.isNotEmpty()) {
+        if (lastCardContinuesActive) {
+          val joinedWithPrev =
+            LiveTranslateSentenceStreamer.joinClauses(listOf(origBuilder.toString(), confirmedTail))
+          origBuilder.clear()
+          origBuilder.append(joinedWithPrev)
+        } else {
+          origBuilder.append('\n')
+          origBuilder.append(confirmedTail)
+        }
+      } else {
+        origBuilder.append(confirmedTail)
+      }
     }
     if (interimTail.isNotEmpty()) {
       if (origBuilder.isNotEmpty()) {
-        origBuilder.append(if (confirmedTail.isNotEmpty()) " " else "\n")
+        val prevText = origBuilder.toString()
+        val needsBreak = confirmedTail.isEmpty() && !lastCardContinuesActive
+        if (needsBreak) {
+          origBuilder.append('\n')
+        } else {
+          val joinedPreview =
+            LiveTranslateSentenceStreamer.joinClauses(listOf(prevText, interimTail))
+          if (joinedPreview.length > prevText.length + interimTail.length) {
+            origBuilder.append(' ')
+          }
+        }
       }
       val start = origBuilder.length
       origBuilder.append(interimTail)
@@ -539,15 +573,16 @@ class LiveCaptionFloatingWindowController(
 
     val transBuilder = SpannableStringBuilder()
     var anyTranslating = false
-    for (entry in recentEntries) {
-      val tx = entry.translatedText.trim()
-      if (tx.isNotEmpty()) {
+    for (group in groupedRecentCards) {
+      val joinedTx =
+        LiveTranslateSentenceStreamer.joinClauses(
+          group.mapNotNull { it.translatedText.trim().takeIf { txt -> txt.isNotEmpty() } }
+        )
+      if (joinedTx.isNotEmpty()) {
         if (transBuilder.isNotEmpty()) transBuilder.append('\n')
-        transBuilder.append(tx)
-        if (entry.isTranslating) {
-          anyTranslating = true
-        }
-      } else if (entry.isTranslating) {
+        transBuilder.append(joinedTx)
+      }
+      if (group.any { it.isTranslating }) {
         anyTranslating = true
       }
     }
@@ -934,5 +969,26 @@ class LiveCaptionFloatingWindowController(
       canvas.drawLine(w - 11f * d, h, w, h - 11f * d, paint)
       canvas.drawLine(w - 5f * d, h, w, h - 5f * d, paint)
     }
+  }
+
+  private fun rememberGroupedOverlayEntries(
+    entries: List<LiveCaptionEntry>,
+  ): List<List<LiveCaptionEntry>> {
+    val tail = entries.takeLast(RECENT_ENTRIES_IN_OVERLAY * 3)
+    if (tail.isEmpty()) return emptyList()
+    val grouped = mutableListOf<MutableList<LiveCaptionEntry>>()
+    for (entry in tail) {
+      val prev = grouped.lastOrNull()
+      val canJoin =
+        prev != null &&
+          entry.utteranceGroupId > 0L &&
+          prev.first().utteranceGroupId == entry.utteranceGroupId
+      if (canJoin) {
+        prev!!.add(entry)
+      } else {
+        grouped.add(mutableListOf(entry))
+      }
+    }
+    return grouped.takeLast(RECENT_ENTRIES_IN_OVERLAY)
   }
 }

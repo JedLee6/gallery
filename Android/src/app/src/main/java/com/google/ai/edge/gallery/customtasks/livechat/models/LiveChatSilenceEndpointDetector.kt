@@ -148,6 +148,14 @@ internal class LiveChatSilenceEndpointDetector(
     }
   }
 
+  /** Milliseconds elapsed since the last vocal energy or transcript activity, or `0` if idle. */
+  fun quietDurationMs(nowMs: Long): Long {
+    synchronized(lock) {
+      if (lastSpeechActivityMs <= 0L) return 0L
+      return (nowMs - lastSpeechActivityMs).coerceAtLeast(0L)
+    }
+  }
+
   /**
    * Computes the current [SilenceEndpointStatus] for UI display:
    * - [LiveSpeechEndpointUiPhase.NONE] when no draft transcript exists.

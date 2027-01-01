@@ -221,4 +221,23 @@ class LiveChatSilenceEndpointDetectorTest {
     assertEquals(1_250L, detector.remainingDelayMs(nowMs = 1_500L))
     assertEquals(0L, detector.remainingDelayMs(nowMs = 2_750L))
   }
+
+  @Test
+  fun quietDurationMs_tracksTimeSinceLastSpeechActivityCleanly() {
+    val detector = LiveChatSilenceEndpointDetector(silenceThresholdMs = 1_250L)
+
+    assertEquals(0L, detector.quietDurationMs(nowMs = 5_000L))
+
+    assertTrue(detector.onUserTranscriptUpdated("speaking now", nowMs = 10_000L))
+    assertEquals(0L, detector.quietDurationMs(nowMs = 10_000L))
+    assertEquals(450L, detector.quietDurationMs(nowMs = 10_450L))
+
+    // New speech resets quiet duration back to zero.
+    assertTrue(detector.onUserTranscriptUpdated("speaking now again", nowMs = 10_500L))
+    assertEquals(0L, detector.quietDurationMs(nowMs = 10_500L))
+    assertEquals(250L, detector.quietDurationMs(nowMs = 10_750L))
+
+    detector.reset()
+    assertEquals(0L, detector.quietDurationMs(nowMs = 11_000L))
+  }
 }

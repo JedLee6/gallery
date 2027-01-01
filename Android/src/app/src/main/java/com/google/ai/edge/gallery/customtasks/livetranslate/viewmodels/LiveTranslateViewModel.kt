@@ -29,11 +29,13 @@ import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatAudioSes
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
 import com.google.ai.edge.gallery.customtasks.livechat.services.POST_TTS_ECHO_TAIL_MS
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveClausePacingTracker
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateHistoryEntry
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateMode
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePreferencesStore
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSpeakerSide
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTtsGroupTracker
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTurn
@@ -190,6 +192,13 @@ constructor(
   @Volatile internal var activeTtsCaptureSessionId: String? = null
   @Volatile internal var activeTtsCaptureTurnId: String? = null
   @Volatile internal var dispatchedUtteranceWordCount: Int = 0
+  @Volatile internal var dispatchedUtterancePrefix: String = ""
+  @Volatile internal var latestFullTranscriptForPacing: String = ""
+  @Volatile internal var latestConfirmedTranscriptForPacing: String = ""
+  @Volatile internal var latestInterimTranscriptForPacing: String = ""
+  internal val clausePacingTracker = LiveClausePacingTracker()
+  internal val activeDirectionByUtteranceGroupId =
+    java.util.concurrent.ConcurrentHashMap<Long, ResolvedTranslationDirection>()
   internal val utteranceGroupCounter = AtomicLong(1L)
   @Volatile internal var currentActiveUtteranceGroupId: Long = 1L
   internal val ttsGroupTracker = LiveTranslateTtsGroupTracker()
@@ -748,16 +757,23 @@ constructor(
       val nextGroupId = allocateNextUtteranceGroup()
       _uiState.update { it.copy(activeUtteranceGroupId = nextGroupId) }
 
-      val currentDispatched = dispatchedUtteranceWordCount
+      val currentDispatchedWords = dispatchedUtteranceWordCount
+      val currentDispatchedPrefix = dispatchedUtterancePrefix
       dispatchedUtteranceWordCount = 0
+      dispatchedUtterancePrefix = ""
+      latestFullTranscriptForPacing = ""
+      latestConfirmedTranscriptForPacing = ""
+      latestInterimTranscriptForPacing = ""
+      clausePacingTracker.reset()
       val hadStreamingTurns = ttsGroupTracker.hasTurns(submittedGroupId)
       val tailText =
-        com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
-          .stripDispatchedWords(
+        LiveTranslateSentenceStreamer
+          .stripDispatchedPrefix(
             fullText = trimmed,
             confirmedText = "",
             interimText = trimmed,
-            dispatchedWordCount = currentDispatched,
+            dispatchedPrefixText = currentDispatchedPrefix,
+            dispatchedWordCount = currentDispatchedWords,
           )
           .remainingFullText
           .trim()
@@ -964,13 +980,27 @@ constructor(
 
     val direction =
       turnDirectionMutex.withLock {
-        resolveHybridTurnDirection(
-          utterance = cleanSpoken,
-          state = state,
-          asrDetectedLanguageCode = detectedLanguageCode,
-          asrDetectedConfidence = detectedLanguageConfidence,
-          isCarriedOverAsrLanguage = isCarriedOverAsrLanguage,
-        ).also { lastSpeakerSide = it.speakerSide }
+        val existingGroupDirection = activeDirectionByUtteranceGroupId[utteranceGroupId]
+        if (existingGroupDirection != null) {
+          existingGroupDirection.also { lastSpeakerSide = it.speakerSide }
+        } else {
+          resolveHybridTurnDirection(
+            utterance = cleanSpoken,
+            state = state,
+            asrDetectedLanguageCode = detectedLanguageCode,
+            asrDetectedConfidence = detectedLanguageConfidence,
+            isCarriedOverAsrLanguage = isCarriedOverAsrLanguage,
+          ).also { resolved ->
+            activeDirectionByUtteranceGroupId[utteranceGroupId] = resolved
+            if (activeDirectionByUtteranceGroupId.size > 64) {
+              val cutoff = utteranceGroupId - 16
+              activeDirectionByUtteranceGroupId.keys.filter { it < cutoff }.forEach {
+                activeDirectionByUtteranceGroupId.remove(it)
+              }
+            }
+            lastSpeakerSide = resolved.speakerSide
+          }
+        }
       }
 
     val turnId = UUID.randomUUID().toString()

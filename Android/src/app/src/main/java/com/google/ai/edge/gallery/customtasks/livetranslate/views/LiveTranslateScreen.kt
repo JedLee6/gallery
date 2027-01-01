@@ -1373,7 +1373,9 @@ private fun LiveTranslateUtteranceCard(
         if (confirmedLive.isNotEmpty()) add(confirmedLive)
       }
     }
-  val finishedSourceText = finishedParts.joinToString(" ")
+  val finishedSourceText =
+    com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+      .joinClauses(finishedParts)
   val interimSourceText =
     if (card.isLiveActive) {
       when {
@@ -1420,9 +1422,10 @@ private fun LiveTranslateUtteranceCard(
 
   val combinedTranslation =
     remember(card.turns) {
-      card.turns
-        .mapNotNull { it.translatedText.trim().takeIf { txt -> txt.isNotEmpty() } }
-        .joinToString(" ")
+      com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+        .joinClauses(
+          card.turns.mapNotNull { it.translatedText.trim().takeIf { txt -> txt.isNotEmpty() } }
+        )
     }
   val hasAnyTranslationOrTranslating =
     card.turns.any { it.translatedText.isNotBlank() || it.isTranslating }

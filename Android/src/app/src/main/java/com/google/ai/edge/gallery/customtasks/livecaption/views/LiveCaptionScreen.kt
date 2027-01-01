@@ -127,6 +127,7 @@ import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiSt
 import com.google.ai.edge.gallery.customtasks.livecaption.services.LiveCaptionForegroundService
 import com.google.ai.edge.gallery.customtasks.livecaption.viewmodels.LiveCaptionViewModel
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
 import com.google.ai.edge.gallery.customtasks.livechat.views.SelectableOrStreamingText
 import com.google.ai.edge.gallery.customtasks.livechat.views.appendLiveLoadingSpinner
 import com.google.ai.edge.gallery.customtasks.livechat.views.appendLiveSpeechEndpointIndicator
@@ -1132,7 +1133,7 @@ private fun LiveCaptionUtteranceCard(
         if (confirmedLive.isNotEmpty()) add(confirmedLive)
       }
     }
-  val confirmedText = confirmedParts.joinToString(" ")
+  val confirmedText = LiveTranslateSentenceStreamer.joinClauses(confirmedParts)
   val interimText =
     if (card.isLiveActive) {
       when {
@@ -1192,9 +1193,9 @@ private fun LiveCaptionUtteranceCard(
 
   val combinedTranslation =
     remember(card.entries) {
-      card.entries
-        .mapNotNull { it.translatedText.trim().takeIf { tx -> tx.isNotEmpty() } }
-        .joinToString(" ")
+      LiveTranslateSentenceStreamer.joinClauses(
+        card.entries.mapNotNull { it.translatedText.trim().takeIf { tx -> tx.isNotEmpty() } }
+      )
     }
   val isCardTranslating = card.entries.any { it.isTranslating }
   val showTranslationLoading =
