@@ -2620,7 +2620,7 @@
   <string name="tts_feature_input_label" translatable="true" description="Label on text input box for generating speech. [CHAR_LIMIT=30]">Text to speak</string>
   <string name="tts_feature_input_placeholder" translatable="true" description="Placeholder hint inside text input box. [CHAR_LIMIT=90]">Type or paste the text you want converted to speech audio…</string>
   <string name="tts_feature_char_count" translatable="true" description="Character count indicator under text box. [CHAR_LIMIT=30]">%1$d chars</string>
-  <string name="tts_feature_use_sample" translatable="true" description="Chip button filling a sample sentence into text input. [CHAR_LIMIT=25]">Insert sample</string>
+  <string name="tts_feature_use_sample" translatable="true" description="Button filling one of 10 random classic sample sentences into text input. [CHAR_LIMIT=35]">Insert a random sample</string>
   <string name="tts_feature_generate_button" translatable="true" description="Primary button generating speech audio from input text. [CHAR_LIMIT=30]">Generate speech</string>
   <string name="tts_feature_regenerate_button" translatable="true" description="Button regenerating speech audio after already generated. [CHAR_LIMIT=30]">Regenerate speech</string>
   <string name="tts_feature_cancel_button" translatable="true" description="Button cancelling ongoing speech generation. [CHAR_LIMIT=20]">Cancel</string>

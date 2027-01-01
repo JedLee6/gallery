@@ -90,10 +90,17 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AUDIO_PLAYBACK_SPEED_PRESETS
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.DEFAULT_AUDIO_PLAYBACK_SPEED
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.MAX_AUDIO_PLAYBACK_SPEED
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.MIN_AUDIO_PLAYBACK_SPEED
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.formatPlaybackSpeed
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.normalizePlaybackSpeed
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.GeneratedSpeechAudio
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechUiState
@@ -102,8 +109,6 @@ import com.google.ai.edge.gallery.customtasks.texttospeech.viewmodels.TextToSpee
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.speechEngineStatusDotColor
 import com.google.ai.edge.gallery.data.TtsVoice
 import java.util.Locale
-
-private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f)
 
 @Composable
 fun TextToSpeechScreen(
@@ -518,52 +523,51 @@ private fun TtsSetupAndInputCard(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier.fillMaxWidth(),
       ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Text(
-            text = stringResource(R.string.tts_feature_char_count, uiState.inputText.length),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          FilterChip(
-            selected = false,
-            enabled = !uiState.isGenerating,
-            onClick = onInsertSample,
-            label = {
-              Text(
-                text = stringResource(R.string.tts_feature_use_sample),
-                style = MaterialTheme.typography.labelSmall,
-              )
-            },
-          )
-        }
-
-        if (uiState.isGenerating) {
-          FilledTonalButton(onClick = onCancel) {
-            Text(stringResource(R.string.tts_feature_cancel_button))
-          }
-        } else {
-          Button(
-            onClick = onGenerate,
-            enabled = uiState.inputText.isNotBlank(),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.GraphicEq,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(6.dp))
+        Text(
+          text = stringResource(R.string.tts_feature_char_count, uiState.inputText.length),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FilterChip(
+          selected = false,
+          enabled = !uiState.isGenerating,
+          onClick = onInsertSample,
+          label = {
             Text(
-              text =
-                if (uiState.generatedAudio == null) {
-                  stringResource(R.string.tts_feature_generate_button)
-                } else {
-                  stringResource(R.string.tts_feature_regenerate_button)
-                }
+              text = stringResource(R.string.tts_feature_use_sample),
+              style = MaterialTheme.typography.labelSmall,
             )
-          }
+          },
+        )
+      }
+
+      if (uiState.isGenerating) {
+        FilledTonalButton(
+          onClick = onCancel,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text(stringResource(R.string.tts_feature_cancel_button))
+        }
+      } else {
+        Button(
+          onClick = onGenerate,
+          enabled = true,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.GraphicEq,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text =
+              if (uiState.generatedAudio == null) {
+                stringResource(R.string.tts_feature_generate_button)
+              } else {
+                stringResource(R.string.tts_feature_regenerate_button)
+              }
+          )
         }
       }
     }
@@ -798,26 +802,121 @@ private fun DockedSpeechPlayerAndExportBar(
         modifier = Modifier.fillMaxWidth(),
       ) {
         Box {
-          TextButton(onClick = { showSpeedMenu = true }) {
-            Text(text = String.format(Locale.US, "%.2gx", playbackSpeed))
+          val isCustomSpeed =
+            kotlin.math.abs(playbackSpeed - DEFAULT_AUDIO_PLAYBACK_SPEED) > 0.01f
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color =
+              if (isCustomSpeed) MaterialTheme.colorScheme.primaryContainer
+              else MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier =
+              Modifier.clip(RoundedCornerShape(10.dp)).clickable { showSpeedMenu = true },
+          ) {
+            Text(
+              text = formatPlaybackSpeed(playbackSpeed),
+              style =
+                MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+              fontWeight = FontWeight.SemiBold,
+              color =
+                if (isCustomSpeed) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            )
           }
+
           DropdownMenu(
             expanded = showSpeedMenu,
             onDismissRequest = { showSpeedMenu = false },
+            modifier = Modifier.width(268.dp),
           ) {
-            PLAYBACK_SPEEDS.forEach { spd ->
-              DropdownMenuItem(
-                text = { Text(String.format(Locale.US, "%.2gx", spd)) },
-                trailingIcon = {
-                  if (spd == playbackSpeed) {
-                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                  }
-                },
-                onClick = {
-                  showSpeedMenu = false
-                  onPlaybackSpeedChanged(spd)
-                },
+            Column(
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(
+                  text = stringResource(R.string.tts_playback_speed),
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                  text = formatPlaybackSpeed(playbackSpeed),
+                  style =
+                    MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+              }
+
+              Slider(
+                value =
+                  playbackSpeed.coerceIn(MIN_AUDIO_PLAYBACK_SPEED, MAX_AUDIO_PLAYBACK_SPEED),
+                onValueChange = { onPlaybackSpeedChanged(normalizePlaybackSpeed(it)) },
+                valueRange = MIN_AUDIO_PLAYBACK_SPEED..MAX_AUDIO_PLAYBACK_SPEED,
+                modifier = Modifier.fillMaxWidth(),
               )
+
+              Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(
+                  text = formatPlaybackSpeed(MIN_AUDIO_PLAYBACK_SPEED),
+                  style =
+                    MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                  text = formatPlaybackSpeed(DEFAULT_AUDIO_PLAYBACK_SPEED),
+                  style =
+                    MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                  text = formatPlaybackSpeed(MAX_AUDIO_PLAYBACK_SPEED),
+                  style =
+                    MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                AUDIO_PLAYBACK_SPEED_PRESETS.forEach { preset ->
+                  val selected = kotlin.math.abs(playbackSpeed - preset) < 0.02f
+                  Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color =
+                      if (selected) MaterialTheme.colorScheme.primary
+                      else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier =
+                      Modifier.weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onPlaybackSpeedChanged(preset) },
+                  ) {
+                    Text(
+                      text = formatPlaybackSpeed(preset),
+                      style =
+                        MaterialTheme.typography.labelSmall.copy(
+                          fontFamily = FontFamily.Monospace
+                        ),
+                      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                      color =
+                        if (selected) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                      textAlign = TextAlign.Center,
+                      maxLines = 1,
+                      modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                  }
+                }
+              }
             }
           }
         }

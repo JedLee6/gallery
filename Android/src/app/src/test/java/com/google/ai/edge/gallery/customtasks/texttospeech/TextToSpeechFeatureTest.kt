@@ -16,9 +16,14 @@
 
 package com.google.ai.edge.gallery.customtasks.texttospeech
 
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.MAX_AUDIO_PLAYBACK_SPEED
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.MIN_AUDIO_PLAYBACK_SPEED
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.formatPlaybackSpeed
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.normalizePlaybackSpeed
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.GeneratedSpeechAudio
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TEXT_TO_SPEECH_TTS_MODEL_SECTION_ID
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechHistoryEntry
+import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechSampleTexts
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechUiState
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TextToSpeechWordAligner
 import com.google.ai.edge.gallery.customtasks.texttospeech.models.TimedWordSpan
@@ -32,8 +37,12 @@ import com.google.ai.edge.gallery.services.tts.TtsWordTimestamp
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.BreakIterator
+import java.util.Locale
+import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -266,5 +275,122 @@ class TextToSpeechFeatureTest {
     val loadedAudio = activeEntry.toGeneratedSpeechAudio()
     assertEquals(activeEntry.wavFilePath, loadedAudio.wavFilePath)
     assertEquals(spans, loadedAudio.wordSpans)
+  }
+
+  @Test
+  fun sampleTexts_has10ClassicSamplesInAllSupportedLanguagesAndRotatesRandomly() {
+    val unspaced = setOf("zh", "cmn", "yue", "ja", "th")
+    val expectedLanguages =
+      listOf(
+        "ar-SA",
+        "bg-BG",
+        "cs-CZ",
+        "da-DK",
+        "de-DE",
+        "el-GR",
+        "en-GB",
+        "en-US",
+        "es-ES",
+        "es-US",
+        "et-EE",
+        "fi-FI",
+        "fr-CA",
+        "fr-FR",
+        "he-IL",
+        "hi-IN",
+        "hr-HR",
+        "hu-HU",
+        "id-ID",
+        "it-IT",
+        "ja-JP",
+        "ko-KR",
+        "lt-LT",
+        "lv-LV",
+        "ms-MY",
+        "nb-NO",
+        "no-NO",
+        "nl-NL",
+        "pl-PL",
+        "pt-BR",
+        "pt-PT",
+        "ro-RO",
+        "ru-RU",
+        "sk-SK",
+        "sl-SI",
+        "sv-SE",
+        "th-TH",
+        "tr-TR",
+        "uk-UA",
+        "vi-VN",
+        "yue-HK",
+        "zh-CN",
+        "cmn-CN",
+      )
+
+    expectedLanguages.forEach { tag ->
+      val samples = TextToSpeechSampleTexts.samplesForLanguage(tag)
+      assertEquals("Expected 10 samples for $tag", 10, samples.size)
+      assertEquals("Expected 10 unique samples for $tag", 10, samples.distinct().size)
+
+      val subtag = tag.substringBefore('-').lowercase(Locale.ROOT)
+      samples.forEachIndexed { idx, sample ->
+        if (subtag in unspaced) {
+          val nonPunctChars = sample.count { Character.isLetterOrDigit(it) }
+          assertTrue(
+            "Expected CJK/Thai sample [$tag #$idx] to have natural 15-50 word length (chars=$nonPunctChars)",
+            nonPunctChars in 35..210,
+          )
+        } else {
+          val wordCount = sample.trim().split(Regex("\\s+")).size
+          assertTrue(
+            "Expected wordCount in 15..50 for [$tag #$idx], got $wordCount",
+            wordCount in 15..50,
+          )
+        }
+      }
+    }
+
+    // Verify Thailand Thai BreakIterator detects genuine multi-word count in range.
+    val thSamples = TextToSpeechSampleTexts.samplesForLanguage("th-TH")
+    thSamples.forEach { thText ->
+      val bi = BreakIterator.getWordInstance(Locale.forLanguageTag("th-TH"))
+      bi.setText(thText)
+      var start = bi.first()
+      var end = bi.next()
+      var thWords = 0
+      while (end != BreakIterator.DONE) {
+        val seg = thText.substring(start, end)
+        if (seg.any { Character.isLetterOrDigit(it) }) thWords++
+        start = end
+        end = bi.next()
+      }
+      assertTrue("Thai BreakIterator word count $thWords should be 15..55", thWords in 15..55)
+    }
+
+    val first = TextToSpeechSampleTexts.randomSampleForLanguage("en-US", random = Random(42))
+    val second =
+      TextToSpeechSampleTexts.randomSampleForLanguage(
+        languageCode = "en-US",
+        excluding = first,
+        random = Random(42),
+      )
+    assertNotEquals(first, second)
+
+    // Unknown locale falls back gracefully to English samples.
+    val fallbackSamples = TextToSpeechSampleTexts.samplesForLanguage("xx-ZZ")
+    assertEquals(TextToSpeechSampleTexts.samplesForLanguage("en-US"), fallbackSamples)
+  }
+
+  @Test
+  fun playbackSpeed_supportsFull020To300RangeAndFormatsCleanly() {
+    assertEquals(0.2f, MIN_AUDIO_PLAYBACK_SPEED, 0.0001f)
+    assertEquals(3.0f, MAX_AUDIO_PLAYBACK_SPEED, 0.0001f)
+    assertEquals(0.2f, normalizePlaybackSpeed(0.05f), 0.0001f)
+    assertEquals(3.0f, normalizePlaybackSpeed(4.5f), 0.0001f)
+    assertEquals(1.35f, normalizePlaybackSpeed(1.37f), 0.0001f)
+    assertEquals("0.2x", formatPlaybackSpeed(0.2f))
+    assertEquals("1.0x", formatPlaybackSpeed(1.0f))
+    assertEquals("1.35x", formatPlaybackSpeed(1.37f))
+    assertEquals("3.0x", formatPlaybackSpeed(3.0f))
   }
 }

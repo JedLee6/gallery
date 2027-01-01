@@ -1951,4 +1951,8 @@
   <string name="skydive_visual_vision_desc_text_only">Das aktuelle KI-Modell unterstützt nur Text. Wechsle zu einem Vision-Modell (z. B. Gemma 3n / Gemma 4), um Screenshots visuell auszuwerten.</string>
   <string name="skydive_screen_preview_title">Vorschau der letzten Bildschirmaufnahme</string>
   <string name="skydive_enable_with_screen_button">Schwebendes Fenster + Bildschirm teilen</string>
+  <string name="tts_feature_use_sample">Zufallsbeispiel einfügen</string>
+  <string name="tts_feature_generate_button">Sprache erzeugen</string>
+  <string name="tts_feature_regenerate_button">Sprache neu erzeugen</string>
+  <string name="tts_feature_cancel_button">Abbrechen</string>
 </resources>
