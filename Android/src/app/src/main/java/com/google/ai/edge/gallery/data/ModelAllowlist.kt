@@ -203,7 +203,8 @@ data class AllowedModel(
           BuiltInTaskId.LLM_LIVE_TRANSLATE in safeTaskTypes ||
           BuiltInTaskId.LLM_LIVE_CAPTION in safeTaskTypes ||
           BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION in safeTaskTypes ||
-          BuiltInTaskId.LLM_OFFLINE_LENS in safeTaskTypes)
+          BuiltInTaskId.LLM_OFFLINE_LENS in safeTaskTypes ||
+          BuiltInTaskId.LLM_SKYDIVE in safeTaskTypes)
     var configs: MutableList<Config> = mutableListOf()
     var llmMaxToken = DEFAULT_MAX_TOKEN
     var accelerators: List<Accelerator> = DEFAULT_ACCELERATORS

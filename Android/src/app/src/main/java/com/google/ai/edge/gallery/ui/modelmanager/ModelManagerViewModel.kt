@@ -302,6 +302,7 @@ private val PREDEFINED_LLM_TASK_ORDER =
     BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION,
     BuiltInTaskId.LLM_TEXT_TO_SPEECH,
     BuiltInTaskId.LLM_LIVE_CAPTION,
+    BuiltInTaskId.LLM_SKYDIVE,
     BuiltInTaskId.LLM_OFFLINE_LENS,
     BuiltInTaskId.LLM_AGENT_CHAT,
     BuiltInTaskId.SMART_ALBUM,
@@ -2731,6 +2732,10 @@ constructor(
                         liveCaptionTask.models.none { it.name == model.name }
                     ) {
                       liveCaptionTask.models.add(model)
+                    }
+                    val skydiveTask = curTasks.find { it.id == BuiltInTaskId.LLM_SKYDIVE }
+                    if (skydiveTask != null && skydiveTask.models.none { it.name == model.name }) {
+                      skydiveTask.models.add(model)
                     }
                   }
 

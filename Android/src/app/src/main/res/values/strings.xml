@@ -2746,4 +2746,47 @@
   <string name="audiotranscribe_export_video_share" translatable="true" description="Button label to share the newly exported subtitled video. [CHAR_LIMIT=15]">Share</string>
   <string name="audiotranscribe_export_video_failed" translatable="true" description="Error message shown when exporting a video with burned-in subtitles fails. [CHAR_LIMIT=100]">Failed to export subtitled video: %1$s</string>
   <string name="audiotranscribe_export_video_chooser_title" translatable="true" description="System share sheet title when sharing an exported subtitled video. [CHAR_LIMIT=40]">Share subtitled video</string>
+  <string name="skydive_task_title" translatable="true" description="Feature card title for SkyDive AI phone control task. [CHAR_LIMIT=45]">SkyDive: AI Control your phone</string>
+  <string name="skydive_task_short_description" translatable="true" description="Short card subtitle explaining SkyDive voice and accessibility phone control. [CHAR_LIMIT=60]">Voice-driven AI phone automation via Accessibility</string>
+  <string name="skydive_task_description" translatable="true" description="Detailed description shown on SkyDive task setup screen. [CHAR_LIMIT=220]">Control your phone hands-free with on-device AI. Enable Accessibility &amp; floating voice window, speak any command like &quot;Open the YouTube app and search AI Dance&quot;, and watch the AI inspect screens and tap buttons step by step.</string>
+  <string name="skydive_model_selection_main_info" translatable="true" description="Tooltip explaining the main AI model requirement for SkyDive. [CHAR_LIMIT=120]">Select an on-device AI model to inspect screens and choose each phone automation action.</string>
+  <string name="skydive_model_selection_asr_info" translatable="true" description="Tooltip explaining the speech recognition model used by the SkyDive floating window. [CHAR_LIMIT=120]">Select the speech recognition engine that transcribes your spoken voice commands in the floating window.</string>
+  <string name="skydive_accessibility_service_label" translatable="true" description="User-visible name of SkyDive Accessibility Service shown in Android Accessibility settings. [CHAR_LIMIT=45]">SkyDive: AI Control your phone</string>
+  <string name="skydive_accessibility_service_description" translatable="true" description="Explanation shown in Android Accessibility settings explaining why SkyDive needs Accessibility access. [CHAR_LIMIT=240]">Allows SkyDive to read visible screen elements and perform taps, text entry, scrolling, and navigation actions on your behalf when you issue a voice or text command.</string>
+  <string name="skydive_notification_title" translatable="true" description="Foreground notification title while SkyDive floating assistant is active. [CHAR_LIMIT=45]">SkyDive floating controller active</string>
+  <string name="skydive_notification_text" translatable="true" description="Foreground notification subtitle while SkyDive floating window is enabled. [CHAR_LIMIT=80]">Tap Speak in the floating window to control your phone with AI.</string>
+  <string name="skydive_notification_show" translatable="true" description="Notification action label to show or bring the floating window back to view. [CHAR_LIMIT=25]">Show window</string>
+  <string name="skydive_notification_stop" translatable="true" description="Notification action label to disable the floating assistant service. [CHAR_LIMIT=20]">Stop</string>
+  <string name="skydive_permissions_title" translatable="true" description="Section heading for permissions required by SkyDive. [CHAR_LIMIT=35]">Permissions &amp; Setup</string>
+  <string name="skydive_perm_accessibility" translatable="true" description="Permission row title for Android Accessibility Service. [CHAR_LIMIT=35]">Accessibility Service</string>
+  <string name="skydive_perm_accessibility_desc" translatable="true" description="Explanation of Accessibility permission row. [CHAR_LIMIT=95]">Lets AI inspect visible buttons, text fields, and perform gestures</string>
+  <string name="skydive_perm_restricted_hint" translatable="true" description="Tip for Android 13+ sideloaded APKs explaining how to unlock Accessibility via App Info. [CHAR_LIMIT=130]">On Android 13+, if Accessibility is greyed out, tap App Info -&gt; ⋮ menu -&gt; Allow restricted settings.</string>
+  <string name="skydive_perm_open_app_info" translatable="true" description="Button to open Android App Info page for Restricted Settings. [CHAR_LIMIT=25]">App Info</string>
+  <string name="skydive_perm_overlay" translatable="true" description="Permission row title for Display over other apps. [CHAR_LIMIT=35]">Floating Window</string>
+  <string name="skydive_perm_overlay_desc" translatable="true" description="Explanation of Floating Window overlay permission. [CHAR_LIMIT=85]">Displays the voice command controller over any app</string>
+  <string name="skydive_perm_mic" translatable="true" description="Permission row title for Microphone audio capture. [CHAR_LIMIT=35]">Microphone</string>
+  <string name="skydive_perm_mic_desc" translatable="true" description="Explanation of Microphone permission row. [CHAR_LIMIT=85]">Captures spoken voice commands from the floating window</string>
+  <string name="skydive_perm_granted" translatable="true" description="Badge text indicating a required permission is granted. [CHAR_LIMIT=20]">Enabled</string>
+  <string name="skydive_perm_grant" translatable="true" description="Button text to open settings or grant a missing permission. [CHAR_LIMIT=20]">Enable</string>
+  <string name="skydive_enable_floating_button" translatable="true" description="Primary CTA button to enable SkyDive floating voice control window. [CHAR_LIMIT=45]">Enable Floating Voice Window</string>
+  <string name="skydive_disable_floating_button" translatable="true" description="Button to stop SkyDive floating window service. [CHAR_LIMIT=45]">Disable Floating Window</string>
+  <string name="skydive_recenter_floating_button" translatable="true" description="Secondary button to show/recenter floating control window. [CHAR_LIMIT=35]">Show Window</string>
+  <string name="skydive_models_card_title" translatable="true" description="Section heading showing active AI and Voice ASR models. [CHAR_LIMIT=35]">Models &amp; Voice</string>
+  <string name="skydive_change_ai_model" translatable="true" description="Action label to change active AI LLM model. [CHAR_LIMIT=20]">Change AI</string>
+  <string name="skydive_change_asr_model" translatable="true" description="Action label to change voice recognition model. [CHAR_LIMIT=20]">Change ASR</string>
+  <string name="skydive_command_section_title" translatable="true" description="Heading for quick command testing &amp; execution trace. [CHAR_LIMIT=35]">Command Console</string>
+  <string name="skydive_command_hint" translatable="true" description="Input placeholder inside floating window and command console. [CHAR_LIMIT=85]">Speak or type command (e.g. Open YouTube and search AI Dance)</string>
+  <string name="skydive_speak_button" translatable="true" description="Button label to start voice command transcription. [CHAR_LIMIT=20]">Speak</string>
+  <string name="skydive_stop_mic_button" translatable="true" description="Button label to stop voice recording and send command. [CHAR_LIMIT=25]">Stop &amp; Run</string>
+  <string name="skydive_send_button" translatable="true" description="Button label to execute the entered command with AI. [CHAR_LIMIT=20]">Run</string>
+  <string name="skydive_stop_ai_button" translatable="true" description="Button label to abort running AI phone control loop. [CHAR_LIMIT=20]">Stop AI</string>
+  <string name="skydive_status_ready" translatable="true" description="Floating window status label when ready for command. [CHAR_LIMIT=25]">Ready</string>
+  <string name="skydive_status_listening" translatable="true" description="Floating window status label while recording audio. [CHAR_LIMIT=25]">Listening…</string>
+  <string name="skydive_status_executing" translatable="true" description="Floating window status label while AI agent runs steps. [CHAR_LIMIT=25]">AI Running…</string>
+  <string name="skydive_status_need_accessibility" translatable="true" description="Status label when Accessibility Service is disabled. [CHAR_LIMIT=45]">Enable Accessibility Service first</string>
+  <string name="skydive_auto_send_hint" translatable="true" description="Countdown text shown during silence before voice command auto-executes. [CHAR_LIMIT=40]">Auto-sending in %1$.1fs…</string>
+  <string name="skydive_examples_label" translatable="true" description="Label above clickable example phone automation commands. [CHAR_LIMIT=30]">Try an example</string>
+  <string name="skydive_history_label" translatable="true" description="Heading for recent executed SkyDive command traces. [CHAR_LIMIT=35]">Recent Commands</string>
+  <string name="skydive_empty_history" translatable="true" description="Placeholder when no SkyDive command has been run yet. [CHAR_LIMIT=95]">Enable the floating voice window or run an example command to watch AI step logs here.</string>
+  <string name="skydive_clear_history" translatable="true" description="Button to clear recent SkyDive command logs. [CHAR_LIMIT=20]">Clear</string>
 </resources>
