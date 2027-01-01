@@ -68,6 +68,8 @@ class ModelAllowlistBundledModelsTest {
         "Gemma-3n-E2B-it",
         "Gemma-3n-E4B-it",
         "Gemma3-1B-IT",
+        "Qwen3-0.6B",
+        "Qwen3-1.7B",
         "Qwen3.5-2B-VL",
         "Qwen3.5-2B",
         "Qwen3.5-4B",
@@ -162,6 +164,26 @@ class ModelAllowlistBundledModelsTest {
     assertNotNull(byName["TinyGarden-270M"]!!.toModel(soc = ""))
     assertNotNull(byName["MobileActions-270M"]!!.toModel(soc = ""))
     assertNotNull(byName["Magic touch"]!!.toModel(soc = ""))
+
+    val qwen3_0_6b = byName["Qwen3-0.6B"]!!
+    val qwen3_0_6bModel = qwen3_0_6b.toModel(soc = "")!!
+    assertFalse(qwen3_0_6bModel.supportImage)
+    assertFalse(qwen3_0_6bModel.supportAudio)
+    assertTrue(qwen3_0_6bModel.capabilities.contains(ModelCapability.LLM_THINKING))
+    assertEquals("Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm", qwen3_0_6bModel.downloadInfo.downloadFileName)
+    assertEquals(343_490_560L, qwen3_0_6bModel.downloadInfo.sizeInBytes)
+    assertEquals(4, qwen3_0_6bModel.minDeviceMemoryInGb)
+    assertEquals(4096, qwen3_0_6bModel.llmProfile?.maxTokens)
+
+    val qwen3_1_7b = byName["Qwen3-1.7B"]!!
+    val qwen3_1_7bModel = qwen3_1_7b.toModel(soc = "")!!
+    assertFalse(qwen3_1_7bModel.supportImage)
+    assertFalse(qwen3_1_7bModel.supportAudio)
+    assertTrue(qwen3_1_7bModel.capabilities.contains(ModelCapability.LLM_THINKING))
+    assertEquals("Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm", qwen3_1_7bModel.downloadInfo.downloadFileName)
+    assertEquals(977_184_032L, qwen3_1_7bModel.downloadInfo.sizeInBytes)
+    assertEquals(6, qwen3_1_7bModel.minDeviceMemoryInGb)
+    assertEquals(4096, qwen3_1_7bModel.llmProfile?.maxTokens)
 
     val qwenVl = byName["Qwen3.5-2B-VL"]!!.toModel(soc = "")!!
     assertTrue(qwenVl.supportImage)

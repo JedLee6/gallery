@@ -276,6 +276,80 @@
       ]
     },
     {
+      "name": "Qwen3-0.6B",
+      "modelId": "litert-community/Qwen3-0.6B",
+      "modelFile": "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+      "description": "Qwen3 0.6B (dynamic INT4 GPU composite variant, 4096-token context) ready for fast offline deployment on Android using LiteRT-LM, with optional thinking mode and no Hugging Face token required.",
+      "sizeInBytes": 343490560,
+      "minDeviceMemoryInGb": 4,
+      "commitHash": "8d42ab5f1db14cad987fac57aeb17d070f9e180d",
+      "llmSupportImage": false,
+      "llmSupportAudio": false,
+      "capabilities": [
+        "llm_thinking"
+      ],
+      "defaultConfig": {
+        "topK": 20,
+        "topP": 0.95,
+        "temperature": 0.6,
+        "maxTokens": 4096,
+        "accelerators": "gpu,cpu"
+      },
+      "taskTypes": [
+        "llm_chat",
+        "llm_prompt_lab",
+        "llm_agent_chat"
+      ],
+      "bestForTaskTypes": [
+        "llm_chat",
+        "llm_prompt_lab"
+      ],
+      "capabilityToTaskTypes": {
+        "llm_thinking": [
+          "llm_chat",
+          "llm_prompt_lab"
+        ]
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-0.6B"
+    },
+    {
+      "name": "Qwen3-1.7B",
+      "modelId": "litert-community/Qwen3-1.7B",
+      "modelFile": "Qwen3-1.7B_dynamic_wi4b32_afp32.litertlm",
+      "description": "Qwen3 1.7B (dynamic INT4 GPU composite variant, 4096-token context) optimized for balanced on-device reasoning and chat on Android via LiteRT-LM, with optional thinking mode and no Hugging Face token required.",
+      "sizeInBytes": 977184032,
+      "minDeviceMemoryInGb": 6,
+      "commitHash": "3e71fdc616e563401dead2e0992fbf39c79390f6",
+      "llmSupportImage": false,
+      "llmSupportAudio": false,
+      "capabilities": [
+        "llm_thinking"
+      ],
+      "defaultConfig": {
+        "topK": 20,
+        "topP": 0.95,
+        "temperature": 0.6,
+        "maxTokens": 4096,
+        "accelerators": "gpu,cpu"
+      },
+      "taskTypes": [
+        "llm_chat",
+        "llm_prompt_lab",
+        "llm_agent_chat"
+      ],
+      "bestForTaskTypes": [
+        "llm_chat",
+        "llm_prompt_lab"
+      ],
+      "capabilityToTaskTypes": {
+        "llm_thinking": [
+          "llm_chat",
+          "llm_prompt_lab"
+        ]
+      },
+      "learnMoreUrl": "https://huggingface.co/litert-community/Qwen3-1.7B"
+    },
+    {
       "name": "Qwen3.5-2B-VL",
       "modelId": "litert-community/Qwen3.5-2B",
       "modelFile": "Qwen3.5-2B-VL_int8.litertlm",
