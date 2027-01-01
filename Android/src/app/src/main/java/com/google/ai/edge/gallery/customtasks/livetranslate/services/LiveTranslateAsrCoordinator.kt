@@ -23,6 +23,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAsrEvaluat
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatBargeInEvaluator
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.DispatchedStripResult
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.ExtractedLiveClause
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveClauseCommitTrigger
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateMode
@@ -267,6 +268,7 @@ internal fun LiveTranslateViewModel.startContinuousAsrListening(clearTranscript:
     dispatchedUtteranceWordCount = 0
     dispatchedUtterancePrefix = ""
     clausePacingTracker.reset()
+    synchronized(progressiveClauseLock) { progressiveClauseBuffer.reset() }
     latestDetectedAsrLanguageCode = null
     latestDetectedAsrLanguageConfidence = 0f
     lastLiveTextLidSample = ""
@@ -575,16 +577,19 @@ private suspend fun LiveTranslateViewModel.applyNewUserTranscript(
 
   var dispatchedAnySentence = false
   if (uiState.value.isTranslationEnabled && latestKnownModel != null) {
-    val readySentences =
-      LiveTranslateSentenceStreamer.extractCompletedSentences(
+    val priorOpenSource =
+      synchronized(progressiveClauseLock) { progressiveClauseBuffer.currentOpenSourceText }
+    val readyClauses =
+      LiveTranslateSentenceStreamer.extractCompletedClauses(
         remainingConfirmedText = stripped.remainingConfirmedText,
         remainingFullText = stripped.remainingFullText,
+        priorOpenClauseText = priorOpenSource,
       )
-    if (readySentences.isNotEmpty()) {
+    if (readyClauses.isNotEmpty()) {
       dispatchedAnySentence = true
       stripped =
         dispatchStreamingClauses(
-          clauses = readySentences,
+          clauses = readyClauses,
           userText = userText,
           confirmedText = confirmedText,
           interimText = interimText,
@@ -755,14 +760,17 @@ internal fun LiveTranslateViewModel.scheduleSilenceAutoSubmit() {
                 dispatchedWordCount = dispatchedUtteranceWordCount,
               )
             val quietDurationMs = silenceEndpointDetector.quietDurationMs(nowMs)
+            val priorOpenSource =
+              synchronized(progressiveClauseLock) { progressiveClauseBuffer.currentOpenSourceText }
             val forcedCommit =
-              clausePacingTracker.evaluateForcedCommit(
+              clausePacingTracker.evaluateForcedClauses(
                 remainingConfirmedText = currentStrip.remainingConfirmedText,
                 remainingFullText = currentStrip.remainingFullText,
                 quietDurationMs = quietDurationMs,
                 lastSpeechActivityMs = nowMs - quietDurationMs,
                 isFinalizingAsr = isStoppingAsr,
                 nowMs = nowMs,
+                priorOpenClauseText = priorOpenSource,
               )
             if (forcedCommit != null) {
               val (trigger, forcedClauses) = forcedCommit
@@ -957,6 +965,7 @@ internal fun LiveTranslateViewModel.cancelAsrListening() {
   dispatchedSentenceCountInSegment = 0
   lastDispatchedAsrLanguageState = null
   clausePacingTracker.reset()
+  synchronized(progressiveClauseLock) { progressiveClauseBuffer.reset() }
   silenceEndpointDetector.reset()
   updateUiState {
     it.copy(
@@ -982,7 +991,7 @@ internal fun LiveTranslateViewModel.cancelAsrListening() {
 }
 
 private suspend fun LiveTranslateViewModel.dispatchStreamingClauses(
-  clauses: List<String>,
+  clauses: List<ExtractedLiveClause>,
   userText: String,
   confirmedText: String,
   interimText: String,
@@ -992,19 +1001,23 @@ private suspend fun LiveTranslateViewModel.dispatchStreamingClauses(
   triggerLabel: String,
 ): DispatchedStripResult {
   for (clause in clauses) {
-    val sentenceAudio = voiceClipRecorder.consumeUtterance()
+    val step =
+      synchronized(progressiveClauseLock) {
+        progressiveClauseBuffer.advance(clause) { java.util.UUID.randomUUID().toString() }
+      }
+    val sentenceAudio = if (step.shouldCloseAfterCommit) voiceClipRecorder.consumeUtterance() else null
     val carriedOver = isCarriedOverAsrLanguage(detectedLanguageCode, languageConfidence)
     runCatching {
       Log.i(
         TAG,
-        "[LT-LID][AsrCoord] dispatchClause($triggerLabel) text=\"${clause.trim().take(80)}\" asrLang=$detectedLanguageCode asrConf=${String.format(java.util.Locale.US, "%.3f", languageConfidence)} carriedOver=$carriedOver",
+        "[LT-LID][AsrCoord] dispatchClause($triggerLabel,${clause.kind},expand=${step.isExpandingExisting},close=${step.shouldCloseAfterCommit}) text=\"${step.fullSourceText.take(80)}\" asrLang=$detectedLanguageCode asrConf=${String.format(java.util.Locale.US, "%.3f", languageConfidence)} carriedOver=$carriedOver",
       )
     }
-    dispatchedUtteranceWordCount += LiveTranslateSentenceStreamer.countWords(clause)
+    dispatchedUtteranceWordCount += LiveTranslateSentenceStreamer.countWords(clause.text)
     dispatchedUtterancePrefix =
-      LiveTranslateSentenceStreamer.joinClauses(listOf(dispatchedUtterancePrefix, clause))
-    enqueueLiveSentenceTranslation(
-      spokenText = clause,
+      LiveTranslateSentenceStreamer.joinClauses(listOf(dispatchedUtterancePrefix, clause.text))
+    enqueueLiveSentenceClause(
+      step = step,
       spokenAudioPcm16 = sentenceAudio,
       detectedLanguageCode = detectedLanguageCode,
       detectedLanguageConfidence = languageConfidence,

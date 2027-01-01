@@ -17,6 +17,7 @@
 package com.google.ai.edge.gallery.customtasks.livetranslate.models
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -256,6 +257,182 @@ class LiveClausePacingTest {
       LiveTranslateSentenceStreamer.joinClauses(
         listOf("我们今天早上到达火车站的时候，", "站台上已经挤满了乘客。")
       ),
+    )
+  }
+
+  @Test
+  fun progressiveClauseBuffer_mergesGraduatingFromHisAndMastersProgramIntoOneEntry() {
+    var nextId = 0
+    val allocateId = { "entry_${++nextId}" }
+    val buffer = LiveProgressiveClauseBuffer()
+
+    // 1. At 2.0 s continuous timeout without punctuation, ASR has:
+    //    "He's actually graduating from his" (holdBackActiveWord keeps trailing incomplete word if any)
+    val forcedChunk =
+      LiveTranslateSentenceStreamer.extractForcedClauses(
+        remainingConfirmedText = "",
+        remainingFullText = "He's actually graduating from his master",
+        trigger = LiveClauseCommitTrigger.TIMEOUT_2S,
+      )
+    assertEquals(1, forcedChunk.size)
+    assertEquals("He's actually graduating from his", forcedChunk[0].text)
+    assertEquals(LiveClauseBoundaryKind.OPEN, forcedChunk[0].kind)
+
+    val step1 = buffer.advance(forcedChunk[0], allocateId)
+    assertEquals("entry_1", step1.clauseId)
+    assertEquals("He's actually graduating from his", step1.fullSourceText)
+    assertFalse(step1.isExpandingExisting)
+    assertFalse(step1.shouldCloseAfterCommit)
+
+    // 2. Next words arrive and hit the comma: "master's program next week, and both"
+    val strippedAfterStep1 =
+      LiveTranslateSentenceStreamer.stripDispatchedPrefix(
+        fullText = "He's actually graduating from his master's program next week, and both",
+        confirmedText = "",
+        interimText = "He's actually graduating from his master's program next week, and both",
+        dispatchedPrefixText = "He's actually graduating from his",
+        dispatchedWordCount = 5,
+      )
+    assertEquals("master's program next week, and both", strippedAfterStep1.remainingFullText)
+
+    val closedClauses =
+      LiveTranslateSentenceStreamer.extractCompletedClauses(
+        remainingConfirmedText = strippedAfterStep1.remainingConfirmedText,
+        remainingFullText = strippedAfterStep1.remainingFullText,
+        priorOpenClauseText = buffer.currentOpenSourceText,
+      )
+    assertEquals(1, closedClauses.size)
+    assertEquals("master's program next week,", closedClauses[0].text)
+    assertEquals(LiveClauseBoundaryKind.CLOSED, closedClauses[0].kind)
+
+    val step2 = buffer.advance(closedClauses[0], allocateId)
+    assertEquals("entry_1", step2.clauseId)
+    assertEquals("He's actually graduating from his master's program next week,", step2.fullSourceText)
+    assertTrue(step2.isExpandingExisting)
+    assertTrue(step2.shouldCloseAfterCommit)
+    assertNull(buffer.currentOpenId)
+
+    // 3. Subsequent clause allocates a brand-new entry ID instead of reusing entry_1.
+    val step3 =
+      buffer.advance(
+        ExtractedLiveClause("and both of us are continuing to grapple", LiveClauseBoundaryKind.OPEN),
+        allocateId,
+      )
+    assertEquals("entry_2", step3.clauseId)
+    assertFalse(step3.isExpandingExisting)
+  }
+
+  @Test
+  fun progressiveClauseBuffer_expandsABCBeforeClosingCleanly() {
+    var nextId = 0
+    val allocateId = { "turn_${++nextId}" }
+    val buffer = LiveProgressiveClauseBuffer()
+
+    val stepA =
+      buffer.advance(ExtractedLiveClause("Part A of this clause", LiveClauseBoundaryKind.OPEN), allocateId)
+    assertEquals("turn_1", stepA.clauseId)
+    assertEquals("Part A of this clause", stepA.fullSourceText)
+    assertFalse(stepA.isExpandingExisting)
+    assertFalse(stepA.shouldCloseAfterCommit)
+
+    val stepB =
+      buffer.advance(
+        ExtractedLiveClause("extends with part B", LiveClauseBoundaryKind.OPEN),
+        allocateId,
+      )
+    assertEquals("turn_1", stepB.clauseId)
+    assertEquals("Part A of this clause extends with part B", stepB.fullSourceText)
+    assertTrue(stepB.isExpandingExisting)
+    assertFalse(stepB.shouldCloseAfterCommit)
+
+    val stepC =
+      buffer.advance(
+        ExtractedLiveClause("and finishes with part C.", LiveClauseBoundaryKind.CLOSED),
+        allocateId,
+      )
+    assertEquals("turn_1", stepC.clauseId)
+    assertEquals("Part A of this clause extends with part B and finishes with part C.", stepC.fullSourceText)
+    assertTrue(stepC.isExpandingExisting)
+    assertTrue(stepC.shouldCloseAfterCommit)
+    assertNull(buffer.currentOpenId)
+  }
+
+  @Test
+  fun progressiveClauseBuffer_closesAtCapAndHandlesUtteranceEndTailCleanly() {
+    var nextId = 0
+    val allocateId = { "id_${++nextId}" }
+    val buffer = LiveProgressiveClauseBuffer()
+
+    // Cap prevents unbounded unpunctuated growth (MAX_OPEN_CLAUSE_LATIN_CHARS = 180).
+    val step1 =
+      buffer.advance(
+        ExtractedLiveClause("a".repeat(100), LiveClauseBoundaryKind.OPEN),
+        allocateId,
+      )
+    assertFalse(step1.shouldCloseAfterCommit)
+    val step2 =
+      buffer.advance(
+        ExtractedLiveClause("b".repeat(85), LiveClauseBoundaryKind.OPEN),
+        allocateId,
+      )
+    assertEquals("id_1", step2.clauseId)
+    assertTrue(step2.isExpandingExisting)
+    assertTrue(step2.shouldCloseAfterCommit)
+    assertNull(buffer.currentOpenId)
+
+    // Utterance end with trailing tail merges onto open clause; empty tail closes existing open ID.
+    val stepOpen =
+      buffer.advance(
+        ExtractedLiveClause("Walking toward the station", LiveClauseBoundaryKind.OPEN),
+        allocateId,
+      )
+    assertEquals("id_2", stepOpen.clauseId)
+    val endWithTail = buffer.closeAtUtteranceEnd("right now", allocateId)
+    assertNotNull(endWithTail)
+    assertEquals("id_2", endWithTail!!.clauseId)
+    assertEquals("Walking toward the station right now", endWithTail.fullSourceText)
+    assertTrue(endWithTail.isExpandingExisting)
+    assertTrue(endWithTail.shouldCloseAfterCommit)
+
+    val stepOpen2 =
+      buffer.advance(
+        ExtractedLiveClause("See you soon", LiveClauseBoundaryKind.OPEN),
+        allocateId,
+      )
+    assertEquals("id_3", stepOpen2.clauseId)
+    val endNoTail = buffer.closeAtUtteranceEnd("", allocateId)
+    assertNotNull(endNoTail)
+    assertEquals("id_3", endNoTail!!.clauseId)
+    assertEquals("See you soon", endNoTail.fullSourceText)
+    assertTrue(endNoTail.isExpandingExisting)
+    assertTrue(endNoTail.shouldCloseAfterCommit)
+  }
+
+  @Test
+  fun extractCompletedClauses_andForcedTimeout_respectPriorOpenClauseContext() {
+    // Even a short trailing word+comma like "soon," closes an already-open substantial clause.
+    val commaClosed =
+      LiveTranslateSentenceStreamer.extractCompletedClauses(
+        remainingConfirmedText = "",
+        remainingFullText = "soon, and everyone will join",
+        priorOpenClauseText = "He's actually graduating from his",
+      )
+    assertEquals(
+      listOf(ExtractedLiveClause("soon,", LiveClauseBoundaryKind.CLOSED)),
+      commaClosed,
+    )
+
+    // An open unpunctuated continuation at 2.0 s timeout still merges onto prior open clause.
+    val expandedTimeout =
+      LiveTranslateSentenceStreamer.extractForcedClauses(
+        remainingConfirmedText = "",
+        remainingFullText = "master's program in",
+        trigger = LiveClauseCommitTrigger.TIMEOUT_2S,
+        priorOpenClauseText = "He's actually graduating from his",
+      )
+    assertEquals(
+      listOf(ExtractedLiveClause("master's program", LiveClauseBoundaryKind.OPEN)),
+      expandedTimeout,
     )
   }
 }

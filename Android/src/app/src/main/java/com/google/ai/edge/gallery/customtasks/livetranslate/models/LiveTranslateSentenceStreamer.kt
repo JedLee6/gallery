@@ -36,6 +36,32 @@ internal enum class LiveClauseCommitTrigger {
   TIMEOUT_2S,
 }
 
+/** Whether an extracted live clause has reached a true clause/sentence end or remains open. */
+internal enum class LiveClauseBoundaryKind {
+  /** Closed at terminal punctuation (`.!?。！？\n`), substantial clause punctuation (`,;:—–，、；：`), or cap. */
+  CLOSED,
+  /**
+   * Provisional unclosed clause emitted during continuous speech (`TIMEOUT_2S`, unpunctuated
+   * `PAUSE`, or soft length ceiling). Expands progressively (`A` -> `A + B` -> `A + B + C`) so
+   * full grammatical context is preserved until a [CLOSED] boundary or utterance end arrives.
+   */
+  OPEN,
+}
+
+/** Extracted live clause with its boundary classification. */
+internal data class ExtractedLiveClause(
+  val text: String,
+  val kind: LiveClauseBoundaryKind,
+)
+
+/** Outcome of feeding a clause into [LiveProgressiveClauseBuffer]. */
+internal data class ProgressiveClauseStep(
+  val clauseId: String,
+  val fullSourceText: String,
+  val isExpandingExisting: Boolean,
+  val shouldCloseAfterCommit: Boolean,
+)
+
 /**
  * Real-time clause and sentence chunker shared by Live Translate and Audio Live Caption.
  *
@@ -53,7 +79,7 @@ internal enum class LiveClauseCommitTrigger {
  */
 internal object LiveTranslateSentenceStreamer {
 
-  private const val MIN_FOLLOWUP_CHARS_FOR_INTERIM_SENTENCE = 8
+  private const val MIN_FOLLOWUP_CHARS_FOR_INTERIM_SENTENCE = 5
   private const val MIN_FOLLOWUP_CJK_CHARS_FOR_INTERIM = 3
   private const val MIN_FOLLOWUP_WORDS_FOR_INTERIM_SENTENCE = 2
   private const val FALLBACK_UNPUNCTUATED_CLAUSE_MIN_WORDS = 18
@@ -61,6 +87,9 @@ internal object LiveTranslateSentenceStreamer {
   // Learned from SubtitleSegmentSplitter (Audio/Video Translate & Transcribe).
   const val MAX_LATIN_CLAUSE_CHARS = 72
   const val MAX_CJK_CLAUSE_CHARS = 28
+  const val MAX_OPEN_CLAUSE_LATIN_CHARS = 180
+  const val MAX_OPEN_CLAUSE_WORDS = 32
+  const val MAX_OPEN_CLAUSE_CJK_CHARS = 75
   private const val MIN_LONG_STREAM_LATIN_WORDS = 10
 
   private const val MIN_PUNCTUATED_CLAUSE_LATIN_CHARS = 24
@@ -75,6 +104,8 @@ internal object LiveTranslateSentenceStreamer {
   private const val MIN_TIMEOUT_CLAUSE_LATIN_CHARS = 20
   private const val MIN_TIMEOUT_CLAUSE_LATIN_WORDS = 4
   private const val MIN_TIMEOUT_CLAUSE_CJK_CHARS = 8
+  private const val MIN_OPEN_CONTINUATION_WORDS = 2
+  private const val MIN_OPEN_CONTINUATION_CJK_CHARS = 4
 
   private const val MIN_CONJUNCTION_LEFT_CHARS = 16
   private const val MIN_CONJUNCTION_LEFT_WORDS = 3
@@ -261,25 +292,31 @@ internal object LiveTranslateSentenceStreamer {
     )
   }
 
-  /**
-   * Extracts completed sentences and natural long-sentence clauses immediately ready for live
-   * translation while the speaker is still talking:
-   * 1. Complete sentences ending at `.!?。！？\n`.
-   * 2. Natural clause punctuation (`,;:—–，、；：`) once substantial (`>= 24` chars / `4` words Latin,
-   *    or `>= 10` CJK chars) and followed by continuing speech or inside confirmed text.
-   * 3. Nonstop long-stream cap (`>= 72` Latin chars with `>= 10` words, or `>= 28` CJK chars) split
-   *    cleanly at conjunction, confirmed, or word boundary without waiting for punctuation or silence.
-   * 4. Legacy 18-word confirmed fallback.
-   */
+  /** Backwards-compatible wrapper returning raw text strings for completed/soft-split clauses. */
   fun extractCompletedSentences(
     remainingConfirmedText: String,
     remainingFullText: String,
-  ): List<String> {
+  ): List<String> =
+    extractCompletedClauses(
+      remainingConfirmedText = remainingConfirmedText,
+      remainingFullText = remainingFullText,
+    ).map { it.text }
+
+  /**
+   * Extracts completed sentences and natural long-sentence clauses immediately ready for live
+   * translation while tagging whether each clause is [LiveClauseBoundaryKind.CLOSED] or still
+   * [LiveClauseBoundaryKind.OPEN] for progressive context expansion.
+   */
+  fun extractCompletedClauses(
+    remainingConfirmedText: String,
+    remainingFullText: String,
+    priorOpenClauseText: String = "",
+  ): List<ExtractedLiveClause> {
     val cleanFull = remainingFullText.trim()
     if (cleanFull.isEmpty()) return emptyList()
     val cleanConfirmed = remainingConfirmedText.trim()
 
-    val candidates = mutableListOf<String>()
+    val candidates = mutableListOf<ExtractedLiveClause>()
     var cursor = 0
 
     // 1. Extract completed full sentences (`.!?。！？\n`).
@@ -294,7 +331,7 @@ internal object LiveTranslateSentenceStreamer {
 
         val sentence = cleanFull.substring(cursor, endExclusive).trim()
         if (sentence.isNotEmpty()) {
-          candidates.add(sentence)
+          candidates.add(ExtractedLiveClause(sentence, LiveClauseBoundaryKind.CLOSED))
         }
         cursor = endExclusive
       }
@@ -313,8 +350,14 @@ internal object LiveTranslateSentenceStreamer {
           cleanConfirmed.isNotEmpty() && endExclusive <= cleanConfirmed.length + 1
         val enoughFollowup =
           if (insideConfirmed) tailAfter.isNotEmpty() else hasMeaningfulFollowup(tailAfter)
-        if (enoughFollowup && isSubstantialPunctuatedClause(clause)) {
-          candidates.add(clause)
+        val combinedForSubstantialCheck =
+          if (candidates.isEmpty() && priorOpenClauseText.isNotBlank()) {
+            joinClauses(listOf(priorOpenClauseText, clause))
+          } else {
+            clause
+          }
+        if (enoughFollowup && isSubstantialPunctuatedClause(combinedForSubstantialCheck)) {
+          candidates.add(ExtractedLiveClause(clause, LiveClauseBoundaryKind.CLOSED))
           cursor = endExclusive
         }
       }
@@ -342,7 +385,13 @@ internal object LiveTranslateSentenceStreamer {
       if (splitPos > 0 && splitPos < cleanFull.length) {
         val slice = cleanFull.substring(0, splitPos).trim()
         if (slice.isNotEmpty()) {
-          return listOf(slice)
+          val kind =
+            if (endsWithClauseOrSentencePunctuation(slice)) {
+              LiveClauseBoundaryKind.CLOSED
+            } else {
+              LiveClauseBoundaryKind.OPEN
+            }
+          return listOf(ExtractedLiveClause(slice, kind))
         }
       }
     }
@@ -355,30 +404,53 @@ internal object LiveTranslateSentenceStreamer {
         confirmedWords >= FALLBACK_UNPUNCTUATED_CLAUSE_MIN_WORDS &&
           fullWords >= confirmedWords + MIN_FOLLOWUP_WORDS_FOR_INTERIM_SENTENCE
       ) {
-        return listOf(cleanConfirmed)
+        val kind =
+          if (endsWithClauseOrSentencePunctuation(cleanConfirmed)) {
+            LiveClauseBoundaryKind.CLOSED
+          } else {
+            LiveClauseBoundaryKind.OPEN
+          }
+        return listOf(ExtractedLiveClause(cleanConfirmed, kind))
       }
     }
 
     return emptyList()
   }
 
-  /**
-   * Forces clause extraction during a speaking pause (`PAUSE`) or after the 2.0-second timeout
-   * (`TIMEOUT_2S`) on an incomplete sentence so long streams begin translating immediately.
-   */
+  /** Backwards-compatible wrapper returning raw strings for forced pause/timeout clauses. */
   fun extractForcedClause(
     remainingConfirmedText: String,
     remainingFullText: String,
     trigger: LiveClauseCommitTrigger,
-  ): List<String> {
+  ): List<String> =
+    extractForcedClauses(
+      remainingConfirmedText = remainingConfirmedText,
+      remainingFullText = remainingFullText,
+      trigger = trigger,
+    ).map { it.text }
+
+  /**
+   * Forces clause extraction during a speaking pause ([LiveClauseCommitTrigger.PAUSE]) or after
+   * the 2.0-second timeout ([LiveClauseCommitTrigger.TIMEOUT_2S]), marking unpunctuated extracts
+   * as [LiveClauseBoundaryKind.OPEN] so context expands seamlessly with subsequent words.
+   */
+  fun extractForcedClauses(
+    remainingConfirmedText: String,
+    remainingFullText: String,
+    trigger: LiveClauseCommitTrigger,
+    priorOpenClauseText: String = "",
+  ): List<ExtractedLiveClause> {
     val cleanFull = remainingFullText.trim()
     if (cleanFull.isEmpty()) return emptyList()
     val cleanConfirmed = remainingConfirmedText.trim()
     val cjk = isCjkDominant(cleanFull)
+    val hasPriorOpen = priorOpenClauseText.isNotBlank()
 
     return when (trigger) {
       LiveClauseCommitTrigger.PAUSE -> {
-        if (!meetsPauseClauseMinimum(cleanFull, cjk)) {
+        val combinedCheck =
+          if (hasPriorOpen) joinClauses(listOf(priorOpenClauseText, cleanFull)) else cleanFull
+        if (!meetsPauseClauseMinimum(combinedCheck, cjk)) {
           return emptyList()
         }
         val cap = if (cjk) MAX_CJK_CLAUSE_CHARS else MAX_LATIN_CLAUSE_CHARS
@@ -394,18 +466,40 @@ internal object LiveTranslateSentenceStreamer {
             val first = cleanFull.substring(0, splitPos).trim()
             val rest = cleanFull.substring(splitPos).trim()
             return buildList {
-              if (first.isNotEmpty()) add(first)
+              if (first.isNotEmpty()) {
+                val kind =
+                  if (endsWithClauseOrSentencePunctuation(first)) {
+                    LiveClauseBoundaryKind.CLOSED
+                  } else {
+                    LiveClauseBoundaryKind.OPEN
+                  }
+                add(ExtractedLiveClause(first, kind))
+              }
               if (rest.isNotEmpty() && meetsPauseClauseMinimum(rest, isCjkDominant(rest))) {
-                add(rest)
+                val kind =
+                  if (endsWithClauseOrSentencePunctuation(rest)) {
+                    LiveClauseBoundaryKind.CLOSED
+                  } else {
+                    LiveClauseBoundaryKind.OPEN
+                  }
+                add(ExtractedLiveClause(rest, kind))
               }
             }
           }
         }
-        listOf(cleanFull)
+        val kind =
+          if (endsWithClauseOrSentencePunctuation(cleanFull)) {
+            LiveClauseBoundaryKind.CLOSED
+          } else {
+            LiveClauseBoundaryKind.OPEN
+          }
+        listOf(ExtractedLiveClause(cleanFull, kind))
       }
 
       LiveClauseCommitTrigger.TIMEOUT_2S -> {
-        if (!meetsTimeoutClauseMinimum(cleanFull, cjk)) {
+        val combinedCheck =
+          if (hasPriorOpen) joinClauses(listOf(priorOpenClauseText, cleanFull)) else cleanFull
+        if (!meetsTimeoutClauseMinimum(combinedCheck, cjk)) {
           return emptyList()
         }
         val splitPos =
@@ -413,16 +507,50 @@ internal object LiveTranslateSentenceStreamer {
             text = cleanFull,
             confirmedLength = cleanConfirmed.length,
             holdBackActiveWord = true,
+            allowShortOpenExpansion = hasPriorOpen,
           )
         if (splitPos > 0 && splitPos <= cleanFull.length) {
           val chunk = cleanFull.substring(0, splitPos).trim()
-          if (chunk.isNotEmpty() && meetsTimeoutClauseMinimum(chunk, isCjkDominant(chunk))) {
-            return listOf(chunk)
+          val chunkMeetsFloor =
+            if (hasPriorOpen) {
+              meetsOpenContinuationFloor(chunk, isCjkDominant(chunk))
+            } else {
+              meetsTimeoutClauseMinimum(chunk, isCjkDominant(chunk))
+            }
+          if (chunk.isNotEmpty() && chunkMeetsFloor) {
+            val kind =
+              if (endsWithClauseOrSentencePunctuation(chunk)) {
+                LiveClauseBoundaryKind.CLOSED
+              } else {
+                LiveClauseBoundaryKind.OPEN
+              }
+            return listOf(ExtractedLiveClause(chunk, kind))
           }
         }
         emptyList()
       }
     }
+  }
+
+  /**
+   * Returns `true` when an expanded open clause has reached its safety cap (`180` Latin chars /
+   * `32` words / `75` CJK chars) and should lock before growing too slow to re-translate cleanly.
+   */
+  fun shouldCloseOpenClauseAtCap(text: String): Boolean {
+    val clean = text.trim()
+    if (clean.isEmpty()) return false
+    return if (isCjkDominant(clean)) {
+      clean.count { !it.isWhitespace() } >= MAX_OPEN_CLAUSE_CJK_CHARS
+    } else {
+      clean.length >= MAX_OPEN_CLAUSE_LATIN_CHARS || countWords(clean) >= MAX_OPEN_CLAUSE_WORDS
+    }
+  }
+
+  private fun endsWithClauseOrSentencePunctuation(text: String): Boolean {
+    val clean = text.trimEnd()
+    if (clean.isEmpty()) return false
+    val last = clean.last()
+    return last in SENTENCE_TERMINATORS || last in CLAUSE_PUNCTUATION
   }
 
   /** Returns `true` when [text] has grown large enough to justify micro-pause splitting cleanly. */
@@ -503,10 +631,22 @@ internal object LiveTranslateSentenceStreamer {
       text.length >= MIN_TIMEOUT_CLAUSE_LATIN_CHARS
   }
 
+  private fun meetsOpenContinuationFloor(text: String, cjk: Boolean): Boolean {
+    val clean = text.trim()
+    if (clean.isEmpty()) return false
+    if (endsWithClauseOrSentencePunctuation(clean)) return true
+    return if (cjk) {
+      clean.count { !it.isWhitespace() } >= MIN_OPEN_CONTINUATION_CJK_CHARS
+    } else {
+      countWords(clean) >= MIN_OPEN_CONTINUATION_WORDS
+    }
+  }
+
   private fun findSafeClauseSplitOffset(
     text: String,
     confirmedLength: Int,
     holdBackActiveWord: Boolean,
+    allowShortOpenExpansion: Boolean = false,
   ): Int {
     val cjk = isCjkDominant(text)
     val minLeft = if (cjk) MIN_PUNCT_LEFT_CJK_CHARS else MIN_PUNCT_LEFT_LATIN_CHARS
@@ -554,21 +694,28 @@ internal object LiveTranslateSentenceStreamer {
     // 3. Respect confirmed boundary when ASR already committed a meaningful prefix before interim text.
     if (confirmedLength in 1 until text.length) {
       val confirmedSlice = text.substring(0, confirmedLength).trim()
-      if (meetsTimeoutClauseMinimum(confirmedSlice, isCjkDominant(confirmedSlice))) {
+      val cjkConf = isCjkDominant(confirmedSlice)
+      val ok =
+        if (allowShortOpenExpansion) meetsOpenContinuationFloor(confirmedSlice, cjkConf)
+        else meetsTimeoutClauseMinimum(confirmedSlice, cjkConf)
+      if (ok) {
         return confirmedLength
       }
     }
 
     // 4. Cut cleanly at last word / CJK boundary, optionally holding back the actively spoken final word.
+    val minWordsForHoldBack =
+      if (allowShortOpenExpansion) MIN_OPEN_CONTINUATION_WORDS + 1
+      else MIN_WORDS_TO_HOLD_BACK_ACTIVE_TAIL
     if (!cjk) {
       val wordSpans = findWordSpans(text)
-      if (wordSpans.size >= MIN_WORDS_TO_HOLD_BACK_ACTIVE_TAIL) {
+      if (wordSpans.size >= minWordsForHoldBack) {
         val targetWordIdx =
           if (holdBackActiveWord) wordSpans.lastIndex - 1 else wordSpans.lastIndex
         val boundedIdx =
           wordSpans.indexOfLast { it.second <= searchLimit }.let { idx ->
             when {
-              idx >= MIN_WORDS_TO_HOLD_BACK_ACTIVE_TAIL - 2 ->
+              idx >= minWordsForHoldBack - 2 ->
                 minOf(idx, targetWordIdx)
               else -> targetWordIdx
             }
@@ -580,8 +727,11 @@ internal object LiveTranslateSentenceStreamer {
       return if (holdBackActiveWord) -1 else text.length
     } else {
       val maxEnd = minOf(text.length, MAX_CJK_CLAUSE_CHARS)
+      val minCjkLen =
+        if (allowShortOpenExpansion) MIN_OPEN_CONTINUATION_CJK_CHARS + 2
+        else MIN_CJK_CHARS_TO_HOLD_BACK_TAIL
       return if (holdBackActiveWord) {
-        if (text.length >= MIN_CJK_CHARS_TO_HOLD_BACK_TAIL) {
+        if (text.length >= minCjkLen) {
           minOf(maxEnd, text.length - 2)
         } else {
           -1
@@ -848,10 +998,7 @@ internal class LiveClausePacingTracker(
     }
   }
 
-  /**
-   * Evaluates whether active pending text should force-commit a clause right now via acoustic
-   * pause (~450 ms / ~250 ms) or the 2.0 s continuous-speech timeout.
-   */
+  /** Backwards-compatible wrapper returning raw forced clause strings. */
   fun evaluateForcedCommit(
     remainingConfirmedText: String,
     remainingFullText: String,
@@ -859,7 +1006,31 @@ internal class LiveClausePacingTracker(
     lastSpeechActivityMs: Long,
     isFinalizingAsr: Boolean,
     nowMs: Long,
-  ): Pair<LiveClauseCommitTrigger, List<String>>? {
+  ): Pair<LiveClauseCommitTrigger, List<String>>? =
+    evaluateForcedClauses(
+      remainingConfirmedText = remainingConfirmedText,
+      remainingFullText = remainingFullText,
+      quietDurationMs = quietDurationMs,
+      lastSpeechActivityMs = lastSpeechActivityMs,
+      isFinalizingAsr = isFinalizingAsr,
+      nowMs = nowMs,
+      priorOpenClauseText = "",
+    )?.let { (trigger, clauses) -> trigger to clauses.map { it.text } }
+
+  /**
+   * Evaluates whether active pending text should force-commit a clause right now via acoustic
+   * pause (~450 ms / ~250 ms) or the 2.0 s continuous-speech timeout, returning typed
+   * [ExtractedLiveClause] entries so open clauses expand progressively until closed.
+   */
+  fun evaluateForcedClauses(
+    remainingConfirmedText: String,
+    remainingFullText: String,
+    quietDurationMs: Long,
+    lastSpeechActivityMs: Long,
+    isFinalizingAsr: Boolean,
+    nowMs: Long,
+    priorOpenClauseText: String = "",
+  ): Pair<LiveClauseCommitTrigger, List<ExtractedLiveClause>>? {
     val cleanFull = remainingFullText.trim()
     if (isFinalizingAsr || cleanFull.isEmpty()) {
       return null
@@ -881,10 +1052,11 @@ internal class LiveClausePacingTracker(
           lastSpeechActivityMs != lastPauseTriggeredSpeechMs
       ) {
         val clauses =
-          LiveTranslateSentenceStreamer.extractForcedClause(
+          LiveTranslateSentenceStreamer.extractForcedClauses(
             remainingConfirmedText = remainingConfirmedText,
             remainingFullText = cleanFull,
             trigger = LiveClauseCommitTrigger.PAUSE,
+            priorOpenClauseText = priorOpenClauseText,
           )
         if (clauses.isNotEmpty()) {
           lastPauseTriggeredSpeechMs = lastSpeechActivityMs
@@ -894,10 +1066,11 @@ internal class LiveClausePacingTracker(
 
       if (clauseAgeMs >= forceClauseTimeoutMs) {
         val clauses =
-          LiveTranslateSentenceStreamer.extractForcedClause(
+          LiveTranslateSentenceStreamer.extractForcedClauses(
             remainingConfirmedText = remainingConfirmedText,
             remainingFullText = cleanFull,
             trigger = LiveClauseCommitTrigger.TIMEOUT_2S,
+            priorOpenClauseText = priorOpenClauseText,
           )
         if (clauses.isNotEmpty()) {
           return LiveClauseCommitTrigger.TIMEOUT_2S to clauses
@@ -920,5 +1093,106 @@ internal class LiveClausePacingTracker(
     const val DEFAULT_PAUSE_CLAUSE_DELAY_MS = 450L
     const val DEFAULT_LONG_CLAUSE_MICRO_PAUSE_MS = 250L
     const val DEFAULT_FORCE_CLAUSE_TIMEOUT_MS = 2_000L
+  }
+}
+
+/**
+ * Coordinates incremental expansion (`A` -> `A + B` -> `A + B + C`) of unclosed progressive
+ * clauses until a natural clause/sentence boundary or utterance end closes the entry cleanly.
+ */
+internal class LiveProgressiveClauseBuffer {
+  private var openClauseId: String? = null
+  private var openSourceText: String = ""
+
+  val currentOpenId: String?
+    get() = openClauseId
+
+  val currentOpenSourceText: String
+    get() = openSourceText
+
+  fun reset() {
+    openClauseId = null
+    openSourceText = ""
+  }
+
+  fun advance(
+    clause: ExtractedLiveClause,
+    allocateId: () -> String,
+  ): ProgressiveClauseStep {
+    val cleanClause = clause.text.trim()
+    val existingId = openClauseId
+    val existingSource = openSourceText
+    return if (existingId != null && existingSource.isNotBlank()) {
+      val merged = LiveTranslateSentenceStreamer.joinClauses(listOf(existingSource, cleanClause))
+      val closeNow =
+        clause.kind == LiveClauseBoundaryKind.CLOSED ||
+          LiveTranslateSentenceStreamer.shouldCloseOpenClauseAtCap(merged)
+      if (closeNow) {
+        openClauseId = null
+        openSourceText = ""
+      } else {
+        openSourceText = merged
+      }
+      ProgressiveClauseStep(
+        clauseId = existingId,
+        fullSourceText = merged,
+        isExpandingExisting = true,
+        shouldCloseAfterCommit = closeNow,
+      )
+    } else {
+      val id = allocateId()
+      val closeNow =
+        clause.kind == LiveClauseBoundaryKind.CLOSED ||
+          LiveTranslateSentenceStreamer.shouldCloseOpenClauseAtCap(cleanClause)
+      if (!closeNow) {
+        openClauseId = id
+        openSourceText = cleanClause
+      }
+      ProgressiveClauseStep(
+        clauseId = id,
+        fullSourceText = cleanClause,
+        isExpandingExisting = false,
+        shouldCloseAfterCommit = closeNow,
+      )
+    }
+  }
+
+  fun closeAtUtteranceEnd(
+    trailingTailText: String,
+    allocateId: () -> String,
+  ): ProgressiveClauseStep? {
+    val cleanTail = trailingTailText.trim()
+    val existingId = openClauseId
+    val existingSource = openSourceText
+    openClauseId = null
+    openSourceText = ""
+    return when {
+      existingId != null && cleanTail.isNotEmpty() -> {
+        ProgressiveClauseStep(
+          clauseId = existingId,
+          fullSourceText =
+            LiveTranslateSentenceStreamer.joinClauses(listOf(existingSource, cleanTail)),
+          isExpandingExisting = true,
+          shouldCloseAfterCommit = true,
+        )
+      }
+      existingId != null -> {
+        ProgressiveClauseStep(
+          clauseId = existingId,
+          fullSourceText = existingSource,
+          isExpandingExisting = true,
+          shouldCloseAfterCommit = true,
+        )
+      }
+      cleanTail.isNotEmpty() -> {
+        ProgressiveClauseStep(
+          clauseId = allocateId(),
+          fullSourceText = cleanTail,
+          isExpandingExisting = false,
+          shouldCloseAfterCommit = true,
+        )
+      }
+      else -> null
+    }
   }
 }

@@ -38,9 +38,13 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEnd
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVoiceClipRecorder
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.DispatchedStripResult
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.ExtractedLiveClause
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveClauseBoundaryKind
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveClauseCommitTrigger
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveClausePacingTracker
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveProgressiveClauseBuffer
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.ProgressiveClauseStep
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.splitConfirmedAndInterim
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.asrRecordingErrorCause
@@ -139,7 +143,24 @@ constructor(
   @Volatile private var lastRawConfirmedText: String = ""
   @Volatile private var lastRawInterimText: String = ""
   private val clausePacingTracker = LiveClausePacingTracker()
+  private val progressiveClauseBuffer = LiveProgressiveClauseBuffer()
   private val pacingLock = Any()
+
+  private data class CaptionTranslationState(
+    val revision: Long,
+    val latestSourceText: String,
+  )
+
+  private data class CaptionTranslationWorkItem(
+    val entryId: String,
+    val revision: Long,
+  )
+
+  private val translationStateById = ConcurrentHashMap<String, CaptionTranslationState>()
+  private val translationJobLock = Any()
+  @Volatile private var activeTranslatingEntryId: String? = null
+  @Volatile private var activeTranslatingRevision: Long = 0L
+  @Volatile private var activeTranslatingModel: Model? = null
 
   internal val sessionSaveMutex = Mutex()
   internal val deletedSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -170,7 +191,7 @@ constructor(
   private var amplitudeJob: Job? = null
   private var pauseFlushJob: Job? = null
   private var translationWorkerJob: Job? = null
-  private var translationQueue: Channel<Pair<String, String>>? = null
+  private var translationQueue: Channel<CaptionTranslationWorkItem>? = null
 
   init {
     refreshPermissions()
@@ -363,7 +384,21 @@ constructor(
     transcriptTracker.resetForNewSegment()
     silenceEndpointDetector.reset()
     audioClipRecorder.reset()
-    activeSegmentDispatchedWords.set(0)
+    synchronized(pacingLock) {
+      activeSegmentDispatchedWords.set(0)
+      activeSegmentDispatchedPrefix = ""
+      lastRawCumulativeText = ""
+      lastRawConfirmedText = ""
+      lastRawInterimText = ""
+      clausePacingTracker.reset()
+      progressiveClauseBuffer.reset()
+    }
+    synchronized(translationJobLock) {
+      translationStateById.clear()
+      activeTranslatingEntryId = null
+      activeTranslatingRevision = 0L
+      activeTranslatingModel = null
+    }
     val nextGroup = allocateNextUtteranceGroup()
     if (!isRunning) {
       currentSessionIdInternal = UUID.randomUUID().toString()
@@ -435,6 +470,13 @@ constructor(
       lastRawConfirmedText = ""
       lastRawInterimText = ""
       clausePacingTracker.reset()
+      progressiveClauseBuffer.reset()
+    }
+    synchronized(translationJobLock) {
+      translationStateById.clear()
+      activeTranslatingEntryId = null
+      activeTranslatingRevision = 0L
+      activeTranslatingModel = null
     }
     pendingAudioByEntryId.clear()
     currentSessionIdInternal = UUID.randomUUID().toString()
@@ -547,7 +589,7 @@ constructor(
     }
     activeAsrService = service
 
-    val txQueue = Channel<Pair<String, String>>(Channel.UNLIMITED)
+    val txQueue = Channel<CaptionTranslationWorkItem>(Channel.UNLIMITED)
     translationQueue = txQueue
     translationWorkerJob = sessionScope.launch { runTranslationWorker(epoch, txQueue) }
 
@@ -711,7 +753,8 @@ constructor(
       )
 
     val nowMs = SystemClock.elapsedRealtime()
-    val completedSentences: List<String>
+    val groupId = activeUtteranceGroupId
+    val clauseSteps: List<ProgressiveClauseStep>
     val stripped: DispatchedStripResult
     synchronized(pacingLock) {
       lastRawCumulativeText = cleanCumulative
@@ -727,30 +770,42 @@ constructor(
           dispatchedWordCount = activeSegmentDispatchedWords.get(),
         )
 
-      completedSentences =
-        LiveTranslateSentenceStreamer.extractCompletedSentences(
+      val completedClauses =
+        LiveTranslateSentenceStreamer.extractCompletedClauses(
           remainingConfirmedText = currentStrip.remainingConfirmedText,
           remainingFullText = currentStrip.remainingFullText,
+          priorOpenClauseText = progressiveClauseBuffer.currentOpenSourceText,
         )
-      if (completedSentences.isNotEmpty()) {
-        for (sentence in completedSentences) {
-          activeSegmentDispatchedWords.addAndGet(LiveTranslateSentenceStreamer.countWords(sentence))
-          activeSegmentDispatchedPrefix =
-            LiveTranslateSentenceStreamer.joinClauses(listOf(activeSegmentDispatchedPrefix, sentence))
+      clauseSteps =
+        if (completedClauses.isNotEmpty()) {
+          buildList {
+            for (clause in completedClauses) {
+              activeSegmentDispatchedWords.addAndGet(
+                LiveTranslateSentenceStreamer.countWords(clause.text)
+              )
+              activeSegmentDispatchedPrefix =
+                LiveTranslateSentenceStreamer.joinClauses(
+                  listOf(activeSegmentDispatchedPrefix, clause.text)
+                )
+              add(progressiveClauseBuffer.advance(clause) { UUID.randomUUID().toString() })
+            }
+          }.also {
+            currentStrip =
+              LiveTranslateSentenceStreamer.stripDispatchedPrefix(
+                fullText = cleanCumulative,
+                confirmedText = confirmed,
+                interimText = interim,
+                dispatchedPrefixText = activeSegmentDispatchedPrefix,
+                dispatchedWordCount = activeSegmentDispatchedWords.get(),
+              )
+            clausePacingTracker.onImmediateClausesCommitted(
+              remainingAfterCommit = currentStrip.remainingFullText,
+              nowMs = nowMs,
+            )
+          }
+        } else {
+          emptyList()
         }
-        currentStrip =
-          LiveTranslateSentenceStreamer.stripDispatchedPrefix(
-            fullText = cleanCumulative,
-            confirmedText = confirmed,
-            interimText = interim,
-            dispatchedPrefixText = activeSegmentDispatchedPrefix,
-            dispatchedWordCount = activeSegmentDispatchedWords.get(),
-          )
-        clausePacingTracker.onImmediateClausesCommitted(
-          remainingAfterCommit = currentStrip.remainingFullText,
-          nowMs = nowMs,
-        )
-      }
       clausePacingTracker.onPendingTranscriptChanged(
         remainingFullText = currentStrip.remainingFullText,
         nowMs = nowMs,
@@ -758,15 +813,10 @@ constructor(
       stripped = currentStrip
     }
 
-    val groupId = activeUtteranceGroupId
-    if (completedSentences.isNotEmpty()) {
-      for (sentence in completedSentences) {
-        val sentenceAudio = audioClipRecorder.consumeUtterance()
-        commitCaptionSegment(
-          sourceText = sentence,
-          audioPcm16 = sentenceAudio,
-          utteranceGroupId = groupId,
-        )
+    if (clauseSteps.isNotEmpty()) {
+      for (step in clauseSteps) {
+        val clauseAudio = if (step.shouldCloseAfterCommit) audioClipRecorder.consumeUtterance() else null
+        applyCaptionClauseStep(step = step, audioPcm16 = clauseAudio, utteranceGroupId = groupId)
       }
     }
 
@@ -776,14 +826,14 @@ constructor(
       when {
         remainingFull.isNotBlank() ->
           silenceEndpointDetector.onUserTranscriptUpdated(remainingFull, nowMs)
-        completedSentences.isNotEmpty() || hasGroupEntries ->
+        clauseSteps.isNotEmpty() || hasGroupEntries ->
           silenceEndpointDetector.onUserTranscriptUpdated(cleanCumulative, nowMs)
         else -> {
           silenceEndpointDetector.reset()
           false
         }
       }
-    if (changed && (remainingFull.isNotBlank() || completedSentences.isNotEmpty())) {
+    if (changed && (remainingFull.isNotBlank() || clauseSteps.isNotEmpty())) {
       audioClipRecorder.markSpeechActivity()
     }
     val endpointStatus =
@@ -802,7 +852,7 @@ constructor(
       )
     }
 
-    if (remainingFull.isNotBlank() || hasGroupEntries || completedSentences.isNotEmpty()) {
+    if (remainingFull.isNotBlank() || hasGroupEntries || clauseSteps.isNotEmpty()) {
       if (changed || pauseFlushJob?.isActive != true) {
         scheduleSilenceCountdown(epoch)
       }
@@ -839,8 +889,9 @@ constructor(
             nowMs = nowMs,
           )
 
-          if (hasPendingText) {
-            var forcedToCommit: Pair<LiveClauseCommitTrigger, List<String>>? = null
+          val shouldTranslateNow = state.translationEnabled && state.selectedAiModel != null
+          if (hasPendingText && shouldTranslateNow) {
+            var forcedSteps: List<ProgressiveClauseStep> = emptyList()
             var updatedStrip: DispatchedStripResult? = null
             synchronized(pacingLock) {
               val rawFull = lastRawCumulativeText.ifBlank { state.liveOriginalText }
@@ -861,25 +912,29 @@ constructor(
                   )
                 val quietDurationMs = silenceEndpointDetector.quietDurationMs(nowMs)
                 val forced =
-                  clausePacingTracker.evaluateForcedCommit(
+                  clausePacingTracker.evaluateForcedClauses(
                     remainingConfirmedText = currentStrip.remainingConfirmedText,
                     remainingFullText = currentStrip.remainingFullText,
                     quietDurationMs = quietDurationMs,
                     lastSpeechActivityMs = nowMs - quietDurationMs,
                     isFinalizingAsr = false,
                     nowMs = nowMs,
+                    priorOpenClauseText = progressiveClauseBuffer.currentOpenSourceText,
                   )
                 if (forced != null) {
-                  forcedToCommit = forced
-                  for (clause in forced.second) {
-                    activeSegmentDispatchedWords.addAndGet(
-                      LiveTranslateSentenceStreamer.countWords(clause)
-                    )
-                    activeSegmentDispatchedPrefix =
-                      LiveTranslateSentenceStreamer.joinClauses(
-                        listOf(activeSegmentDispatchedPrefix, clause)
-                      )
-                  }
+                  forcedSteps =
+                    buildList {
+                      for (clause in forced.second) {
+                        activeSegmentDispatchedWords.addAndGet(
+                          LiveTranslateSentenceStreamer.countWords(clause.text)
+                        )
+                        activeSegmentDispatchedPrefix =
+                          LiveTranslateSentenceStreamer.joinClauses(
+                            listOf(activeSegmentDispatchedPrefix, clause.text)
+                          )
+                        add(progressiveClauseBuffer.advance(clause) { UUID.randomUUID().toString() })
+                      }
+                    }
                   val nextStrip =
                     LiveTranslateSentenceStreamer.stripDispatchedPrefix(
                       fullText = rawFull,
@@ -897,11 +952,12 @@ constructor(
               }
             }
 
-            forcedToCommit?.let { (_, forcedClauses) ->
-              for (clause in forcedClauses) {
-                val clauseAudio = audioClipRecorder.consumeUtterance()
-                commitCaptionSegment(
-                  sourceText = clause,
+            if (forcedSteps.isNotEmpty()) {
+              for (step in forcedSteps) {
+                val clauseAudio =
+                  if (step.shouldCloseAfterCommit) audioClipRecorder.consumeUtterance() else null
+                applyCaptionClauseStep(
+                  step = step,
                   audioPcm16 = clauseAudio,
                   utteranceGroupId = groupId,
                 )
@@ -932,7 +988,11 @@ constructor(
           val remainingMs = silenceEndpointDetector.remainingDelayMs(nowMs)
           if (remainingMs <= 0L) break
           val clauseWakeMs =
-            if (stillHasPendingText) {
+            if (
+              stillHasPendingText &&
+                currentState.translationEnabled &&
+                currentState.selectedAiModel != null
+            ) {
               clausePacingTracker.nextWakeDelayMs(nowMs).let {
                 if (it <= 0L) SILENCE_TICK_INTERVAL_MS else it
               }
@@ -962,8 +1022,16 @@ constructor(
     val nextGroupId =
       if (tail.isNotEmpty() || hadGroupEntries) allocateNextUtteranceGroup()
       else finishingGroupId
+    val endStep: ProgressiveClauseStep?
+    val hadOnlyOpenWithoutTail: Boolean
     synchronized(pacingLock) {
       clausePacingTracker.reset()
+      val hadOpen = progressiveClauseBuffer.currentOpenId != null
+      hadOnlyOpenWithoutTail = hadOpen && tail.isEmpty()
+      endStep =
+        progressiveClauseBuffer.closeAtUtteranceEnd(trailingTailText = tail) {
+          UUID.randomUUID().toString()
+        }
       if (tail.isNotEmpty()) {
         activeSegmentDispatchedWords.addAndGet(LiveTranslateSentenceStreamer.countWords(tail))
         activeSegmentDispatchedPrefix =
@@ -980,13 +1048,24 @@ constructor(
         silenceEndpointStatus = SilenceEndpointStatus(),
       )
     }
-    if (tail.isNotEmpty()) {
+    if (endStep != null) {
       val tailAudio = audioClipRecorder.consumeUtterance()
-      commitCaptionSegment(
-        sourceText = tail,
-        audioPcm16 = tailAudio,
-        utteranceGroupId = finishingGroupId,
-      )
+      if (hadOnlyOpenWithoutTail) {
+        if (tailAudio != null && tailAudio.size >= 2) {
+          persistEntryAudioAndSave(
+            sessionId = currentSessionIdInternal,
+            entryId = endStep.clauseId,
+            pcmBytes = tailAudio,
+            sampleRateHz = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
+          )
+        }
+      } else {
+        applyCaptionClauseStep(
+          step = endStep,
+          audioPcm16 = tailAudio,
+          utteranceGroupId = finishingGroupId,
+        )
+      }
     }
   }
 
@@ -996,30 +1075,45 @@ constructor(
     return next
   }
 
-  private fun commitCaptionSegment(
-    sourceText: String,
+  private fun applyCaptionClauseStep(
+    step: ProgressiveClauseStep,
     audioPcm16: ByteArray? = null,
     utteranceGroupId: Long = activeUtteranceGroupId,
   ) {
-    val trimmed = sourceText.trim()
+    val trimmed = step.fullSourceText.trim()
     if (trimmed.isEmpty()) return
     val state = _uiState.value
     val aiModel = state.selectedAiModel
     val shouldTranslate = state.translationEnabled && aiModel != null
     val sessionIdSnapshot = currentSessionIdInternal
-    val entryId = UUID.randomUUID().toString()
-    val newEntry =
-      LiveCaptionEntry(
-        id = entryId,
-        sourceText = trimmed,
-        isTranslating = shouldTranslate,
-        timestampMs = System.currentTimeMillis(),
-        utteranceGroupId = utteranceGroupId,
-      )
-    _uiState.update { cur ->
-      val updated = (cur.entries + newEntry).takeLast(MAX_STORED_CAPTION_ENTRIES)
-      cur.copy(entries = updated)
+    val entryId = step.clauseId
+    val entryExists = step.isExpandingExisting && _uiState.value.entries.any { it.id == entryId }
+
+    if (entryExists) {
+      // Preserve the previous visible translation ("translated A") until the updated clause
+      // ("A + B") produces its first translated token, then swap cleanly.
+      updateEntry(entryId) { existing ->
+        existing.copy(
+          sourceText = trimmed,
+          isTranslating = shouldTranslate,
+          translationError = if (shouldTranslate) null else existing.translationError,
+        )
+      }
+    } else {
+      val newEntry =
+        LiveCaptionEntry(
+          id = entryId,
+          sourceText = trimmed,
+          isTranslating = shouldTranslate,
+          timestampMs = System.currentTimeMillis(),
+          utteranceGroupId = utteranceGroupId,
+        )
+      _uiState.update { cur ->
+        val updated = (cur.entries + newEntry).takeLast(MAX_STORED_CAPTION_ENTRIES)
+        cur.copy(entries = updated)
+      }
     }
+
     if (audioPcm16 != null && audioPcm16.size >= 2) {
       persistEntryAudioAndSave(
         sessionId = sessionIdSnapshot,
@@ -1027,32 +1121,49 @@ constructor(
         pcmBytes = audioPcm16,
         sampleRateHz = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
       )
-    } else {
+    } else if (step.shouldCloseAfterCommit || entryExists) {
       sessionScope.launch { autoSaveCurrentSession() }
     }
     if (shouldTranslate) {
-      translationQueue?.trySend(entryId to trimmed)
+      enqueueCaptionTranslationRevision(entryId = entryId, sourceText = trimmed)
     }
+  }
+
+  private fun enqueueCaptionTranslationRevision(entryId: String, sourceText: String) {
+    val nextRev: Long
+    synchronized(translationJobLock) {
+      nextRev = (translationStateById[entryId]?.revision ?: 0L) + 1L
+      translationStateById[entryId] = CaptionTranslationState(nextRev, sourceText)
+      if (activeTranslatingEntryId == entryId && activeTranslatingRevision < nextRev) {
+        activeTranslatingModel?.let { runningModel ->
+          runCatching { runningModel.runtimeHelper.stopResponse(runningModel) }
+        }
+      }
+    }
+    translationQueue?.trySend(CaptionTranslationWorkItem(entryId = entryId, revision = nextRev))
   }
 
   private fun enqueueRecentUntranslatedEntries() {
     val state = _uiState.value
     val aiModel = state.selectedAiModel ?: return
     if (!state.translationEnabled) return
-    val queue = translationQueue ?: return
     val recentUntranslated =
       state.entries.filter {
         it.translatedText.isBlank() && !it.isTranslating && it.translationError == null
       }
     for (entry in recentUntranslated) {
       updateEntry(entry.id) { it.copy(isTranslating = true) }
-      queue.trySend(entry.id to entry.sourceText)
+      enqueueCaptionTranslationRevision(entryId = entry.id, sourceText = entry.sourceText)
     }
   }
 
-  private suspend fun runTranslationWorker(epoch: Long, queue: Channel<Pair<String, String>>) {
-    for ((entryId, sourceText) in queue) {
+  private suspend fun runTranslationWorker(
+    epoch: Long,
+    queue: Channel<CaptionTranslationWorkItem>,
+  ) {
+    for (workItem in queue) {
       if (sessionEpoch.get() != epoch) break
+      val entryId = workItem.entryId
       val state = _uiState.value
       val model = state.selectedAiModel
       if (!state.translationEnabled || model == null) {
@@ -1070,6 +1181,22 @@ constructor(
         updateEntry(entryId) { it.copy(isTranslating = false) }
         continue
       }
+
+      val runSnapshot =
+        synchronized(translationJobLock) {
+          val latest = translationStateById[entryId]
+          if (latest == null || workItem.revision < latest.revision) {
+            null
+          } else {
+            activeTranslatingEntryId = entryId
+            activeTranslatingRevision = latest.revision
+            activeTranslatingModel = model
+            latest
+          }
+        } ?: continue
+
+      val runRev = runSnapshot.revision
+      val sourceText = runSnapshot.latestSourceText
       val targetLang = _uiState.value.targetLanguage
       try {
         val translated =
@@ -1078,26 +1205,48 @@ constructor(
             sourceText = sourceText,
             targetLanguage = targetLang,
             onPartialTranslation = { partial ->
-              if (sessionEpoch.get() == epoch) {
+              if (
+                sessionEpoch.get() == epoch &&
+                  translationStateById[entryId]?.revision == runRev &&
+                  partial.isNotBlank()
+              ) {
                 updateEntry(entryId) {
                   it.copy(translatedText = partial, isTranslating = true, translationError = null)
                 }
               }
             },
           )
-        updateEntry(entryId) {
-          it.copy(translatedText = translated, isTranslating = false, translationError = null)
+        val superseded = (translationStateById[entryId]?.revision ?: 0L) > runRev
+        if (!superseded) {
+          updateEntry(entryId) {
+            val nextText = if (translated.isNotBlank()) translated else it.translatedText
+            it.copy(translatedText = nextText, isTranslating = false, translationError = null)
+          }
+          autoSaveCurrentSession()
         }
-        autoSaveCurrentSession()
       } catch (e: CancellationException) {
-        updateEntry(entryId) { it.copy(isTranslating = false) }
+        val superseded = (translationStateById[entryId]?.revision ?: 0L) > runRev
+        if (!superseded) {
+          updateEntry(entryId) { it.copy(isTranslating = false) }
+        }
         throw e
       } catch (e: Exception) {
-        Log.w(TAG, "Live Caption segment translation failed", e)
-        updateEntry(entryId) {
-          it.copy(isTranslating = false, translationError = e.message ?: "Translation failed")
+        val superseded = (translationStateById[entryId]?.revision ?: 0L) > runRev
+        if (!superseded) {
+          Log.w(TAG, "Live Caption segment translation failed", e)
+          updateEntry(entryId) {
+            it.copy(isTranslating = false, translationError = e.message ?: "Translation failed")
+          }
+          autoSaveCurrentSession()
         }
-        autoSaveCurrentSession()
+      } finally {
+        synchronized(translationJobLock) {
+          if (activeTranslatingEntryId == entryId && activeTranslatingRevision == runRev) {
+            activeTranslatingEntryId = null
+            activeTranslatingRevision = 0L
+            activeTranslatingModel = null
+          }
+        }
       }
     }
   }
@@ -1201,6 +1350,16 @@ constructor(
     amplitudeJob = null
     asrLoopJob?.cancel()
     asrLoopJob = null
+    synchronized(pacingLock) {
+      progressiveClauseBuffer.reset()
+    }
+    synchronized(translationJobLock) {
+      translationStateById.clear()
+      activeTranslatingEntryId = null
+      activeTranslatingRevision = 0L
+      activeTranslatingModel?.let { m -> runCatching { m.runtimeHelper.stopResponse(m) } }
+      activeTranslatingModel = null
+    }
     translationQueue?.close()
     translationQueue = null
     translationWorkerJob?.cancel()
