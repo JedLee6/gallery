@@ -20,7 +20,9 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.media.projection.MediaProjection
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -121,6 +123,7 @@ constructor(
   private val asrServiceProvider: AsrServiceProvider,
   private val asrSettingsRepository: AsrSettingsRepository,
   private val speechSelectionUseCase: SpeechSelectionUseCase,
+  private val screenCaptureController: SkyDiveScreenCaptureController,
   @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
   @param:DefaultDispatcher private val inferenceDispatcher: CoroutineDispatcher,
 ) {
@@ -186,6 +189,16 @@ constructor(
           syncAsrEngineMetadata()
           prepareAsrEngine()
         }
+      }
+    }
+    sessionScope.launch {
+      screenCaptureController.isScreenShareActive.collect { active ->
+        _uiState.update { it.copy(isScreenShareActive = active) }
+      }
+    }
+    sessionScope.launch {
+      screenCaptureController.latestPreviewBitmap.collect { preview ->
+        _uiState.update { it.copy(latestScreenPreview = preview) }
       }
     }
   }
@@ -281,7 +294,19 @@ constructor(
   fun disableFloatingOverlay() {
     stopVoiceRecording(discard = true)
     stopExecution()
+    stopScreenShare()
     _uiState.update { it.copy(isOverlayEnabled = false) }
+  }
+
+  fun startWithMediaProjection(projection: MediaProjection): Boolean =
+    screenCaptureController.startWithProjection(projection)
+
+  fun stopScreenShare() {
+    screenCaptureController.stopScreenShare()
+  }
+
+  fun toggleVisualVision(enabled: Boolean) {
+    _uiState.update { it.copy(isVisualVisionEnabled = enabled) }
   }
 
   fun toggleOverlayCollapsed() {
@@ -685,10 +710,19 @@ constructor(
               it.copy(activeAppName = snapshot.appName.ifBlank { snapshot.packageName })
             }
 
+            val wantsVisionForLlm = aiModel.supportImage && _uiState.value.isVisualVisionEnabled
+            val capturedScreenBitmap =
+              if (wantsVisionForLlm || screenCaptureController.isScreenShareActive.value) {
+                captureVisualScreenBitmap(activeService)
+              } else {
+                null
+              }
+            val llmImageBitmap = capturedScreenBitmap.takeIf { wantsVisionForLlm }
+
             val nudge =
               when {
                 sameActionRepeatCount >= 1 ->
-                  "Previous action did not advance the goal. Pick a DIFFERENT element, use open_app, scroll, or back."
+                  "Previous action did not advance the goal. Pick a DIFFERENT action, tap visual icons with tap_xy, use swipe/swipe_sequence for games, open_app, or back."
                 parseFailureRetryCount > 0 ->
                   "Reply ONLY with one valid JSON object matching the schema. Example: {\"action\":\"open_app\",\"app\":\"YouTube\",\"reason\":\"open app\"}"
                 else -> null
@@ -702,17 +736,35 @@ constructor(
                 maxSteps = SKYDIVE_MAX_STEPS_PER_COMMAND,
                 actionHistory = historyLines,
                 matchingApps = relatedApps,
+                hasVisualScreenshot = llmImageBitmap != null,
                 nudge = nudge,
               )
 
             _uiState.update {
-              it.copy(statusMessage = "Step $step/${SKYDIVE_MAX_STEPS_PER_COMMAND}: AI thinking")
+              it.copy(
+                statusMessage =
+                  if (llmImageBitmap != null) {
+                    "Step $step/${SKYDIVE_MAX_STEPS_PER_COMMAND}: AI seeing screen"
+                  } else {
+                    "Step $step/${SKYDIVE_MAX_STEPS_PER_COMMAND}: AI thinking"
+                  }
+              )
             }
 
-            val rawResponse = runSingleLlmDecisionStep(aiModel, prompt)
+            val rawResponse =
+              runSingleLlmDecisionStep(
+                model = aiModel,
+                prompt = prompt,
+                screenshotBitmap = llmImageBitmap,
+              )
             currentCoroutineContext().ensureActive()
 
-            val action = SkyDiveActionParser.parse(rawResponse)
+            val action =
+              SkyDiveActionParser.parse(
+                rawResponse = rawResponse,
+                screenWidthPx = snapshot.screenWidthPx,
+                screenHeightPx = snapshot.screenHeightPx,
+              )
             if (action == null) {
               Log.w(TAG, "Step $step unparseable LLM reply: $rawResponse")
               parseFailureRetryCount++
@@ -790,6 +842,10 @@ constructor(
               when (action) {
                 is SkyDiveAction.OpenApp -> 1_300L
                 is SkyDiveAction.TypeText -> 850L
+                is SkyDiveAction.SwipeSequence -> 400L
+                is SkyDiveAction.SwipeDirection,
+                is SkyDiveAction.SwipeCoordinates -> 420L
+                is SkyDiveAction.TapCoordinates -> 700L
                 is SkyDiveAction.Scroll -> 650L
                 is SkyDiveAction.Wait -> 250L
                 else -> 750L
@@ -861,60 +917,113 @@ constructor(
     }
   }
 
-  private suspend fun runSingleLlmDecisionStep(model: Model, prompt: String): String =
+  private suspend fun captureVisualScreenBitmap(
+    activeService: SkyDiveAccessibilityService,
+  ): Bitmap? {
+    var captured: Bitmap? = null
+    val captureOp: suspend () -> Boolean = {
+      captured =
+        if (screenCaptureController.isScreenShareActive.value) {
+          screenCaptureController.awaitScreenshot()
+            ?: activeService.takeVisualScreenshot(maxLongestSide = 768)
+        } else {
+          activeService.takeVisualScreenshot(maxLongestSide = 768)
+        }
+      captured != null
+    }
+    val guard = overlayGestureGuard
+    if (guard != null) {
+      guard(Rect(0, 0, 100_000, 100_000), captureOp)
+    } else {
+      captureOp()
+    }
+    val bitmap = captured
+    if (bitmap != null && !screenCaptureController.isScreenShareActive.value) {
+      screenCaptureController.updatePreviewFromExternalBitmap(bitmap)
+    }
+    return bitmap
+  }
+
+  private suspend fun runSingleLlmDecisionStep(
+    model: Model,
+    prompt: String,
+    screenshotBitmap: Bitmap? = null,
+  ): String =
     withContext(inferenceDispatcher) {
       currentCoroutineContext().ensureActive()
-      model.runtimeHelper.resetConversation(
-        model = model,
-        supportImage = false,
-        supportAudio = false,
-        systemInstruction = Contents.of(SkyDivePromptBuilder.SYSTEM_INSTRUCTION),
-      )
-      currentCoroutineContext().ensureActive()
-
-      val completion = CompletableDeferred<String>()
-      val rawBuilder = StringBuilder()
-
-      model.runtimeHelper.runInference(
-        model = model,
-        input = prompt,
-        resultListener = { partialResult, done, _ ->
-          if (partialResult.isNotEmpty()) {
-            rawBuilder.append(partialResult)
-          }
-          if (done && !completion.isCompleted) {
-            completion.complete(rawBuilder.toString())
-          }
-        },
-        cleanUpListener = {
-          if (!completion.isCompleted) {
-            completion.complete(rawBuilder.toString())
-          }
-        },
-        onError = { errorMsg ->
-          if (!completion.isCompleted) {
-            completion.completeExceptionally(IllegalStateException(errorMsg))
-          }
-        },
-        coroutineScope = sessionScope,
-        extraContext =
-          mapOf(
-            "enable_thinking" to "false",
-            EXTRA_CONTEXT_MAX_OUTPUT_TOKENS to "220",
-          ),
-      )
-
-      try {
-        withTimeoutOrNull(35_000L) { completion.await() }
-          ?: run {
-            runCatching { model.runtimeHelper.stopResponse(model) }
-            rawBuilder.toString()
-          }
-      } catch (e: CancellationException) {
-        runCatching { model.runtimeHelper.stopResponse(model) }
-        throw e
+      if (screenshotBitmap != null) {
+        try {
+          return@withContext invokeSingleTurn(model, prompt, screenshotBitmap)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          Log.w(
+            TAG,
+            "Vision inference failed for '${model.name}'; retrying step in text mode",
+            e,
+          )
+        }
       }
+      invokeSingleTurn(model, prompt, screenshotBitmap = null)
     }
+
+  private suspend fun invokeSingleTurn(
+    model: Model,
+    prompt: String,
+    screenshotBitmap: Bitmap?,
+  ): String {
+    model.runtimeHelper.resetConversation(
+      model = model,
+      supportImage = screenshotBitmap != null,
+      supportAudio = false,
+      systemInstruction = Contents.of(SkyDivePromptBuilder.SYSTEM_INSTRUCTION),
+    )
+    currentCoroutineContext().ensureActive()
+
+    val completion = CompletableDeferred<String>()
+    val rawBuilder = StringBuilder()
+
+    model.runtimeHelper.runInference(
+      model = model,
+      input = prompt,
+      images = if (screenshotBitmap != null) listOf(screenshotBitmap) else emptyList(),
+      resultListener = { partialResult, done, _ ->
+        if (partialResult.isNotEmpty()) {
+          rawBuilder.append(partialResult)
+        }
+        if (done && !completion.isCompleted) {
+          completion.complete(rawBuilder.toString())
+        }
+      },
+      cleanUpListener = {
+        if (!completion.isCompleted) {
+          completion.complete(rawBuilder.toString())
+        }
+      },
+      onError = { errorMsg ->
+        if (!completion.isCompleted) {
+          completion.completeExceptionally(IllegalStateException(errorMsg))
+        }
+      },
+      coroutineScope = sessionScope,
+      extraContext =
+        mapOf(
+          "enable_thinking" to "false",
+          EXTRA_CONTEXT_MAX_OUTPUT_TOKENS to "220",
+        ),
+    )
+
+    return try {
+      withTimeoutOrNull(35_000L) { completion.await() }
+        ?: run {
+          runCatching { model.runtimeHelper.stopResponse(model) }
+          rawBuilder.toString()
+        }
+    } catch (e: CancellationException) {
+      runCatching { model.runtimeHelper.stopResponse(model) }
+      throw e
+    }
+  }
 
   private suspend fun refreshInstalledApps() =
     withContext(ioDispatcher) {

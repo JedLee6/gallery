@@ -62,6 +62,7 @@ const val SKYDIVE_OVERLAY_WINDOW_TITLE = "SkyDiveFloatingController"
 class SkyDiveFloatingWindowController(
   private val context: Context,
   private val onToggleMic: () -> Unit,
+  private val onToggleScreenShare: () -> Unit,
   private val onDraftChanged: (String) -> Unit,
   private val onRunCommand: (String) -> Unit,
   private val onStopExecution: () -> Unit,
@@ -84,6 +85,7 @@ class SkyDiveFloatingWindowController(
   private var commandEditText: EditText? = null
   private var micButton: TextView? = null
   private var runOrStopButton: TextView? = null
+  private var screenShareButton: TextView? = null
   private var stepLogScrollView: ScrollView? = null
   private var stepLogTextView: TextView? = null
 
@@ -344,12 +346,30 @@ class SkyDiveFloatingWindowController(
           }
         }
       }.apply {
-        layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+        layoutParams =
+          LinearLayout.LayoutParams(0, dp(38), 1f).apply {
+            marginEnd = dp(6)
+          }
       }
     runOrStopButton = runBtn
 
+    val screenBtn =
+      createActionButton(
+        label = context.getString(R.string.skydive_floating_screen_chip),
+        bgColor = Color.parseColor("#334155"),
+      ) {
+        setImeFocusEnabled(false)
+        onToggleScreenShare()
+      }.apply {
+        setPadding(dp(10), 0, dp(10), 0)
+        layoutParams =
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38))
+      }
+    screenShareButton = screenBtn
+
     actionRow.addView(micBtn)
     actionRow.addView(runBtn)
+    actionRow.addView(screenBtn)
 
     // Scrollable execution log area
     val stepLogView =
@@ -529,6 +549,18 @@ class SkyDiveFloatingWindowController(
       )
     }
 
+    screenShareButton?.apply {
+      text =
+        if (state.isScreenShareActive) {
+          context.getString(R.string.skydive_floating_screen_active_chip)
+        } else {
+          context.getString(R.string.skydive_floating_screen_chip)
+        }
+      (background as? GradientDrawable)?.setColor(
+        if (state.isScreenShareActive) Color.parseColor("#059669") else Color.parseColor("#334155")
+      )
+    }
+
     val stepSummaryText =
       if (state.liveStepLogs.isNotEmpty()) {
         state.liveStepLogs.joinToString("\n") { step ->
@@ -576,7 +608,7 @@ class SkyDiveFloatingWindowController(
       params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
       runCatching { windowManager.updateViewLayout(root, params) }
     }
-    delay(60L)
+    delay(80L)
     return try {
       block()
     } finally {
@@ -608,6 +640,9 @@ class SkyDiveFloatingWindowController(
     expandedContainer = null
     collapsedPill = null
     commandEditText = null
+    micButton = null
+    runOrStopButton = null
+    screenShareButton = null
     stepLogScrollView = null
     stepLogTextView = null
     isFocusableForIme = false

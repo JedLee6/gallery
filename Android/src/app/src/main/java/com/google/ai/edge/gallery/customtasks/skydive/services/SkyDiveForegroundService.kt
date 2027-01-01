@@ -16,6 +16,8 @@
 
 package com.google.ai.edge.gallery.customtasks.skydive.services
 
+import android.Manifest
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -23,13 +25,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.ai.edge.gallery.MainActivity
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.skydive.views.SkyDiveScreenShareConsentActivity
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +66,7 @@ class SkyDiveForegroundService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
       ACTION_STOP -> {
+        sessionManager.stopScreenShare()
         sessionManager.disableFloatingOverlay()
         tearDownOverlayAndStop()
         return START_NOT_STICKY
@@ -67,6 +74,35 @@ class SkyDiveForegroundService : Service() {
       ACTION_SHOW_OVERLAY -> {
         ensureOverlayVisible()
         overlayController?.recenter()
+        return START_NOT_STICKY
+      }
+      ACTION_START_WITH_PROJECTION -> {
+        ensureNotificationChannel()
+        val hasMicPermission =
+          ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val serviceType =
+          if (hasMicPermission) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+              ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+          } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+          }
+        startForeground(NOTIFICATION_ID, buildNotification(), serviceType)
+        sessionManager.onFloatingServiceStarted()
+        ensureOverlayVisible()
+        observeSessionState()
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+        val resultData = extractResultDataIntent(intent)
+        if (resultCode == Activity.RESULT_OK && resultData != null) {
+          val projectionManager =
+            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+          val projection =
+            runCatching { projectionManager.getMediaProjection(resultCode, resultData) }.getOrNull()
+          if (projection != null) {
+            sessionManager.startWithMediaProjection(projection)
+          }
+        }
         return START_NOT_STICKY
       }
       ACTION_START -> {
@@ -112,11 +148,19 @@ class SkyDiveForegroundService : Service() {
         SkyDiveFloatingWindowController(
           context = this,
           onToggleMic = { sessionManager.toggleVoiceCommand() },
+          onToggleScreenShare = {
+            if (sessionManager.uiState.value.isScreenShareActive) {
+              sessionManager.stopScreenShare()
+            } else {
+              SkyDiveScreenShareConsentActivity.launch(this)
+            }
+          },
           onDraftChanged = { text -> sessionManager.updateCommandDraft(text) },
           onRunCommand = { cmd -> sessionManager.submitCommand(cmd) },
           onStopExecution = { sessionManager.stopExecution() },
           onToggleCollapsed = { sessionManager.toggleOverlayCollapsed() },
           onCloseRequested = {
+            sessionManager.stopScreenShare()
             sessionManager.disableFloatingOverlay()
             tearDownOverlayAndStop()
           },
@@ -144,6 +188,7 @@ class SkyDiveForegroundService : Service() {
     sessionManager.attachOverlayGestureGuard(null)
     overlayController?.dismiss()
     overlayController = null
+    sessionManager.stopScreenShare()
     sessionManager.disableFloatingOverlay()
     serviceScope.cancel()
     super.onDestroy()
@@ -202,14 +247,36 @@ class SkyDiveForegroundService : Service() {
       .build()
   }
 
+  @Suppress("DEPRECATION")
+  private fun extractResultDataIntent(intent: Intent): Intent? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+    } else {
+      intent.getParcelableExtra(EXTRA_RESULT_DATA)
+    }
+
   companion object {
     private const val ACTION_START = "com.google.ai.edge.gallery.skydive.ACTION_START"
+    private const val ACTION_START_WITH_PROJECTION =
+      "com.google.ai.edge.gallery.skydive.ACTION_START_WITH_PROJECTION"
     private const val ACTION_STOP = "com.google.ai.edge.gallery.skydive.ACTION_STOP"
     private const val ACTION_SHOW_OVERLAY =
       "com.google.ai.edge.gallery.skydive.ACTION_SHOW_OVERLAY"
+    private const val EXTRA_RESULT_CODE = "extra_result_code"
+    private const val EXTRA_RESULT_DATA = "extra_result_data"
 
     fun startService(context: Context) {
       val intent = Intent(context, SkyDiveForegroundService::class.java).apply { action = ACTION_START }
+      ContextCompat.startForegroundService(context, intent)
+    }
+
+    fun startWithProjection(context: Context, resultCode: Int, data: Intent) {
+      val intent =
+        Intent(context, SkyDiveForegroundService::class.java).apply {
+          action = ACTION_START_WITH_PROJECTION
+          putExtra(EXTRA_RESULT_CODE, resultCode)
+          putExtra(EXTRA_RESULT_DATA, data)
+        }
       ContextCompat.startForegroundService(context, intent)
     }
 

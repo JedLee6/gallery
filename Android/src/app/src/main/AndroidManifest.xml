@@ -157,8 +157,15 @@
 
         <service
             android:name="com.google.ai.edge.gallery.customtasks.skydive.services.SkyDiveForegroundService"
-            android:foregroundServiceType="microphone"
+            android:foregroundServiceType="microphone|mediaProjection"
             android:exported="false" />
+
+        <activity
+            android:name="com.google.ai.edge.gallery.customtasks.skydive.views.SkyDiveScreenShareConsentActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
             android:name="com.google.ai.edge.gallery.customtasks.skydive.services.SkyDiveAccessibilityService"

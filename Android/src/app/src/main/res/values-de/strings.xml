@@ -1942,4 +1942,13 @@
   <string name="skydive_history_label">Letzte Befehle</string>
   <string name="skydive_empty_history">Aktiviere das schwebende Sprachfenster oder führe einen Beispielbefehl aus, um die KI-Schritte hier zu verfolgen.</string>
   <string name="skydive_clear_history">Leeren</string>
+  <string name="skydive_share_screen_button">Bildschirm teilen</string>
+  <string name="skydive_stop_screen_share_button">Freigabe beenden</string>
+  <string name="skydive_floating_screen_chip">Screen</string>
+  <string name="skydive_floating_screen_active_chip">Screen ✓</string>
+  <string name="skydive_visual_vision_toggle">Visueller Bildschirm-Modus (Screenshots &amp; x,y-Tippen)</string>
+  <string name="skydive_visual_vision_desc_supported">Ermöglicht der KI, Spiele, Buttons ohne Bedienungshilfe-Flags und Schaltflächen visuell zu erkennen und exakt per (x, y) anzutippen.</string>
+  <string name="skydive_visual_vision_desc_text_only">Das aktuelle KI-Modell unterstützt nur Text. Wechsle zu einem Vision-Modell (z. B. Gemma 3n / Gemma 4), um Screenshots visuell auszuwerten.</string>
+  <string name="skydive_screen_preview_title">Vorschau der letzten Bildschirmaufnahme</string>
+  <string name="skydive_enable_with_screen_button">Schwebendes Fenster + Bildschirm teilen</string>
 </resources>

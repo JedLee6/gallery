@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.customtasks.skydive.models
 
+import android.graphics.Bitmap
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.data.Model
@@ -28,9 +29,10 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.util.Locale
+import kotlin.math.roundToInt
 
-const val SKYDIVE_MAX_STEPS_PER_COMMAND = 12
-const val SKYDIVE_MAX_NODES_IN_PROMPT = 60
+const val SKYDIVE_MAX_STEPS_PER_COMMAND = 24
+const val SKYDIVE_MAX_NODES_IN_PROMPT = 65
 
 enum class SkyDivePhase {
   IDLE,
@@ -305,6 +307,43 @@ sealed class SkyDiveAction {
       get() = "Scroll $direction"
   }
 
+  /**
+   * Direct physical finger swipe gesture in [direction] (`left`, `right`, `up`, `down`), centered
+   * around normalized `(normX, normY)`. Ideal for games like 2048, carousels, and canvases.
+   */
+  data class SwipeDirection(
+    val direction: String,
+    val normX: Int = 500,
+    val normY: Int = 520,
+    val reason: String = "",
+  ) : SkyDiveAction() {
+    override val humanSummary: String
+      get() = "Swipe $direction"
+  }
+
+  /** Arbitrary start-to-end finger swipe across normalized `[0..1000]` coordinates. */
+  data class SwipeCoordinates(
+    val startNormX: Int,
+    val startNormY: Int,
+    val endNormX: Int,
+    val endNormY: Int,
+    val reason: String = "",
+  ) : SkyDiveAction() {
+    override val humanSummary: String
+      get() = "Swipe @($startNormX,$startNormY)->@($endNormX,$endNormY)"
+  }
+
+  /** Multi-direction rapid swipe chain executed consecutively (e.g. for 2048 / game moves). */
+  data class SwipeSequence(
+    val directions: List<String>,
+    val normX: Int = 500,
+    val normY: Int = 520,
+    val reason: String = "",
+  ) : SkyDiveAction() {
+    override val humanSummary: String
+      get() = "Swipes: ${directions.joinToString(" -> ")}"
+  }
+
   data class PressBack(val reason: String = "") : SkyDiveAction() {
     override val humanSummary: String
       get() = "Press Back"
@@ -387,7 +426,11 @@ object SkyDiveActionParser {
     return null
   }
 
-  fun parse(rawResponse: String): SkyDiveAction? {
+  fun parse(
+    rawResponse: String,
+    screenWidthPx: Int = 1080,
+    screenHeightPx: Int = 2400,
+  ): SkyDiveAction? {
     val stripped = stripThinkingAndFences(rawResponse)
     val jsonStr = extractFirstJsonObjectString(stripped) ?: return null
     val normalizedJson = jsonStr.replace(Regex(",\\s*([}\\]])"), "$1")
@@ -419,28 +462,20 @@ object SkyDiveActionParser {
         if (nodeId != null) {
           SkyDiveAction.TapNode(nodeId = nodeId, reason = reason)
         } else {
-          val x = firstInt(obj, "x", "norm_x", "center_x")
-          val y = firstInt(obj, "y", "norm_y", "center_y")
+          val x = firstNormalizedAxis(obj, screenWidthPx, "x", "norm_x", "center_x")
+          val y = firstNormalizedAxis(obj, screenHeightPx, "y", "norm_y", "center_y")
           if (x != null && y != null) {
-            SkyDiveAction.TapCoordinates(
-              normX = x.coerceIn(0, 1000),
-              normY = y.coerceIn(0, 1000),
-              reason = reason,
-            )
+            SkyDiveAction.TapCoordinates(normX = x, normY = y, reason = reason)
           } else {
             null
           }
         }
       }
-      "tap_xy", "click_xy", "tap_coordinates", "tap_point" -> {
-        val x = firstInt(obj, "x", "norm_x", "center_x")
-        val y = firstInt(obj, "y", "norm_y", "center_y")
+      "tap_xy", "click_xy", "tap_coordinates", "tap_point", "click_at", "tap_at" -> {
+        val x = firstNormalizedAxis(obj, screenWidthPx, "x", "norm_x", "center_x")
+        val y = firstNormalizedAxis(obj, screenHeightPx, "y", "norm_y", "center_y")
         if (x != null && y != null) {
-          SkyDiveAction.TapCoordinates(
-            normX = x.coerceIn(0, 1000),
-            normY = y.coerceIn(0, 1000),
-            reason = reason,
-          )
+          SkyDiveAction.TapCoordinates(normX = x, normY = y, reason = reason)
         } else if (nodeId != null) {
           SkyDiveAction.TapNode(nodeId = nodeId, reason = reason)
         } else {
@@ -465,17 +500,77 @@ object SkyDiveActionParser {
           null
         }
       }
-      "scroll", "swipe" -> {
-        val rawDir =
-          firstString(obj, "direction", "dir")?.trim()?.lowercase(Locale.ROOT) ?: "down"
-        val dir =
-          when (rawDir) {
-            "up", "down", "left", "right" -> rawDir
-            "forward" -> "down"
-            "backward", "back" -> "up"
-            else -> "down"
-          }
+      "scroll" -> {
+        val dir = normalizeDirection(firstString(obj, "direction", "dir"))
         SkyDiveAction.Scroll(direction = dir, nodeId = nodeId, reason = reason)
+      }
+      "swipe", "fling", "slide", "move" -> {
+        val dirs = firstStringList(obj, "directions", "moves", "sequence")
+        if (dirs.size >= 2) {
+          val cx = firstNormalizedAxis(obj, screenWidthPx, "x", "norm_x", "center_x") ?: 500
+          val cy = firstNormalizedAxis(obj, screenHeightPx, "y", "norm_y", "center_y") ?: 520
+          SkyDiveAction.SwipeSequence(
+            directions = dirs.take(6).map(::normalizeDirection),
+            normX = cx,
+            normY = cy,
+            reason = reason,
+          )
+        } else {
+          val x1 = firstNormalizedAxis(obj, screenWidthPx, "x1", "start_x", "from_x")
+          val y1 = firstNormalizedAxis(obj, screenHeightPx, "y1", "start_y", "from_y")
+          val x2 = firstNormalizedAxis(obj, screenWidthPx, "x2", "end_x", "to_x")
+          val y2 = firstNormalizedAxis(obj, screenHeightPx, "y2", "end_y", "to_y")
+          if (x1 != null && y1 != null && x2 != null && y2 != null) {
+            SkyDiveAction.SwipeCoordinates(
+              startNormX = x1,
+              startNormY = y1,
+              endNormX = x2,
+              endNormY = y2,
+              reason = reason,
+            )
+          } else {
+            val dir =
+              normalizeDirection(
+                dirs.firstOrNull() ?: firstString(obj, "direction", "dir")
+              )
+            val cx = firstNormalizedAxis(obj, screenWidthPx, "x", "norm_x", "center_x") ?: 500
+            val cy = firstNormalizedAxis(obj, screenHeightPx, "y", "norm_y", "center_y") ?: 520
+            SkyDiveAction.SwipeDirection(direction = dir, normX = cx, normY = cy, reason = reason)
+          }
+        }
+      }
+      "swipe_xy", "drag" -> {
+        val x1 = firstNormalizedAxis(obj, screenWidthPx, "x1", "start_x", "from_x")
+        val y1 = firstNormalizedAxis(obj, screenHeightPx, "y1", "start_y", "from_y")
+        val x2 = firstNormalizedAxis(obj, screenWidthPx, "x2", "end_x", "to_x")
+        val y2 = firstNormalizedAxis(obj, screenHeightPx, "y2", "end_y", "to_y")
+        if (x1 != null && y1 != null && x2 != null && y2 != null) {
+          SkyDiveAction.SwipeCoordinates(
+            startNormX = x1,
+            startNormY = y1,
+            endNormX = x2,
+            endNormY = y2,
+            reason = reason,
+          )
+        } else {
+          val dir = normalizeDirection(firstString(obj, "direction", "dir"))
+          SkyDiveAction.SwipeDirection(direction = dir, reason = reason)
+        }
+      }
+      "swipe_sequence", "multi_swipe", "game_moves" -> {
+        val dirs = firstStringList(obj, "directions", "moves", "sequence")
+        if (dirs.isNotEmpty()) {
+          val cx = firstNormalizedAxis(obj, screenWidthPx, "x", "norm_x", "center_x") ?: 500
+          val cy = firstNormalizedAxis(obj, screenHeightPx, "y", "norm_y", "center_y") ?: 520
+          SkyDiveAction.SwipeSequence(
+            directions = dirs.take(6).map(::normalizeDirection),
+            normX = cx,
+            normY = cy,
+            reason = reason,
+          )
+        } else {
+          null
+        }
       }
       "back", "press_back", "navigate_back", "go_back" -> SkyDiveAction.PressBack(reason = reason)
       "home", "press_home", "go_home" -> SkyDiveAction.PressHome(reason = reason)
@@ -555,20 +650,72 @@ object SkyDiveActionParser {
     }
     return null
   }
+
+  private fun normalizeDirection(rawDir: String?): String =
+    when (rawDir?.trim()?.lowercase(Locale.ROOT)) {
+      "up", "down", "left", "right" -> rawDir.trim().lowercase(Locale.ROOT)
+      "forward" -> "down"
+      "backward", "back" -> "up"
+      else -> "down"
+    }
+
+  private fun firstStringList(obj: JsonObject, vararg keys: String): List<String> {
+    for (k in keys) {
+      val el = obj.get(k) ?: continue
+      if (el.isJsonArray) {
+        val list =
+          el.asJsonArray.mapNotNull { item ->
+            if (item.isJsonPrimitive && item.asJsonPrimitive.isString) item.asString.trim()
+            else null
+          }.filter { it.isNotEmpty() }
+        if (list.isNotEmpty()) return list
+      }
+    }
+    return emptyList()
+  }
+
+  private fun firstNormalizedAxis(
+    obj: JsonObject,
+    screenDimPx: Int,
+    vararg keys: String,
+  ): Int? {
+    for (k in keys) {
+      val el = obj.get(k) ?: continue
+      if (!el.isJsonPrimitive) continue
+      val p = el.asJsonPrimitive
+      val value =
+        when {
+          p.isNumber -> p.asFloat
+          p.isString -> p.asString.replace(Regex("[^0-9.-]"), "").toFloatOrNull()
+          else -> null
+        } ?: continue
+      if (!value.isFinite()) continue
+      return when {
+        value > 0f && value < 1f -> (value * 1000f).roundToInt().coerceIn(0, 1000)
+        value > 1000f && screenDimPx > 1000 ->
+          ((value / screenDimPx.toFloat()) * 1000f).roundToInt().coerceIn(0, 1000)
+        else -> value.roundToInt().coerceIn(0, 1000)
+      }
+    }
+    return null
+  }
 }
 
 object SkyDivePromptBuilder {
 
   const val SYSTEM_INSTRUCTION =
-    """You are SkyDive, an autonomous Android phone control AI using the Accessibility service.
-Respond with EXACTLY ONE JSON object for the very next UI action and NOTHING ELSE (no markdown, no explanations outside JSON).
+    """You are SkyDive, an autonomous Android phone control AI using both Accessibility UI inspection and visual screen perception (when a screenshot image is attached).
+Respond with EXACTLY ONE JSON object for the very next UI action and NOTHING ELSE (no markdown, no prose outside JSON).
 
 Allowed actions:
 - {"action":"open_app","app":"App Name","reason":"short reason"}
 - {"action":"tap","node":12,"reason":"short reason"}
+- {"action":"tap_xy","x":500,"y":300,"reason":"tap visual icon/button at normalized [0..1000] coordinates"}
 - {"action":"type","node":5,"text":"query or message","submit":true,"reason":"short reason"}
-- {"action":"scroll","direction":"down","reason":"short reason"} (down|up|left|right)
-- {"action":"tap_xy","x":500,"y":300,"reason":"short reason"} (only if no matching node id exists; normalized 0..1000)
+- {"action":"swipe","direction":"left|right|up|down","x":500,"y":520,"reason":"move finger directly in direction (ideal for games like 2048 or carousels)"}
+- {"action":"swipe_sequence","directions":["left","down","right","down"],"reason":"up to 4 rapid swipes in order for games like 2048"}
+- {"action":"swipe_xy","x1":700,"y1":550,"x2":250,"y2":550,"reason":"custom swipe from (x1,y1) to (x2,y2)"}
+- {"action":"scroll","direction":"down|up|left|right","reason":"scroll scrollable lists or web pages"}
 - {"action":"back","reason":"short reason"}
 - {"action":"home","reason":"short reason"}
 - {"action":"wait","ms":1200,"reason":"short reason"}
@@ -576,11 +723,11 @@ Allowed actions:
 - {"action":"fail","summary":"why task cannot proceed"}
 
 Rules:
-1. Prefer "open_app" first if the requested app is not already the Active App.
-2. Prefer "tap" with a numbered [node] id from UI Elements. Never guess coordinates when a node exists.
-3. For searching in apps (e.g. YouTube, Chrome, Settings): if you only see a Search icon button [BTN], "tap" it first; once an INPUT (editable) search box appears, use "type" with "submit":true.
-4. Call "done" only when the target screen clearly shows the user's request has been completed (e.g., search results loaded for the requested keyword).
-5. Avoid repeating an action that had no effect; try another element, "scroll", or "back"."""
+1. When a screenshot is attached, visually examine the full screen in normalized [0..1000] coordinates (top-left=(0,0), center=(500,500), bottom-right=(1000,1000)).
+2. If an icon or game control (such as a 2048 Undo arrow, Restart button, toolbar icon, or WebView/Canvas control) has no matching Accessibility [node] or lacks clickable text, use "tap_xy" at its visual center (x, y)!
+3. For games like 2048 or sliding boards: use "swipe" (finger moves in exact tile direction: "left", "right", "up", "down") or "swipe_sequence" (e.g. ["left","down","right","down"]) centered around the board, rather than "scroll".
+4. Prefer "open_app" first if the requested app is not already the Active App.
+5. Call "done" only when the requested outcome or goal has been completed."""
 
   fun buildStepPrompt(
     goal: String,
@@ -589,11 +736,15 @@ Rules:
     maxSteps: Int,
     actionHistory: List<String>,
     matchingApps: List<AppLaunchTarget> = emptyList(),
+    hasVisualScreenshot: Boolean = false,
     nudge: String? = null,
   ): String =
     buildString {
       appendLine("User Goal: $goal")
       appendLine("Step: $stepNumber / $maxSteps")
+      if (hasVisualScreenshot) {
+        appendLine("Visual Input: Live phone screenshot attached (top-left=0,0, bottom-right=1000,1000). Use tap_xy or swipe for visual/canvas controls.")
+      }
       if (actionHistory.isNotEmpty()) {
         appendLine("Previous Actions:")
         actionHistory.takeLast(6).forEach { appendLine("- $it") }
@@ -630,6 +781,9 @@ data class SkyDiveUiState(
   val permissions: SkyDivePermissionState = SkyDivePermissionState(),
   val isOverlayEnabled: Boolean = false,
   val isOverlayCollapsed: Boolean = false,
+  val isVisualVisionEnabled: Boolean = true,
+  val isScreenShareActive: Boolean = false,
+  val latestScreenPreview: Bitmap? = null,
   val selectedAiModel: Model? = null,
   val availableAiModels: List<Model> = emptyList(),
   val isInitializingAiModel: Boolean = false,

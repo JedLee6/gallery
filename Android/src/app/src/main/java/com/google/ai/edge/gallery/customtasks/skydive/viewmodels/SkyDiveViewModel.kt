@@ -69,6 +69,10 @@ constructor(
 
   fun disableFloatingOverlay() = sessionManager.disableFloatingOverlay()
 
+  fun stopScreenShare() = sessionManager.stopScreenShare()
+
+  fun toggleVisualVision(enabled: Boolean) = sessionManager.toggleVisualVision(enabled)
+
   fun toggleAutoSendOnPause(enabled: Boolean) = sessionManager.toggleAutoSendOnPause(enabled)
 
   fun clearHistory() = sessionManager.clearHistory()

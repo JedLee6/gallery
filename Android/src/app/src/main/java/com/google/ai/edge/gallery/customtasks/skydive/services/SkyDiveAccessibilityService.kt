@@ -23,15 +23,21 @@ import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.Log
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.content.ContextCompat
+import androidx.core.graphics.scale
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatScreenShareHelper
 import com.google.ai.edge.gallery.customtasks.skydive.models.SKYDIVE_MAX_NODES_IN_PROMPT
 import com.google.ai.edge.gallery.customtasks.skydive.models.ScreenNodeInfo
 import com.google.ai.edge.gallery.customtasks.skydive.models.ScreenSnapshot
@@ -197,11 +203,11 @@ class SkyDiveAccessibilityService : AccessibilityService() {
           )
         } else {
           val bounds = Rect()
-          withContext(Dispatchers.Main.immediate) { node.getBoundsInScreen(bounds) }
           val clickedByAction =
             withContext(Dispatchers.Main.immediate) {
               node.refresh()
-              performClickWalkingParents(node)
+              node.getBoundsInScreen(bounds)
+              performClickIfSameTarget(node, bounds)
             }
           if (clickedByAction) {
             ActionExecutionOutcome(
@@ -248,6 +254,26 @@ class SkyDiveAccessibilityService : AccessibilityService() {
       is SkyDiveAction.TypeText -> executeTypeText(action, runWithoutOverlayOverlap)
 
       is SkyDiveAction.Scroll -> executeScroll(action, runWithoutOverlayOverlap)
+
+      is SkyDiveAction.SwipeDirection ->
+        executeSwipeDirection(
+          direction = action.direction,
+          normX = action.normX,
+          normY = action.normY,
+          runWithoutOverlayOverlap = runWithoutOverlayOverlap,
+        )
+
+      is SkyDiveAction.SwipeCoordinates ->
+        executeSwipeCoordinates(
+          startNormX = action.startNormX,
+          startNormY = action.startNormY,
+          endNormX = action.endNormX,
+          endNormY = action.endNormY,
+          runWithoutOverlayOverlap = runWithoutOverlayOverlap,
+        )
+
+      is SkyDiveAction.SwipeSequence ->
+        executeSwipeSequence(action, runWithoutOverlayOverlap)
 
       is SkyDiveAction.PressBack -> {
         val ok = withContext(Dispatchers.Main.immediate) { performGlobalAction(GLOBAL_ACTION_BACK) }
@@ -360,7 +386,8 @@ class SkyDiveAccessibilityService : AccessibilityService() {
     runWithoutOverlayOverlap: suspend (Rect?, suspend () -> Boolean) -> Boolean,
   ): ActionExecutionOutcome {
     val dir = action.direction.lowercase()
-    if (dir == "down" || dir == "up") {
+    val hasSparseUi = activeNodeMap.size < 10
+    if ((dir == "down" || dir == "up") && !hasSparseUi) {
       val scrollable =
         withContext(Dispatchers.Main.immediate) {
           val candidate = action.nodeId?.let { activeNodeMap[it] }
@@ -377,15 +404,16 @@ class SkyDiveAccessibilityService : AccessibilityService() {
       }
     }
 
+    // Visual scroll fallback: move finger in opposite direction to reveal desired content side.
     val metrics = resources.displayMetrics
     val w = metrics.widthPixels.coerceAtLeast(100).toFloat()
     val h = metrics.heightPixels.coerceAtLeast(100).toFloat()
     val (sx, sy, ex, ey) =
       when (dir) {
-        "up" -> listOf(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f)
-        "left" -> listOf(w * 0.25f, h * 0.5f, w * 0.80f, h * 0.5f)
-        "right" -> listOf(w * 0.80f, h * 0.5f, w * 0.25f, h * 0.5f)
-        else -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.28f)
+        "up" -> listOf(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.76f)
+        "left" -> listOf(w * 0.22f, h * 0.52f, w * 0.78f, h * 0.52f)
+        "right" -> listOf(w * 0.78f, h * 0.52f, w * 0.22f, h * 0.52f)
+        else -> listOf(w * 0.5f, h * 0.76f, w * 0.5f, h * 0.28f)
       }
     val swipeBounds =
       Rect(
@@ -396,9 +424,182 @@ class SkyDiveAccessibilityService : AccessibilityService() {
       )
     val ok =
       runWithoutOverlayOverlap(swipeBounds) {
-        dispatchSwipeGesture(startX = sx, startY = sy, endX = ex, endY = ey, durationMs = 340L)
+        dispatchSwipeGesture(startX = sx, startY = sy, endX = ex, endY = ey, durationMs = 320L)
       }
-    return ActionExecutionOutcome(ok, if (ok) "Swiped $dir" else "Scroll $dir failed")
+    return ActionExecutionOutcome(ok, if (ok) "Scrolled $dir" else "Scroll $dir failed")
+  }
+
+  private suspend fun executeSwipeDirection(
+    direction: String,
+    normX: Int,
+    normY: Int,
+    runWithoutOverlayOverlap: suspend (Rect?, suspend () -> Boolean) -> Boolean,
+  ): ActionExecutionOutcome {
+    val metrics = resources.displayMetrics
+    val w = metrics.widthPixels.coerceAtLeast(100).toFloat()
+    val h = metrics.heightPixels.coerceAtLeast(100).toFloat()
+    val cx = (normX.coerceIn(220, 780) / 1000f) * w
+    val cy = (normY.coerceIn(260, 760) / 1000f) * h
+    val dx = w * 0.24f
+    val dy = h * 0.18f
+    val minX = w * 0.14f
+    val maxX = w * 0.86f
+    val minY = h * 0.20f
+    val maxY = h * 0.82f
+
+    // Physical finger movement in exact `direction` (so swipe "left" pushes 2048 tiles LEFT).
+    val (sx, sy, ex, ey) =
+      when (direction.lowercase()) {
+        "left" -> listOf((cx + dx).coerceAtMost(maxX), cy, (cx - dx).coerceAtLeast(minX), cy)
+        "right" -> listOf((cx - dx).coerceAtLeast(minX), cy, (cx + dx).coerceAtMost(maxX), cy)
+        "up" -> listOf(cx, (cy + dy).coerceAtMost(maxY), cx, (cy - dy).coerceAtLeast(minY))
+        else -> listOf(cx, (cy - dy).coerceAtLeast(minY), cx, (cy + dy).coerceAtMost(maxY))
+      }
+
+    val swipeBounds =
+      Rect(
+        (minOf(sx, ex) - 24).toInt(),
+        (minOf(sy, ey) - 24).toInt(),
+        (maxOf(sx, ex) + 24).toInt(),
+        (maxOf(sy, ey) + 24).toInt(),
+      )
+    val ok =
+      runWithoutOverlayOverlap(swipeBounds) {
+        dispatchSwipeGesture(startX = sx, startY = sy, endX = ex, endY = ey, durationMs = 220L)
+      }
+    return ActionExecutionOutcome(ok, if (ok) "Swiped $direction" else "Swipe $direction failed")
+  }
+
+  private suspend fun executeSwipeCoordinates(
+    startNormX: Int,
+    startNormY: Int,
+    endNormX: Int,
+    endNormY: Int,
+    runWithoutOverlayOverlap: suspend (Rect?, suspend () -> Boolean) -> Boolean,
+  ): ActionExecutionOutcome {
+    val metrics = resources.displayMetrics
+    val w = metrics.widthPixels.coerceAtLeast(100).toFloat()
+    val h = metrics.heightPixels.coerceAtLeast(100).toFloat()
+    val sx = (startNormX.coerceIn(20, 980) / 1000f) * w
+    val sy = (startNormY.coerceIn(40, 960) / 1000f) * h
+    val ex = (endNormX.coerceIn(20, 980) / 1000f) * w
+    val ey = (endNormY.coerceIn(40, 960) / 1000f) * h
+    val swipeBounds =
+      Rect(
+        (minOf(sx, ex) - 24).toInt(),
+        (minOf(sy, ey) - 24).toInt(),
+        (maxOf(sx, ex) + 24).toInt(),
+        (maxOf(sy, ey) + 24).toInt(),
+      )
+    val ok =
+      runWithoutOverlayOverlap(swipeBounds) {
+        dispatchSwipeGesture(startX = sx, startY = sy, endX = ex, endY = ey, durationMs = 240L)
+      }
+    return ActionExecutionOutcome(
+      ok,
+      if (ok) "Swiped @($startNormX,$startNormY)->@($endNormX,$endNormY)" else "Coordinate swipe failed",
+    )
+  }
+
+  private suspend fun executeSwipeSequence(
+    action: SkyDiveAction.SwipeSequence,
+    runWithoutOverlayOverlap: suspend (Rect?, suspend () -> Boolean) -> Boolean,
+  ): ActionExecutionOutcome {
+    val metrics = resources.displayMetrics
+    val w = metrics.widthPixels.coerceAtLeast(100).toFloat()
+    val h = metrics.heightPixels.coerceAtLeast(100).toFloat()
+    val cx = (action.normX.coerceIn(220, 780) / 1000f) * w
+    val cy = (action.normY.coerceIn(260, 760) / 1000f) * h
+    val dx = w * 0.24f
+    val dy = h * 0.18f
+    val minX = w * 0.14f
+    val maxX = w * 0.86f
+    val minY = h * 0.20f
+    val maxY = h * 0.82f
+    val boardRect = Rect(minX.toInt(), minY.toInt(), maxX.toInt(), maxY.toInt())
+
+    val ok =
+      runWithoutOverlayOverlap(boardRect) {
+        var anyOk = false
+        for (dir in action.directions) {
+          val (sx, sy, ex, ey) =
+            when (dir.lowercase()) {
+              "left" -> listOf((cx + dx).coerceAtMost(maxX), cy, (cx - dx).coerceAtLeast(minX), cy)
+              "right" -> listOf((cx - dx).coerceAtLeast(minX), cy, (cx + dx).coerceAtMost(maxX), cy)
+              "up" -> listOf(cx, (cy + dy).coerceAtMost(maxY), cx, (cy - dy).coerceAtLeast(minY))
+              else -> listOf(cx, (cy - dy).coerceAtLeast(minY), cx, (cy + dy).coerceAtMost(maxY))
+            }
+          val stepOk = dispatchSwipeGesture(sx, sy, ex, ey, durationMs = 200L)
+          if (stepOk) anyOk = true
+          delay(220L)
+        }
+        anyOk
+      }
+    return ActionExecutionOutcome(
+      ok,
+      if (ok) "Executed swipes: ${action.directions.joinToString(" -> ")}"
+      else "Swipe sequence failed",
+    )
+  }
+
+  /**
+   * Captures a full-screen screenshot via [AccessibilityService.takeScreenshot] (API 30+, supported
+   * across `minSdk = 31`) scaled cleanly to an immutable software `ARGB_8888` bitmap.
+   */
+  suspend fun takeVisualScreenshot(maxLongestSide: Int = 768): Bitmap? {
+    val deferred = CompletableDeferred<Bitmap?>()
+    val mainExecutor = ContextCompat.getMainExecutor(this)
+    try {
+      takeScreenshot(
+        Display.DEFAULT_DISPLAY,
+        mainExecutor,
+        object : TakeScreenshotCallback {
+          override fun onSuccess(screenshot: ScreenshotResult) {
+            val hwBuffer = screenshot.hardwareBuffer
+            val bitmap =
+              try {
+                val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                if (wrapped == null || wrapped.isRecycled) {
+                  null
+                } else {
+                  val target =
+                    LiveChatScreenShareHelper.computeScaledDimensionsPreservingAspect(
+                      width = wrapped.width,
+                      height = wrapped.height,
+                      maxLongestSide = maxLongestSide,
+                    )
+                  val soft = wrapped.copy(Bitmap.Config.ARGB_8888, false)
+                  wrapped.recycle()
+                  if (soft == null) {
+                    null
+                  } else if (soft.width != target.width || soft.height != target.height) {
+                    val scaled = soft.scale(target.width, target.height)
+                    if (scaled !== soft) soft.recycle()
+                    scaled
+                  } else {
+                    soft
+                  }
+                }
+              } catch (e: Exception) {
+                Log.w(TAG, "Failed wrapping Accessibility screenshot", e)
+                null
+              } finally {
+                runCatching { hwBuffer.close() }
+              }
+            if (!deferred.isCompleted) deferred.complete(bitmap)
+          }
+
+          override fun onFailure(errorCode: Int) {
+            Log.w(TAG, "Accessibility takeScreenshot failed with code $errorCode")
+            if (!deferred.isCompleted) deferred.complete(null)
+          }
+        },
+      )
+    } catch (e: Exception) {
+      Log.w(TAG, "takeScreenshot threw exception", e)
+      return null
+    }
+    return withTimeoutOrNull(2_500L) { deferred.await() }
   }
 
   private fun findTargetAppRoot(
@@ -471,13 +672,24 @@ class SkyDiveAccessibilityService : AccessibilityService() {
           text
         }
 
+      val looksLikeUnflaggedControl =
+        resId.isNotEmpty() &&
+          bounds.width() >= 18 &&
+          bounds.height() >= 18 &&
+          bounds.width() <= (screenW * 0.45f).toInt() &&
+          bounds.height() <= (screenH * 0.20f).toInt() &&
+          (classShort.contains("Button", ignoreCase = true) ||
+            classShort.contains("Image", ignoreCase = true) ||
+            classShort.contains("Icon", ignoreCase = true))
+
       val isMeaningful =
         node.isEditable ||
           node.isClickable && (effectiveText.isNotEmpty() || desc.isNotEmpty() || resId.isNotEmpty()) ||
           node.isScrollable ||
           node.isCheckable ||
           effectiveText.isNotEmpty() ||
-          desc.isNotEmpty()
+          desc.isNotEmpty() ||
+          looksLikeUnflaggedControl
 
       if (isMeaningful) {
         val cx = bounds.centerX().coerceIn(0, screenW)
@@ -577,6 +789,23 @@ class SkyDiveAccessibilityService : AccessibilityService() {
       lower.contains("image") && !isClickable -> "IMG"
       else -> "TEXT"
     }
+  }
+
+  private fun performClickIfSameTarget(
+    startNode: AccessibilityNodeInfo,
+    targetBounds: Rect,
+  ): Boolean {
+    if (startNode.isClickable && startNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+      return true
+    }
+    val parent = startNode.parent ?: return false
+    if (!parent.isClickable) return false
+    val parentBounds = Rect()
+    parent.getBoundsInScreen(parentBounds)
+    val sameTightBounds =
+      kotlin.math.abs(parentBounds.width() - targetBounds.width()) <= 96 &&
+        kotlin.math.abs(parentBounds.height() - targetBounds.height()) <= 96
+    return sameTightBounds && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
   }
 
   private fun performClickWalkingParents(startNode: AccessibilityNodeInfo): Boolean {

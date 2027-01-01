@@ -73,7 +73,7 @@ constructor(
       newFeature = true,
       useThemeColor = true,
       defaultSystemPrompt = SkyDivePromptBuilder.SYSTEM_INSTRUCTION,
-      supportImage = false,
+      supportImage = true,
       supportAudio = false,
     )
 
@@ -97,7 +97,7 @@ constructor(
       context = context,
       model = model,
       taskId = task.id,
-      supportImage = false,
+      supportImage = model.supportImage,
       supportAudio = false,
       onDone = onDone,
       systemInstruction =

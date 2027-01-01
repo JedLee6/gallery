@@ -17,15 +17,18 @@
 package com.google.ai.edge.gallery.customtasks.skydive.views
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +50,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ScreenShare
+import androidx.compose.material.icons.automirrored.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Layers
@@ -82,7 +87,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -118,22 +125,44 @@ fun SkyDiveScreen(
   val lifecycleOwner = LocalLifecycleOwner.current
 
   var pendingStartOverlayAfterPerm by remember { mutableStateOf(false) }
+  var pendingScreenShareAfterPerm by remember { mutableStateOf(false) }
   var showAccessibilityPromptDialog by remember { mutableStateOf(false) }
   var showAiModelDropdown by remember { mutableStateOf(false) }
   var showAsrLangDropdown by remember { mutableStateOf(false) }
 
+  val screenShareLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val data = result.data
+      if (result.resultCode == Activity.RESULT_OK && data != null) {
+        SkyDiveForegroundService.startWithProjection(
+          context = context,
+          resultCode = result.resultCode,
+          data = data,
+        )
+      }
+    }
+
+  fun launchMediaProjectionConsent() {
+    val projectionManager =
+      context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+    screenShareLauncher.launch(projectionManager.createScreenCaptureIntent())
+  }
+
   val overlayPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
       viewModel.refreshPermissions()
-      if (pendingStartOverlayAfterPerm && Settings.canDrawOverlays(context)) {
-        pendingStartOverlayAfterPerm = false
+      val wantOverlay = pendingStartOverlayAfterPerm
+      val wantScreenShare = pendingScreenShareAfterPerm
+      pendingStartOverlayAfterPerm = false
+      pendingScreenShareAfterPerm = false
+      if (wantOverlay && Settings.canDrawOverlays(context)) {
         if (!viewModel.uiState.value.permissions.hasAccessibility) {
           showAccessibilityPromptDialog = true
+        } else if (wantScreenShare) {
+          launchMediaProjectionConsent()
         } else {
           SkyDiveForegroundService.startService(context)
         }
-      } else {
-        pendingStartOverlayAfterPerm = false
       }
     }
 
@@ -149,30 +178,37 @@ fun SkyDiveScreen(
             )
           )
         } else {
+          val wantScreenShare = pendingScreenShareAfterPerm
           pendingStartOverlayAfterPerm = false
+          pendingScreenShareAfterPerm = false
           if (!viewModel.uiState.value.permissions.hasAccessibility) {
             showAccessibilityPromptDialog = true
+          } else if (wantScreenShare) {
+            launchMediaProjectionConsent()
           } else {
             SkyDiveForegroundService.startService(context)
           }
         }
       } else {
         pendingStartOverlayAfterPerm = false
+        pendingScreenShareAfterPerm = false
       }
     }
 
-  fun startFloatingControlWithChecks() {
+  fun startFloatingControlWithChecks(withScreenShare: Boolean = false) {
     viewModel.refreshPermissions()
     val hasMic =
       ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
         PackageManager.PERMISSION_GRANTED
     if (!hasMic) {
       pendingStartOverlayAfterPerm = true
+      pendingScreenShareAfterPerm = withScreenShare
       recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
       return
     }
     if (!Settings.canDrawOverlays(context)) {
       pendingStartOverlayAfterPerm = true
+      pendingScreenShareAfterPerm = withScreenShare
       overlayPermissionLauncher.launch(
         Intent(
           Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -185,7 +221,11 @@ fun SkyDiveScreen(
       showAccessibilityPromptDialog = true
       return
     }
-    SkyDiveForegroundService.startService(context)
+    if (withScreenShare) {
+      launchMediaProjectionConsent()
+    } else {
+      SkyDiveForegroundService.startService(context)
+    }
   }
 
   DisposableEffect(lifecycleOwner) {
@@ -321,41 +361,89 @@ fun SkyDiveScreen(
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
           if (!uiState.isOverlayEnabled) {
-            Button(
-              onClick = ::startFloatingControlWithChecks,
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.TouchApp,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-              )
-              Spacer(modifier = Modifier.width(8.dp))
-              Text(stringResource(R.string.skydive_enable_floating_button))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Button(
+                onClick = { startFloatingControlWithChecks(withScreenShare = true) },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Rounded.ScreenShare,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.skydive_enable_with_screen_button))
+              }
+              FilledTonalButton(
+                onClick = { startFloatingControlWithChecks(withScreenShare = false) },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.TouchApp,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.skydive_enable_floating_button))
+              }
             }
           } else {
-            Row(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              FilledTonalButton(
-                onClick = { SkyDiveForegroundService.showOrRecenterOverlay(context) },
-                modifier = Modifier.weight(1f),
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
               ) {
-                Text(stringResource(R.string.skydive_recenter_floating_button))
+                FilledTonalButton(
+                  onClick = { SkyDiveForegroundService.showOrRecenterOverlay(context) },
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Text(stringResource(R.string.skydive_recenter_floating_button))
+                }
+                OutlinedButton(
+                  onClick = {
+                    viewModel.disableFloatingOverlay()
+                    SkyDiveForegroundService.stopService(context)
+                  },
+                  colors =
+                    ButtonDefaults.outlinedButtonColors(
+                      contentColor = MaterialTheme.colorScheme.error
+                    ),
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Text(stringResource(R.string.skydive_disable_floating_button))
+                }
               }
-              OutlinedButton(
-                onClick = {
-                  viewModel.disableFloatingOverlay()
-                  SkyDiveForegroundService.stopService(context)
-                },
-                colors =
-                  ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error
-                  ),
-                modifier = Modifier.weight(1f),
-              ) {
-                Text(stringResource(R.string.skydive_disable_floating_button))
+
+              if (uiState.isScreenShareActive) {
+                OutlinedButton(
+                  onClick = { viewModel.stopScreenShare() },
+                  colors =
+                    ButtonDefaults.outlinedButtonColors(
+                      contentColor = MaterialTheme.colorScheme.error
+                    ),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.StopScreenShare,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text(stringResource(R.string.skydive_stop_screen_share_button))
+                }
+              } else {
+                FilledTonalButton(
+                  onClick = ::launchMediaProjectionConsent,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ScreenShare,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text(stringResource(R.string.skydive_share_screen_button))
+                }
               }
             }
           }
@@ -541,6 +629,61 @@ fun SkyDiveScreen(
               onCheckedChange = { viewModel.toggleAutoSendOnPause(it) },
             )
           }
+
+          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+          val aiSupportsImage = uiState.selectedAiModel?.supportImage == true
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+              Text(
+                text = stringResource(R.string.skydive_visual_vision_toggle),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+              )
+              Text(
+                text =
+                  stringResource(
+                    if (aiSupportsImage) R.string.skydive_visual_vision_desc_supported
+                    else R.string.skydive_visual_vision_desc_text_only
+                  ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = uiState.isVisualVisionEnabled,
+              onCheckedChange = { viewModel.toggleVisualVision(it) },
+            )
+          }
+
+          val previewBitmap = uiState.latestScreenPreview
+          if (previewBitmap != null && !previewBitmap.isRecycled) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = stringResource(R.string.skydive_screen_preview_title),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Surface(
+                color = Color.Black,
+                shape = RoundedCornerShape(12.dp),
+                border =
+                  BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Image(
+                  bitmap = previewBitmap.asImageBitmap(),
+                  contentDescription = stringResource(R.string.skydive_screen_preview_title),
+                  contentScale = ContentScale.Fit,
+                  modifier = Modifier.fillMaxWidth().height(160.dp),
+                )
+              }
+            }
+          }
         }
       }
     }
@@ -647,6 +790,7 @@ fun SkyDiveScreen(
             remember {
               listOf(
                 "Open the YouTube app and search AI Dance",
+                "Play 2048: swipe in any direction to score",
                 "Open Settings and check Wi-Fi",
                 "Open Chrome and search weather today",
               )

@@ -2789,4 +2789,13 @@
   <string name="skydive_history_label" translatable="true" description="Heading for recent executed SkyDive command traces. [CHAR_LIMIT=35]">Recent Commands</string>
   <string name="skydive_empty_history" translatable="true" description="Placeholder when no SkyDive command has been run yet. [CHAR_LIMIT=95]">Enable the floating voice window or run an example command to watch AI step logs here.</string>
   <string name="skydive_clear_history" translatable="true" description="Button to clear recent SkyDive command logs. [CHAR_LIMIT=20]">Clear</string>
+  <string name="skydive_share_screen_button" translatable="true" description="Button label to share the phone screen visually with SkyDive AI. [CHAR_LIMIT=30]">Share Screen</string>
+  <string name="skydive_stop_screen_share_button" translatable="true" description="Button label to stop live screen sharing in SkyDive. [CHAR_LIMIT=30]">Stop Screen Share</string>
+  <string name="skydive_floating_screen_chip" translatable="true" description="Compact button inside the floating window to toggle visual screen sharing. [CHAR_LIMIT=18]">Screen</string>
+  <string name="skydive_floating_screen_active_chip" translatable="true" description="Compact button label when visual screen sharing is active. [CHAR_LIMIT=18]">Screen ✓</string>
+  <string name="skydive_visual_vision_toggle" translatable="true" description="Switch label enabling visual screen perception (screenshots + x,y tapping) for vision-capable AI models. [CHAR_LIMIT=65]">Visual Screen Mode (screenshots &amp; x,y taps)</string>
+  <string name="skydive_visual_vision_desc_supported" translatable="true" description="Helper description when the selected AI model supports image vision input. [CHAR_LIMIT=120]">Lets AI visually inspect games, icons without Accessibility labels, and tap exact (x, y) positions.</string>
+  <string name="skydive_visual_vision_desc_text_only" translatable="true" description="Helper note when the selected AI model is text-only and does not support image input. [CHAR_LIMIT=120]">Current AI model is text-only. Switch to a vision model (e.g. Gemma 3n / Gemma 4) to inspect screenshots visually.</string>
+  <string name="skydive_screen_preview_title" translatable="true" description="Label above the latest screen capture preview in SkyDive. [CHAR_LIMIT=40]">Latest Screen Capture Preview</string>
+  <string name="skydive_enable_with_screen_button" translatable="true" description="Primary CTA button to start both Floating Window and live Screen Sharing together. [CHAR_LIMIT=50]">Enable Floating Window + Share Screen</string>
 </resources>

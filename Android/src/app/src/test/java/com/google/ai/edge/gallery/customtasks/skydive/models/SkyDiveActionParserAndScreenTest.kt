@@ -132,5 +132,58 @@ class SkyDiveActionParserAndScreenTest {
     assertTrue(prompt.contains("[1] BTN \"Search\" id=menu_search @(890,70) clickable"))
     assertTrue(prompt.contains("\"<password>\""))
     assertTrue(!prompt.contains("secret123"))
+
+    val visualPrompt =
+      SkyDivePromptBuilder.buildStepPrompt(
+        goal = "Play 2048 and click Undo",
+        snapshot = snapshot,
+        stepNumber = 1,
+        maxSteps = 24,
+        actionHistory = emptyList(),
+        hasVisualScreenshot = true,
+      )
+    assertTrue(visualPrompt.contains("Live phone screenshot attached"))
+  }
+
+  @Test
+  fun parseSupportsGameSwipesSequencesAndFractionOrPixelCoordinates() {
+    val swipeLeft =
+      SkyDiveActionParser.parse("""{"action":"swipe","direction":"left","reason":"merge tiles"}""")
+    assertEquals(
+      SkyDiveAction.SwipeDirection(direction = "left", normX = 500, normY = 520, reason = "merge tiles"),
+      swipeLeft,
+    )
+
+    val swipeSeq =
+      SkyDiveActionParser.parse(
+        """{"action":"swipe_sequence","directions":["left","down","right","up"],"x":500,"y":560}"""
+      )
+    assertEquals(
+      SkyDiveAction.SwipeSequence(
+        directions = listOf("left", "down", "right", "up"),
+        normX = 500,
+        normY = 560,
+      ),
+      swipeSeq,
+    )
+
+    val swipeXy =
+      SkyDiveActionParser.parse("""{"action":"swipe_xy","x1":720,"y1":550,"x2":260,"y2":550}""")
+    assertEquals(
+      SkyDiveAction.SwipeCoordinates(startNormX = 720, startNormY = 550, endNormX = 260, endNormY = 550),
+      swipeXy,
+    )
+
+    val fracTap =
+      SkyDiveActionParser.parse("""{"action":"tap_xy","x":0.82,"y":0.18,"reason":"tap Undo"}""")
+    assertEquals(SkyDiveAction.TapCoordinates(normX = 820, normY = 180, reason = "tap Undo"), fracTap)
+
+    val pxTap =
+      SkyDiveActionParser.parse(
+        rawResponse = """{"action":"tap_xy","x":1080,"y":2400}""",
+        screenWidthPx = 1080,
+        screenHeightPx = 2400,
+      )
+    assertEquals(SkyDiveAction.TapCoordinates(normX = 1000, normY = 1000), pxTap)
   }
 }
