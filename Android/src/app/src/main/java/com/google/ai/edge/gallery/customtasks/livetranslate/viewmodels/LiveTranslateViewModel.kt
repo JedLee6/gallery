@@ -41,6 +41,7 @@ import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslate
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTtsGroupTracker
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTurn
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateUiState
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatorWarmupHelper
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.ProgressiveClauseStep
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.ResolvedTranslationDirection
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.LiveTranslateHistoryMediaStore
@@ -110,6 +111,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -224,6 +226,7 @@ constructor(
   @Volatile internal var currentActiveUtteranceGroupId: Long = 1L
   internal val ttsGroupTracker = LiveTranslateTtsGroupTracker()
   internal val ttsArmDispatchLock = Any()
+  internal val warmupHelper = LiveTranslatorWarmupHelper()
   internal var liveTranslationQueue: Channel<LiveTranslateWorkItem>? = null
   internal var liveTranslationWorkerJob: Job? = null
   internal val pendingTranslationWorkCount = java.util.concurrent.atomic.AtomicInteger(0)
@@ -254,6 +257,8 @@ constructor(
     val direction: ResolvedTranslationDirection,
     val isEndOfUtterance: Boolean,
     val turnRevision: Long = 1L,
+    val isWarmupOnly: Boolean = false,
+    val archivedSessionId: String? = null,
   )
 
   internal var asrRecordingJob: Job? = null
@@ -461,9 +466,234 @@ constructor(
     if (!isAsrRecordingOrPending) {
       startContinuousAsrListening(clearTranscript = true)
     }
+    enqueueTranslatorWarmupIfNeeded()
+  }
+
+  private fun enqueueTranslatorWarmupIfNeeded() {
+    val state = _uiState.value
+    if (!state.isTranslationEnabled) return
+    val model = latestKnownModel ?: return
+    if (model.instance == null) return
+    val epoch = sessionEpoch.get()
+    val queue = ensureTranslationQueue(epoch)
+    val dummyDirection =
+      ResolvedTranslationDirection(
+        sourceLanguage = state.theirLanguage,
+        targetLanguage = state.yourLanguage,
+        speakerSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE,
+      )
+    queue.trySend(
+      LiveTranslateWorkItem(
+        turnEpoch = epoch,
+        sessionId = currentSessionIdInternal,
+        utteranceGroupId = currentActiveUtteranceGroupId,
+        turnId = "",
+        model = model,
+        spokenText = "",
+        direction = dummyDirection,
+        isEndOfUtterance = false,
+        isWarmupOnly = true,
+      )
+    )
+  }
+
+  fun submitTypedTextForTranslation(rawText: String, speakerSide: LiveTranslateSpeakerSide) {
+    val trimmed = rawText.trim()
+    if (trimmed.isEmpty()) return
+    if (_uiState.value.isSessionListening) {
+      pauseListening()
+    }
+    if (currentSessionStartTimestampMs == 0L) {
+      currentSessionStartTimestampMs = System.currentTimeMillis()
+    }
+    val state = _uiState.value
+    val nextGroupId = allocateNextUtteranceGroup()
+    _uiState.update { it.copy(activeUtteranceGroupId = nextGroupId) }
+    val direction =
+      if (speakerSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) {
+        ResolvedTranslationDirection(
+          sourceLanguage = state.theirLanguage,
+          targetLanguage = state.yourLanguage,
+          speakerSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE,
+        )
+      } else {
+        ResolvedTranslationDirection(
+          sourceLanguage = state.yourLanguage,
+          targetLanguage = state.theirLanguage,
+          speakerSide = LiveTranslateSpeakerSide.YOUR_LANGUAGE,
+        )
+      }
+    lastSpeakerSide = speakerSide
+    val model = latestKnownModel
+    if (!state.isTranslationEnabled || model == null) {
+      val turn =
+        LiveTranslateTurn(
+          id = UUID.randomUUID().toString(),
+          sourceLanguage = direction.sourceLanguage,
+          targetLanguage = direction.targetLanguage,
+          speakerSide = direction.speakerSide,
+          sourceText = trimmed,
+          translatedText = "",
+          isTranslating = false,
+          isExpanded = true,
+          isTranscriptionOnly = true,
+          utteranceGroupId = nextGroupId,
+        )
+      _uiState.update { current -> current.copy(turns = current.turns + turn, errorMessage = null) }
+      applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+      return
+    }
+    viewModelScope.launch {
+      enqueueUtteranceTurnForTranslation(
+        model = model,
+        spokenText = trimmed,
+        spokenAudioPcm16 = null,
+        utteranceGroupId = nextGroupId,
+        isClosed = true,
+        isEndOfUtterance = true,
+        explicitDirection = direction,
+      )
+    }
+  }
+
+  fun editUtteranceCard(
+    turnIds: List<String>,
+    newSourceText: String,
+    newTranslatedText: String,
+  ) {
+    val primaryId = turnIds.firstOrNull() ?: return
+    val secondaryIds = turnIds.drop(1).toSet()
+    val cleanSource = newSourceText.trim()
+    val cleanTranslation = newTranslatedText.trim()
+    if (cleanSource.isEmpty() && cleanTranslation.isEmpty()) return
+
+    synchronized(translationRevisionLock) {
+      secondaryIds.forEach { id ->
+        turnRevisionStateById.remove(id)
+        completedRevisionByTurnId.remove(id)
+      }
+      turnRevisionStateById[primaryId]?.let { cur ->
+        turnRevisionStateById[primaryId] =
+          cur.copy(
+            revision = cur.revision + 1L,
+            latestSourceText = cleanSource,
+            isClosed = true,
+            completedTranslation = cleanTranslation,
+          )
+      }
+    }
+
+    _uiState.update { current ->
+      val updatedTurns =
+        current.turns.mapNotNull { turn ->
+          when (turn.id) {
+            in secondaryIds -> null
+            primaryId ->
+              turn.copy(
+                sourceText = cleanSource,
+                translatedText = cleanTranslation,
+                isTranslating = false,
+                isTranscriptionOnly = cleanTranslation.isBlank() && !current.isTranslationEnabled,
+                translatedAudioFilePath = null,
+                translatedAudioSampleRateHz = 0,
+              )
+            else -> turn
+          }
+        }
+      current.copy(turns = updatedTurns)
+    }
+    applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+  }
+
+  fun retranslateUtteranceCard(turnIds: List<String>, editedSourceText: String? = null) {
+    val primaryId = turnIds.firstOrNull() ?: return
+    val secondaryIds = turnIds.drop(1).toSet()
+    val model = latestKnownModel
+    if (model == null) {
+      _uiState.update {
+        it.copy(errorMessage = preferencesStore.getString(R.string.history_retranslate_load_model_hint))
+      }
+      return
+    }
+    val currentTurns = _uiState.value.turns
+    val matchingTurns = currentTurns.filter { it.id == primaryId || it.id in secondaryIds }
+    val primary = matchingTurns.firstOrNull() ?: return
+    val targetSource =
+      (editedSourceText?.trim()
+          ?: LiveTranslateSentenceStreamer.joinClauses(matchingTurns.map { it.sourceText }))
+        .trim()
+    if (targetSource.isEmpty()) return
+
+    val direction =
+      ResolvedTranslationDirection(
+        sourceLanguage = primary.sourceLanguage,
+        targetLanguage = primary.targetLanguage,
+        speakerSide = primary.speakerSide,
+      )
+    val turnEpoch = sessionEpoch.get()
+    val nextRev: Long
+    synchronized(translationRevisionLock) {
+      secondaryIds.forEach { id ->
+        turnRevisionStateById.remove(id)
+        completedRevisionByTurnId.remove(id)
+      }
+      val prev = turnRevisionStateById[primaryId]
+      nextRev = (prev?.revision ?: 0L) + 1L
+      turnRevisionStateById[primaryId] =
+        ProgressiveTurnState(
+          revision = nextRev,
+          latestSourceText = targetSource,
+          isClosed = true,
+          isEndOfUtterance = false,
+          direction = direction,
+          model = model,
+          completedTranslation = primary.translatedText,
+        )
+      if (activeWorkerTurnId == primaryId && activeWorkerTurnRevision < nextRev) {
+        activeWorkerModel?.let { m -> runCatching { m.runtimeHelper.stopResponse(m) } }
+      }
+    }
+
+    warmupHelper.preemptActiveWarmupIfRunning()
+    _uiState.update { current ->
+      val updatedTurns =
+        current.turns.mapNotNull { turn ->
+          when (turn.id) {
+            in secondaryIds -> null
+            primaryId ->
+              turn.copy(
+                sourceText = targetSource,
+                isTranslating = true,
+                isTranscriptionOnly = false,
+                translatedAudioFilePath = null,
+                translatedAudioSampleRateHz = 0,
+              )
+            else -> turn
+          }
+        }
+      current.copy(turns = updatedTurns, isRunningInference = true, errorMessage = null)
+    }
+    onRunningStateChangedCallback(true)
+
+    val queue = ensureTranslationQueue(turnEpoch)
+    pendingTranslationWorkCount.incrementAndGet()
+    queue.trySend(
+      LiveTranslateWorkItem(
+        turnEpoch = turnEpoch,
+        sessionId = currentSessionIdInternal,
+        utteranceGroupId = primary.utteranceGroupId,
+        turnId = primaryId,
+        model = model,
+        spokenText = targetSource,
+        direction = direction,
+        isEndOfUtterance = false,
+        turnRevision = nextRev,
+      )
+    )
   }
 
   fun pauseListening() {
+    warmupHelper.invalidateConversation()
     cancelAsrListening()
     cancelActiveInferenceAndTts(markInterrupted = true)
     audioSessionController.deactivate()
@@ -628,6 +858,7 @@ constructor(
     pendingTranslationWorkCount.set(0)
     synchronized(ttsArmDispatchLock) { ttsGroupTracker.reset() }
     synchronized(progressiveClauseLock) { progressiveClauseBuffer.reset() }
+    warmupHelper.invalidateConversation()
     synchronized(translationRevisionLock) {
       turnRevisionStateById.clear()
       completedRevisionByTurnId.clear()
@@ -1149,6 +1380,7 @@ constructor(
     }
 
     val queue = ensureTranslationQueue(turnEpoch)
+    warmupHelper.preemptActiveWarmupIfRunning()
     pendingTranslationWorkCount.incrementAndGet()
     queue.trySend(
       LiveTranslateWorkItem(
@@ -1296,6 +1528,7 @@ constructor(
     detectedLanguageCode: String? = null,
     detectedLanguageConfidence: Float = 0f,
     isCarriedOverAsrLanguage: Boolean = false,
+    explicitDirection: ResolvedTranslationDirection? = null,
   ) {
     val state = _uiState.value
     if (currentSessionStartTimestampMs == 0L) {
@@ -1345,29 +1578,30 @@ constructor(
     }
 
     val direction =
-      turnDirectionMutex.withLock {
-        val existingGroupDirection = activeDirectionByUtteranceGroupId[utteranceGroupId]
-        if (existingGroupDirection != null) {
-          existingGroupDirection.also { lastSpeakerSide = it.speakerSide }
-        } else {
-          resolveHybridTurnDirection(
-            utterance = cleanSpoken,
-            state = state,
-            asrDetectedLanguageCode = detectedLanguageCode,
-            asrDetectedConfidence = detectedLanguageConfidence,
-            isCarriedOverAsrLanguage = isCarriedOverAsrLanguage,
-          ).also { resolved ->
-            activeDirectionByUtteranceGroupId[utteranceGroupId] = resolved
-            if (activeDirectionByUtteranceGroupId.size > 64) {
-              val cutoff = utteranceGroupId - 16
-              activeDirectionByUtteranceGroupId.keys.filter { it < cutoff }.forEach {
-                activeDirectionByUtteranceGroupId.remove(it)
+      explicitDirection
+        ?: turnDirectionMutex.withLock {
+          val existingGroupDirection = activeDirectionByUtteranceGroupId[utteranceGroupId]
+          if (existingGroupDirection != null) {
+            existingGroupDirection.also { lastSpeakerSide = it.speakerSide }
+          } else {
+            resolveHybridTurnDirection(
+              utterance = cleanSpoken,
+              state = state,
+              asrDetectedLanguageCode = detectedLanguageCode,
+              asrDetectedConfidence = detectedLanguageConfidence,
+              isCarriedOverAsrLanguage = isCarriedOverAsrLanguage,
+            ).also { resolved ->
+              activeDirectionByUtteranceGroupId[utteranceGroupId] = resolved
+              if (activeDirectionByUtteranceGroupId.size > 64) {
+                val cutoff = utteranceGroupId - 16
+                activeDirectionByUtteranceGroupId.keys.filter { it < cutoff }.forEach {
+                  activeDirectionByUtteranceGroupId.remove(it)
+                }
               }
+              lastSpeakerSide = resolved.speakerSide
             }
-            lastSpeakerSide = resolved.speakerSide
           }
         }
-      }
 
     val initialTurn =
       LiveTranslateTurn(
@@ -1430,6 +1664,7 @@ constructor(
     }
 
     val queue = ensureTranslationQueue(turnEpoch)
+    warmupHelper.preemptActiveWarmupIfRunning()
     pendingTranslationWorkCount.incrementAndGet()
     queue.trySend(
       LiveTranslateWorkItem(
@@ -1478,7 +1713,7 @@ constructor(
     }
   }
 
-  private fun ensureTranslationQueue(epoch: Long): Channel<LiveTranslateWorkItem> {
+  internal fun ensureTranslationQueue(epoch: Long): Channel<LiveTranslateWorkItem> {
     val existing = liveTranslationQueue
     if (existing != null && liveTranslationWorkerJob?.isActive == true) {
       return existing
@@ -1489,11 +1724,36 @@ constructor(
       viewModelScope.launch(inferenceDispatcher) {
         for (item in freshQueue) {
           if (sessionEpoch.get() != item.turnEpoch || sessionEpoch.get() != epoch) {
-            pendingTranslationWorkCount.updateAndGet { c -> (c - 1).coerceAtLeast(0) }
+            if (!item.isWarmupOnly) {
+              pendingTranslationWorkCount.updateAndGet { c -> (c - 1).coerceAtLeast(0) }
+            }
+            continue
+          }
+          if (item.isWarmupOnly) {
+            if (freshQueue.isEmpty && sessionEpoch.get() == item.turnEpoch) {
+              try {
+                kotlinx.coroutines.coroutineScope {
+                  warmupHelper.runWarmupIfNeeded(
+                    model = item.model,
+                    systemInstruction = DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT,
+                    sampleTargetLanguage = _uiState.value.yourLanguage,
+                    isStillValid = {
+                      sessionEpoch.get() == item.turnEpoch &&
+                        freshQueue.isEmpty &&
+                        _uiState.value.isTranslationEnabled
+                    },
+                    coroutineScope = this,
+                  )
+                }
+              } catch (e: CancellationException) {
+                throw e
+              } catch (_: Exception) {
+              }
+            }
             continue
           }
           try {
-            processLiveTranslationWorkItem(item)
+            processLiveTranslationWorkItem(item, isQueueIdle = { freshQueue.isEmpty })
           } finally {
             val remaining = pendingTranslationWorkCount.updateAndGet { c -> (c - 1).coerceAtLeast(0) }
             if (remaining == 0 && sessionEpoch.get() == item.turnEpoch) {
@@ -1517,7 +1777,10 @@ constructor(
     return freshQueue
   }
 
-  private suspend fun processLiveTranslationWorkItem(item: LiveTranslateWorkItem) {
+  private suspend fun processLiveTranslationWorkItem(
+    item: LiveTranslateWorkItem,
+    isQueueIdle: () -> Boolean = { true },
+  ) {
     if (sessionEpoch.get() != item.turnEpoch) return
     val state = _uiState.value
     val speaksOutLoud = state.mode.speaksOutLoud && state.isTranslationEnabled
@@ -1601,11 +1864,9 @@ constructor(
     try {
       kotlinx.coroutines.coroutineScope {
         ensureActive()
-        item.model.runtimeHelper.resetConversation(
+        warmupHelper.ensurePreparedBeforeTurn(
           model = item.model,
-          supportImage = false,
-          supportAudio = false,
-          systemInstruction = Contents.of(DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT),
+          systemInstruction = DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT,
         )
         ensureActive()
 
@@ -1637,7 +1898,7 @@ constructor(
                   rawBuilder.toString(),
                   runSourceText,
                 )
-              if (sanitized.isNotBlank()) {
+              if (sanitized.isNotBlank() && item.archivedSessionId == null) {
                 updateTurnText(turnId = item.turnId, text = sanitized, isTranslating = !done)
                 if (!done && latestRevState?.isClosed != false) {
                   synchronized(ttsArmDispatchLock) {
@@ -1684,26 +1945,40 @@ constructor(
                 }
               }
               if (!superseded) {
-                _uiState.update { current ->
-                  current.copy(
-                    turns =
-                      current.turns.map { turn ->
-                        if (turn.id == item.turnId) {
-                          val nextText =
-                            if (finalTranslated.isNotBlank()) finalTranslated else turn.translatedText
-                          turn.copy(translatedText = nextText, isTranslating = false)
-                        } else {
-                          turn
+                if (item.archivedSessionId != null) {
+                  completionScope.launch(ioDispatcher) {
+                    updateArchivedHistoryEntry(
+                      sessionId = item.archivedSessionId,
+                      entryId = item.turnId,
+                      newSourceText = runSourceText,
+                      newTranslatedText = finalTranslated,
+                    )
+                    _uiState.update { cur ->
+                      cur.copy(retranslatingHistoryEntryIds = cur.retranslatingHistoryEntryIds - item.turnId)
+                    }
+                  }
+                } else {
+                  _uiState.update { current ->
+                    current.copy(
+                      turns =
+                        current.turns.map { turn ->
+                          if (turn.id == item.turnId) {
+                            val nextText =
+                              if (finalTranslated.isNotBlank()) finalTranslated else turn.translatedText
+                            turn.copy(translatedText = nextText, isTranslating = false)
+                          } else {
+                            turn
+                          }
                         }
-                      }
+                    )
+                  }
+                  finalizeTrackerTurn(
+                    finalTranslated = finalTranslated,
+                    isClosed = completionSnapshot?.isClosed ?: true,
+                    isEndOfUtterance = completionSnapshot?.isEndOfUtterance ?: item.isEndOfUtterance,
                   )
+                  completionScope.launch(ioDispatcher) { autoSaveCurrentSession() }
                 }
-                finalizeTrackerTurn(
-                  finalTranslated = finalTranslated,
-                  isClosed = completionSnapshot?.isClosed ?: true,
-                  isEndOfUtterance = completionSnapshot?.isEndOfUtterance ?: item.isEndOfUtterance,
-                )
-                completionScope.launch(ioDispatcher) { autoSaveCurrentSession() }
               }
               itemCompleted.complete(Unit)
             }
@@ -1739,28 +2014,44 @@ constructor(
               }
             }
             if (!superseded) {
-              _uiState.update { current ->
-                current.copy(
-                  turns =
-                    current.turns.map { turn ->
-                      if (turn.id == item.turnId) {
-                        turn.copy(
-                          translatedText =
-                            turn.translatedText.ifBlank { fallbackTranslated },
-                          isTranslating = false,
-                        )
-                      } else {
-                        turn
+              if (item.archivedSessionId != null) {
+                if (fallbackTranslated.isNotBlank()) {
+                  completionScope.launch(ioDispatcher) {
+                    updateArchivedHistoryEntry(
+                      sessionId = item.archivedSessionId,
+                      entryId = item.turnId,
+                      newSourceText = runSourceText,
+                      newTranslatedText = fallbackTranslated,
+                    )
+                  }
+                }
+                _uiState.update { cur ->
+                  cur.copy(retranslatingHistoryEntryIds = cur.retranslatingHistoryEntryIds - item.turnId)
+                }
+              } else {
+                _uiState.update { current ->
+                  current.copy(
+                    turns =
+                      current.turns.map { turn ->
+                        if (turn.id == item.turnId) {
+                          turn.copy(
+                            translatedText =
+                              turn.translatedText.ifBlank { fallbackTranslated },
+                            isTranslating = false,
+                          )
+                        } else {
+                          turn
+                        }
                       }
-                    }
+                  )
+                }
+                finalizeTrackerTurn(
+                  finalTranslated = fallbackTranslated,
+                  isClosed = completionSnapshot?.isClosed ?: true,
+                  isEndOfUtterance = completionSnapshot?.isEndOfUtterance ?: item.isEndOfUtterance,
                 )
+                completionScope.launch(ioDispatcher) { autoSaveCurrentSession() }
               }
-              finalizeTrackerTurn(
-                finalTranslated = fallbackTranslated,
-                isClosed = completionSnapshot?.isClosed ?: true,
-                isEndOfUtterance = completionSnapshot?.isEndOfUtterance ?: item.isEndOfUtterance,
-              )
-              completionScope.launch(ioDispatcher) { autoSaveCurrentSession() }
             }
             itemCompleted.complete(Unit)
           },
@@ -1775,25 +2066,31 @@ constructor(
                 (turnRevisionStateById[item.turnId]?.revision ?: runRevision) > runRevision
               }
             if (!superseded) {
-              val displayError =
-                errorMsg.trim().ifEmpty {
-                  preferencesStore.getString(R.string.livetranslate_error_fallback)
+              if (item.archivedSessionId != null) {
+                _uiState.update { cur ->
+                  cur.copy(retranslatingHistoryEntryIds = cur.retranslatingHistoryEntryIds - item.turnId)
                 }
-              _uiState.update { current ->
-                current.copy(
-                  errorMessage = displayError,
-                  turns =
-                    current.turns.map { turn ->
-                      if (turn.id == item.turnId) turn.copy(isTranslating = false) else turn
-                    },
+              } else {
+                val displayError =
+                  errorMsg.trim().ifEmpty {
+                    preferencesStore.getString(R.string.livetranslate_error_fallback)
+                  }
+                _uiState.update { current ->
+                  current.copy(
+                    errorMessage = displayError,
+                    turns =
+                      current.turns.map { turn ->
+                        if (turn.id == item.turnId) turn.copy(isTranslating = false) else turn
+                      },
+                  )
+                }
+                finalizeTrackerTurn(
+                  finalTranslated = "",
+                  isClosed = turnRevisionStateById[item.turnId]?.isClosed ?: true,
+                  isEndOfUtterance =
+                    turnRevisionStateById[item.turnId]?.isEndOfUtterance ?: item.isEndOfUtterance,
                 )
               }
-              finalizeTrackerTurn(
-                finalTranslated = "",
-                isClosed = turnRevisionStateById[item.turnId]?.isClosed ?: true,
-                isEndOfUtterance =
-                  turnRevisionStateById[item.turnId]?.isEndOfUtterance ?: item.isEndOfUtterance,
-              )
             }
             itemCompleted.complete(Unit)
           },
@@ -1809,23 +2106,29 @@ constructor(
           (turnRevisionStateById[item.turnId]?.revision ?: runRevision) > runRevision
         }
       if (!superseded) {
-        _uiState.update { current ->
-          current.copy(
-            errorMessage =
-              e.message?.takeIf { it.isNotBlank() }
-                ?: preferencesStore.getString(R.string.livetranslate_error_fallback),
-            turns =
-              current.turns.map { turn ->
-                if (turn.id == item.turnId) turn.copy(isTranslating = false) else turn
-              },
+        if (item.archivedSessionId != null) {
+          _uiState.update { cur ->
+            cur.copy(retranslatingHistoryEntryIds = cur.retranslatingHistoryEntryIds - item.turnId)
+          }
+        } else {
+          _uiState.update { current ->
+            current.copy(
+              errorMessage =
+                e.message?.takeIf { it.isNotBlank() }
+                  ?: preferencesStore.getString(R.string.livetranslate_error_fallback),
+              turns =
+                current.turns.map { turn ->
+                  if (turn.id == item.turnId) turn.copy(isTranslating = false) else turn
+                },
+            )
+          }
+          finalizeTrackerTurn(
+            finalTranslated = "",
+            isClosed = turnRevisionStateById[item.turnId]?.isClosed ?: true,
+            isEndOfUtterance =
+              turnRevisionStateById[item.turnId]?.isEndOfUtterance ?: item.isEndOfUtterance,
           )
         }
-        finalizeTrackerTurn(
-          finalTranslated = "",
-          isClosed = turnRevisionStateById[item.turnId]?.isClosed ?: true,
-          isEndOfUtterance =
-            turnRevisionStateById[item.turnId]?.isEndOfUtterance ?: item.isEndOfUtterance,
-        )
       }
     } finally {
       synchronized(translationRevisionLock) {
@@ -1834,6 +2137,13 @@ constructor(
           activeWorkerTurnRevision = 0L
           activeWorkerModel = null
         }
+      }
+      if (sessionEpoch.get() == item.turnEpoch && isQueueIdle()) {
+        warmupHelper.prepareNextAfterTurnIfIdle(
+          model = item.model,
+          systemInstruction = DEFAULT_LIVE_TRANSLATE_SYSTEM_PROMPT,
+          isQueueIdle = isQueueIdle,
+        )
       }
     }
   }
@@ -1999,7 +2309,10 @@ constructor(
   fun toggleTranslationEnabled() {
     val enabling = !_uiState.value.isTranslationEnabled
     if (!enabling) {
+      warmupHelper.invalidateConversation()
       cancelActiveInferenceAndTts(markInterrupted = false)
+    } else {
+      enqueueTranslatorWarmupIfNeeded()
     }
     _uiState.update { cur ->
       val updatedTurns =

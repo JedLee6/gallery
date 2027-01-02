@@ -28,6 +28,7 @@ import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.proto.audioMessageProto
 import com.google.ai.edge.gallery.proto.chatMessageProto
 import com.google.ai.edge.gallery.proto.chatSessionProto
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -334,6 +335,58 @@ internal fun LiveCaptionSessionManager.clearAllCaptionHistorySessions() {
       }
       historyMediaStore.clearAllMedia()
     }
+  }
+}
+
+internal suspend fun LiveCaptionSessionManager.updateArchivedHistoryEntry(
+  sessionId: String,
+  entryId: String,
+  newSourceText: String? = null,
+  newTranslatedText: String? = null,
+) {
+  sessionSaveMutex.withLock {
+    val existingProto =
+      chatSessionRepository.chatSessions.first().firstOrNull { it.sessionId == sessionId }
+        ?: return@withLock
+    val parsedSession = existingProto.toLiveCaptionHistorySession(isActive = false)
+    var changed = false
+    val updatedEntries =
+      parsedSession.entries.map { entry ->
+        if (entry.id != entryId) {
+          entry
+        } else {
+          changed = true
+          entry.copy(
+            sourceText = newSourceText?.trim() ?: entry.sourceText,
+            translatedText = newTranslatedText?.trim() ?: entry.translatedText,
+            isTranslating = false,
+          )
+        }
+      }
+    if (!changed) return@withLock
+    val messages =
+      toChatMessageProtos(
+        entries = updatedEntries,
+        targetLanguage = parsedSession.targetLanguage,
+        translationEnabled =
+          parsedSession.translationEnabled || updatedEntries.any { it.translatedText.isNotBlank() },
+      )
+    val firstSourceText =
+      updatedEntries.firstOrNull { it.sourceText.isNotBlank() }?.sourceText.orEmpty()
+    val updatedTitle =
+      LiveCaptionHistoryFormatter.buildSessionTitle(
+        firstTranscribedText = firstSourceText,
+        fallback = existingProto.title,
+      )
+    val updatedProto = chatSessionProto {
+      this.sessionId = existingProto.sessionId
+      this.title = updatedTitle
+      this.timestampMs = existingProto.timestampMs
+      this.originalModel = existingProto.originalModel
+      this.taskId = existingProto.taskId
+      this.messages.addAll(messages)
+    }
+    chatSessionRepository.saveChatSession(updatedProto)
   }
 }
 

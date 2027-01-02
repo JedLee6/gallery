@@ -67,6 +67,12 @@ enum class LiveTranslateMode(
     speaksOutLoud = true,
     isTwoWay = true,
   ),
+  FACE_TO_FACE(
+    titleResId = R.string.livetranslate_mode_face_to_face_title,
+    descriptionResId = R.string.livetranslate_mode_face_to_face_desc,
+    speaksOutLoud = true,
+    isTwoWay = true,
+  ),
   TEXT_ONLY(
     titleResId = R.string.livetranslate_mode_text_only_title,
     descriptionResId = R.string.livetranslate_mode_text_only_desc,
@@ -166,6 +172,7 @@ data class LiveTranslateUiState(
   val turns: List<LiveTranslateTurn> = emptyList(),
   val activeUtteranceGroupId: Long = 1L,
   val historySessions: List<LiveTranslateHistorySession> = emptyList(),
+  val retranslatingHistoryEntryIds: Set<String> = emptySet(),
   val isHistorySheetOpen: Boolean = false,
   val asrReadiness: SpeechEngineReadiness = SpeechEngineReadiness.WARMING,
   val ttsReadiness: SpeechEngineReadiness = SpeechEngineReadiness.WARMING,

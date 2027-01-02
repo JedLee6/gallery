@@ -57,23 +57,31 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Article
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -81,8 +89,10 @@ import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,6 +100,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHost
@@ -112,11 +124,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -135,6 +150,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -143,6 +159,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.common.InlineEditTranslationDialog
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveSpeechEndpointUiPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livechat.views.SelectableOrStreamingText
@@ -158,6 +175,8 @@ import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslate
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateUiState
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.liveTranslateInitSteps
 import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.LiveTranslateViewModel
+import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.editHistoryEntry
+import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.retranslateHistoryEntry
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPORTED_LANGUAGES
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.getLanguageName
@@ -270,7 +289,11 @@ fun LiveTranslateScreen(
             micPermission.requestOrRun { viewModel.resumeListening() }
           }
         },
+        onPauseForTyping = viewModel::pauseListening,
+        onSubmitTypedText = viewModel::submitTypedTextForTranslation,
         onReplayTurns = { turns -> viewModel.replayUtteranceTurns(turns) },
+        onEditCard = viewModel::editUtteranceCard,
+        onRetranslateCard = viewModel::retranslateUtteranceCard,
       )
     }
   }
@@ -279,10 +302,17 @@ fun LiveTranslateScreen(
     LiveTranslateHistorySheet(
       sessions = uiState.historySessions,
       replayingTurnId = uiState.replayingTurnId,
+      retranslatingEntryIds = uiState.retranslatingHistoryEntryIds,
       isSpeakingTts = uiState.isSpeakingTts,
       loadAudio = viewModel::loadHistoryAudio,
       onToggleTtsReplay = viewModel::toggleHistoryEntryReplay,
       onStopTtsReplay = viewModel::stopHistoryAudioReplay,
+      onEditEntry = { sessionId, entryId, newSource, newTranslation ->
+        viewModel.editHistoryEntry(sessionId, entryId, newSource, newTranslation)
+      },
+      onRetranslateEntry = { sessionId, entry, editedSource ->
+        viewModel.retranslateHistoryEntry(sessionId, entry, editedSource)
+      },
       onNewSession = { viewModel.startNewSession() },
       onDeleteSession = viewModel::deleteHistorySession,
       onClearAll = viewModel::clearAllHistorySessions,
@@ -583,6 +613,7 @@ private fun ModeSelectionRow(
     when (mode) {
       LiveTranslateMode.LISTENING -> Icons.Rounded.Hearing
       LiveTranslateMode.CONVERSATION -> Icons.Rounded.RecordVoiceOver
+      LiveTranslateMode.FACE_TO_FACE -> Icons.Rounded.People
       LiveTranslateMode.TEXT_ONLY -> Icons.Rounded.Article
     }
   val rowBg by
@@ -702,10 +733,15 @@ private fun LiveTranslateConversationContent(
   onSwitchSingleLocaleSide: (LiveTranslateSpeakerSide) -> Unit,
   onOpenModeSheet: () -> Unit,
   onToggleListening: () -> Unit,
+  onPauseForTyping: () -> Unit,
+  onSubmitTypedText: (String, LiveTranslateSpeakerSide) -> Unit,
   onReplayTurns: (List<LiveTranslateTurn>) -> Unit,
+  onEditCard: (List<String>, String, String) -> Unit,
+  onRetranslateCard: (List<String>, String?) -> Unit,
 ) {
   val listState = rememberLazyListState()
   val coroutineScope = rememberCoroutineScope()
+  var editingCard by remember { mutableStateOf<LiveTranslateUtteranceCardData?>(null) }
 
   val hasLiveSpeech =
     uiState.liveConfirmedTranscript.isNotBlank() ||
@@ -975,7 +1011,17 @@ private fun LiveTranslateConversationContent(
           },
     ) {
       val availableViewportHeight = maxHeight
-      if (cards.isEmpty()) {
+      if (uiState.mode == LiveTranslateMode.FACE_TO_FACE) {
+        LiveTranslateFaceToFaceSplitView(
+          activeCard = cards.lastOrNull(),
+          uiState = uiState,
+          hasLiveSpeech = hasLiveSpeech,
+          onReplayTurns = onReplayTurns,
+          onEditCard = { card -> editingCard = card },
+          onRetranslateCard = { card -> onRetranslateCard(card.turns.map { it.id }, null) },
+          modifier = Modifier.fillMaxSize(),
+        )
+      } else if (cards.isEmpty()) {
         val hintText =
           when {
             !uiState.isTranslationEnabled ->
@@ -1018,6 +1064,8 @@ private fun LiveTranslateConversationContent(
               hasLiveSpeech = hasLiveSpeech,
               availableViewportHeight = availableViewportHeight,
               onReplayTurns = onReplayTurns,
+              onEditCard = { editingCard = card },
+              onRetranslateCard = { onRetranslateCard(card.turns.map { it.id }, null) },
               modifier =
                 Modifier.animateItem(
                   fadeInSpec = null,
@@ -1030,7 +1078,7 @@ private fun LiveTranslateConversationContent(
       }
 
       androidx.compose.animation.AnimatedVisibility(
-        visible = showScrollToBottomButton,
+        visible = uiState.mode != LiveTranslateMode.FACE_TO_FACE && showScrollToBottomButton,
         enter = fadeIn(),
         exit = fadeOut(),
         modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
@@ -1075,13 +1123,39 @@ private fun LiveTranslateConversationContent(
       }
     }
 
-    // Bottom glowing Listening / Transcribing wave + Mode + Translate Toggle + Pause/Resume dock.
+    // Bottom glowing Listening / Transcribing wave + Mode + Translate Toggle + Pause/Resume + Typing dock.
     LiveTranslateBottomDock(
       uiState = uiState,
       micGranted = micGranted,
       onOpenModeSheet = onOpenModeSheet,
       onToggleTranslation = onToggleTranslation,
       onToggleListening = onToggleListening,
+      onPauseForTyping = onPauseForTyping,
+      onSubmitTypedText = onSubmitTypedText,
+    )
+  }
+
+  editingCard?.let { card ->
+    val joinedSource =
+      com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+        .joinClauses(card.turns.mapNotNull { it.sourceText.trim().takeIf(String::isNotEmpty) })
+    val joinedTranslation =
+      com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+        .joinClauses(card.turns.mapNotNull { it.translatedText.trim().takeIf(String::isNotEmpty) })
+    val turnIds = card.turns.map { it.id }
+    InlineEditTranslationDialog(
+      initialSourceText = joinedSource,
+      initialTranslatedText = joinedTranslation,
+      canRetranslate = uiState.isTranslationEnabled && turnIds.isNotEmpty(),
+      onSaveOnly = { editedSource, editedTranslation ->
+        onEditCard(turnIds, editedSource, editedTranslation)
+        editingCard = null
+      },
+      onSaveAndRetranslate = { editedSource ->
+        onRetranslateCard(turnIds, editedSource)
+        editingCard = null
+      },
+      onDismiss = { editingCard = null },
     )
   }
 }
@@ -1356,6 +1430,8 @@ private fun LiveTranslateUtteranceCard(
   hasLiveSpeech: Boolean,
   availableViewportHeight: Dp,
   onReplayTurns: (List<LiveTranslateTurn>) -> Unit,
+  onEditCard: () -> Unit,
+  onRetranslateCard: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   var isExpanded by rememberSaveable(card.cardId) { mutableStateOf(false) }
@@ -1563,10 +1639,54 @@ private fun LiveTranslateUtteranceCard(
             }
           }
         }
-        if (canExpandOrCollapse) {
-          if (showTranslationSection) {
-            Spacer(modifier = Modifier.width(6.dp))
+        if (!showAsrIndicator && card.turns.isNotEmpty()) {
+          Spacer(modifier = Modifier.width(6.dp))
+          Surface(
+            onClick = onEditCard,
+            shape = CircleShape,
+            color = LIVE_TRANSLATE_CHIP_BG,
+            modifier = Modifier.size(34.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = stringResource(R.string.livetranslate_edit_cd),
+                tint = LIVE_TRANSLATE_WHITE,
+                modifier = Modifier.size(17.dp),
+              )
+            }
           }
+          if (uiState.isTranslationEnabled) {
+            val isCardTranslating = card.turns.any { it.isTranslating }
+            Spacer(modifier = Modifier.width(6.dp))
+            Surface(
+              onClick = onRetranslateCard,
+              enabled = !isCardTranslating,
+              shape = CircleShape,
+              color = LIVE_TRANSLATE_CHIP_BG,
+              modifier = Modifier.size(34.dp),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                if (isCardTranslating) {
+                  CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = LIVE_TRANSLATE_ACCENT,
+                    modifier = Modifier.size(15.dp),
+                  )
+                } else {
+                  Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = stringResource(R.string.livetranslate_retranslate_cd),
+                    tint = LIVE_TRANSLATE_WHITE,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+            }
+          }
+        }
+        if (canExpandOrCollapse) {
+          Spacer(modifier = Modifier.width(6.dp))
           Surface(
             onClick = { isExpanded = !isExpanded },
             shape = CircleShape,
@@ -1710,13 +1830,403 @@ private fun TopLanguagePillButton(
 }
 
 @Composable
+private fun LiveTranslateFaceToFaceSplitView(
+  activeCard: LiveTranslateUtteranceCardData?,
+  uiState: LiveTranslateUiState,
+  hasLiveSpeech: Boolean,
+  onReplayTurns: (List<LiveTranslateTurn>) -> Unit,
+  onEditCard: (LiveTranslateUtteranceCardData) -> Unit,
+  onRetranslateCard: (LiveTranslateUtteranceCardData) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val finishedParts =
+    buildList {
+      if (activeCard != null) {
+        for (turn in activeCard.turns) {
+          val text = turn.sourceText.trim()
+          if (text.isNotEmpty()) add(text)
+        }
+        if (activeCard.isLiveActive) {
+          val confirmedLive = uiState.liveConfirmedTranscript.trim()
+          if (confirmedLive.isNotEmpty()) add(confirmedLive)
+        }
+      }
+    }
+  val finishedSourceText =
+    com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+      .joinClauses(finishedParts)
+  val interimSourceText =
+    if (activeCard?.isLiveActive == true) {
+      when {
+        uiState.liveInterimTranscript.isNotBlank() -> uiState.liveInterimTranscript.trim()
+        uiState.liveConfirmedTranscript.isBlank() && uiState.liveTranscript.isNotBlank() ->
+          uiState.liveTranscript.trim()
+        else -> ""
+      }
+    } else {
+      ""
+    }
+  val showAsrIndicator =
+    activeCard?.isLiveActive == true &&
+      hasLiveSpeech &&
+      uiState.isSessionListening &&
+      (uiState.phase == LiveTranslatePhase.LISTENING ||
+        uiState.isRecordingAsr ||
+        uiState.silenceEndpointStatus.phase != LiveSpeechEndpointUiPhase.NONE)
+  val inlineContent =
+    rememberLiveSpeechInlineContent(
+      status = uiState.silenceEndpointStatus,
+      indicatorColor = LIVE_TRANSLATE_ACCENT,
+      pillBackgroundColor = LIVE_TRANSLATE_CHIP_BG,
+      pillBorderColor = LIVE_TRANSLATE_ACCENT.copy(alpha = 0.45f),
+    )
+  val endpointPhase =
+    resolveStreamingEndpointPhase(
+      isStreaming = showAsrIndicator,
+      status = uiState.silenceEndpointStatus,
+    )
+  val waitingLabel = stringResource(R.string.livetranslate_status_listening)
+  val annotatedSourceText =
+    remember(
+      finishedSourceText,
+      interimSourceText,
+      endpointPhase,
+      uiState.silenceEndpointStatus.remainingMs,
+      waitingLabel,
+    ) {
+      buildLiveTranslateSourceAnnotatedText(
+        finishedSourceText = finishedSourceText,
+        interimSourceText = interimSourceText,
+        endpointPhase = endpointPhase,
+        remainingMs = uiState.silenceEndpointStatus.remainingMs,
+        waitingLabel = waitingLabel,
+        finishedTextColor = LIVE_TRANSLATE_WHITE,
+      )
+    }
+
+  val combinedTranslation =
+    remember(activeCard?.turns) {
+      com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+        .joinClauses(
+          activeCard?.turns?.mapNotNull { it.translatedText.trim().takeIf(String::isNotEmpty) }.orEmpty()
+        )
+    }
+  val hasAnyTranslationOrTranslating =
+    activeCard?.turns?.any { it.translatedText.isNotBlank() || it.isTranslating } == true
+  val showTranslationSection =
+    activeCard != null &&
+      (hasAnyTranslationOrTranslating ||
+        (uiState.isTranslationEnabled &&
+          (activeCard.isLiveActive || activeCard.turns.any { !it.isTranscriptionOnly })))
+  val showTranslationLoading =
+    showTranslationSection &&
+      (showAsrIndicator || activeCard?.turns?.any { it.isTranslating } == true)
+  val translatingPlaceholder = stringResource(R.string.livetranslate_status_translating)
+  val annotatedTranslationText =
+    remember(combinedTranslation, showTranslationLoading, translatingPlaceholder) {
+      buildLiveTranslateTranslationAnnotatedText(
+        combinedTranslation = combinedTranslation,
+        showTranslationLoading = showTranslationLoading,
+        translatingPlaceholder = translatingPlaceholder,
+      )
+    }
+
+  val activeSpeakerSide =
+    when {
+      activeCard != null && activeCard.turns.isNotEmpty() -> activeCard.turns.first().speakerSide
+      activeCard != null && activeCard.sourceLanguage == uiState.yourLanguage ->
+        LiveTranslateSpeakerSide.YOUR_LANGUAGE
+      else -> LiveTranslateSpeakerSide.THEIR_LANGUAGE
+    }
+
+  val speakableIds =
+    remember(activeCard?.turns) {
+      activeCard?.turns?.filter { it.translatedText.isNotBlank() }?.map { it.id }?.toSet().orEmpty()
+    }
+  val isPlayingTts =
+    uiState.isSpeakingTts && uiState.replayingTurnId != null && uiState.replayingTurnId in speakableIds
+  val canShowTurnActions = activeCard != null && !showAsrIndicator && activeCard.turns.isNotEmpty()
+  val isCardTranslating = activeCard?.turns?.any { it.isTranslating } == true
+
+  Column(modifier = modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
+    FaceToFaceHalfPane(
+      language = uiState.theirLanguage,
+      roleLabel = stringResource(R.string.livetranslate_their_language_label),
+      primaryText =
+        when {
+          activeCard == null -> null
+          !showTranslationSection -> annotatedSourceText
+          activeSpeakerSide == LiveTranslateSpeakerSide.YOUR_LANGUAGE -> annotatedTranslationText
+          else -> annotatedSourceText
+        },
+      secondaryText =
+        when {
+          activeCard == null || !showTranslationSection -> null
+          activeSpeakerSide == LiveTranslateSpeakerSide.YOUR_LANGUAGE -> annotatedSourceText
+          else -> null
+        },
+      isStreamingPrimary =
+        when {
+          activeCard == null -> false
+          !showTranslationSection -> showAsrIndicator
+          activeSpeakerSide == LiveTranslateSpeakerSide.YOUR_LANGUAGE -> showTranslationLoading
+          else -> showAsrIndicator
+        },
+      inlineContent = inlineContent,
+      emptyHint =
+        stringResource(
+          R.string.livetranslate_transcribe_empty_hint,
+          getLanguageName(uiState.theirLanguage),
+        ),
+      canReplay = showTranslationSection && speakableIds.isNotEmpty(),
+      isPlayingTts = isPlayingTts,
+      canEdit = canShowTurnActions,
+      canRetranslate = canShowTurnActions && uiState.isTranslationEnabled,
+      isTranslating = isCardTranslating,
+      onReplay = { activeCard?.let { onReplayTurns(it.turns) } },
+      onEdit = { activeCard?.let(onEditCard) },
+      onRetranslate = { activeCard?.let(onRetranslateCard) },
+      modifier =
+        Modifier.weight(1f).fillMaxWidth().graphicsLayer { rotationZ = 180f },
+    )
+
+    HorizontalDivider(
+      color = LIVE_TRANSLATE_DIVIDER,
+      thickness = 1.dp,
+      modifier = Modifier.padding(vertical = 8.dp),
+    )
+
+    FaceToFaceHalfPane(
+      language = uiState.yourLanguage,
+      roleLabel = stringResource(R.string.livetranslate_your_language_label),
+      primaryText =
+        when {
+          activeCard == null -> null
+          !showTranslationSection -> annotatedSourceText
+          activeSpeakerSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE -> annotatedTranslationText
+          else -> annotatedSourceText
+        },
+      secondaryText =
+        when {
+          activeCard == null || !showTranslationSection -> null
+          activeSpeakerSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE -> annotatedSourceText
+          else -> null
+        },
+      isStreamingPrimary =
+        when {
+          activeCard == null -> false
+          !showTranslationSection -> showAsrIndicator
+          activeSpeakerSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE -> showTranslationLoading
+          else -> showAsrIndicator
+        },
+      inlineContent = inlineContent,
+      emptyHint =
+        stringResource(
+          R.string.livetranslate_transcribe_empty_hint,
+          getLanguageName(uiState.yourLanguage),
+        ),
+      canReplay = showTranslationSection && speakableIds.isNotEmpty(),
+      isPlayingTts = isPlayingTts,
+      canEdit = canShowTurnActions,
+      canRetranslate = canShowTurnActions && uiState.isTranslationEnabled,
+      isTranslating = isCardTranslating,
+      onReplay = { activeCard?.let { onReplayTurns(it.turns) } },
+      onEdit = { activeCard?.let(onEditCard) },
+      onRetranslate = { activeCard?.let(onRetranslateCard) },
+      modifier = Modifier.weight(1f).fillMaxWidth(),
+    )
+  }
+}
+
+@Composable
+private fun FaceToFaceHalfPane(
+  language: Language,
+  roleLabel: String,
+  primaryText: AnnotatedString?,
+  secondaryText: AnnotatedString?,
+  isStreamingPrimary: Boolean,
+  inlineContent: Map<String, androidx.compose.foundation.text.InlineTextContent>,
+  emptyHint: String,
+  canReplay: Boolean,
+  isPlayingTts: Boolean,
+  canEdit: Boolean,
+  canRetranslate: Boolean,
+  isTranslating: Boolean,
+  onReplay: () -> Unit,
+  onEdit: () -> Unit,
+  onRetranslate: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    color = LIVE_TRANSLATE_CARD_SURFACE,
+    shape = RoundedCornerShape(22.dp),
+    border = BorderStroke(1.dp, LIVE_TRANSLATE_DIVIDER),
+    modifier = modifier,
+  ) {
+    Column(
+      modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "${getLanguageName(language)} \u2022 $roleLabel",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Medium,
+          color = LIVE_TRANSLATE_ACCENT,
+          modifier = Modifier.weight(1f),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        if (canReplay) {
+          Surface(
+            onClick = onReplay,
+            shape = CircleShape,
+            color = LIVE_TRANSLATE_CHIP_BG,
+            modifier = Modifier.size(32.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector =
+                  if (isPlayingTts) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                contentDescription = stringResource(R.string.livetranslate_replay_cd),
+                tint = if (isPlayingTts) LIVE_TRANSLATE_ACCENT else LIVE_TRANSLATE_WHITE,
+                modifier = Modifier.size(16.dp),
+              )
+            }
+          }
+        }
+        if (canEdit) {
+          Spacer(modifier = Modifier.width(6.dp))
+          Surface(
+            onClick = onEdit,
+            shape = CircleShape,
+            color = LIVE_TRANSLATE_CHIP_BG,
+            modifier = Modifier.size(32.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = stringResource(R.string.livetranslate_edit_cd),
+                tint = LIVE_TRANSLATE_WHITE,
+                modifier = Modifier.size(16.dp),
+              )
+            }
+          }
+        }
+        if (canRetranslate) {
+          Spacer(modifier = Modifier.width(6.dp))
+          Surface(
+            onClick = onRetranslate,
+            enabled = !isTranslating,
+            shape = CircleShape,
+            color = LIVE_TRANSLATE_CHIP_BG,
+            modifier = Modifier.size(32.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              if (isTranslating) {
+                CircularProgressIndicator(
+                  strokeWidth = 2.dp,
+                  color = LIVE_TRANSLATE_ACCENT,
+                  modifier = Modifier.size(14.dp),
+                )
+              } else {
+                Icon(
+                  imageVector = Icons.Rounded.Refresh,
+                  contentDescription = stringResource(R.string.livetranslate_retranslate_cd),
+                  tint = LIVE_TRANSLATE_WHITE,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+          }
+        }
+      }
+
+      Spacer(modifier = Modifier.height(10.dp))
+
+      Box(
+        modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+        contentAlignment = if (primaryText == null || primaryText.isEmpty()) Alignment.Center else Alignment.TopStart,
+      ) {
+        if (primaryText == null || primaryText.isEmpty()) {
+          Text(
+            text = emptyHint,
+            style = MaterialTheme.typography.bodyLarge,
+            color = LIVE_TRANSLATE_GREY,
+            textAlign = TextAlign.Center,
+          )
+        } else {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SelectableOrStreamingText(
+              text = primaryText,
+              inlineContent = inlineContent,
+              disableSelection = isStreamingPrimary,
+              fontSize = 24.sp,
+              lineHeight = 32.sp,
+              color = LIVE_TRANSLATE_WHITE,
+              modifier = Modifier.fillMaxWidth(),
+            )
+            if (secondaryText != null && secondaryText.isNotEmpty()) {
+              SelectableOrStreamingText(
+                text = secondaryText,
+                inlineContent = inlineContent,
+                disableSelection = true,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                color = LIVE_TRANSLATE_SOURCE_SOFT,
+                modifier = Modifier.fillMaxWidth(),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun LiveTranslateBottomDock(
   uiState: LiveTranslateUiState,
   micGranted: Boolean,
   onOpenModeSheet: () -> Unit,
   onToggleTranslation: () -> Unit,
   onToggleListening: () -> Unit,
+  onPauseForTyping: () -> Unit,
+  onSubmitTypedText: (String, LiveTranslateSpeakerSide) -> Unit,
 ) {
+  var isTypingInputOpen by rememberSaveable { mutableStateOf(false) }
+  var typedDraft by rememberSaveable { mutableStateOf("") }
+  var typedSide by rememberSaveable { mutableStateOf(uiState.activeListeningSide) }
+  val focusRequester = remember { FocusRequester() }
+
+  LaunchedEffect(uiState.isSessionListening) {
+    if (uiState.isSessionListening) {
+      isTypingInputOpen = false
+    }
+  }
+
+  LaunchedEffect(uiState.mode) {
+    if (!uiState.mode.isTwoWay) {
+      typedSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE
+    }
+  }
+
+  LaunchedEffect(isTypingInputOpen) {
+    if (isTypingInputOpen) {
+      runCatching { focusRequester.requestFocus() }
+    }
+  }
+
+  val submitTyped = {
+    val clean = typedDraft.trim()
+    if (clean.isNotEmpty()) {
+      onSubmitTypedText(clean, typedSide)
+      typedDraft = ""
+    }
+  }
+
   val statusText =
     when {
       !uiState.isTranslationEnabled && uiState.isSessionListening ->
@@ -1757,6 +2267,121 @@ private fun LiveTranslateBottomDock(
           .padding(top = 12.dp, bottom = 14.dp, start = 16.dp, end = 16.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+      if (isTypingInputOpen) {
+        val activeTypedLanguage =
+          if (typedSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) uiState.theirLanguage
+          else uiState.yourLanguage
+        val activeTypedTargetLanguage =
+          if (typedSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) uiState.yourLanguage
+          else uiState.theirLanguage
+        Surface(
+          color = LIVE_TRANSLATE_CARD_SURFACE,
+          shape = RoundedCornerShape(18.dp),
+          border = BorderStroke(1.dp, LIVE_TRANSLATE_ACCENT.copy(alpha = 0.45f)),
+          modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+        ) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Surface(
+                onClick = {
+                  if (uiState.mode.isTwoWay) {
+                    typedSide =
+                      if (typedSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) {
+                        LiveTranslateSpeakerSide.YOUR_LANGUAGE
+                      } else {
+                        LiveTranslateSpeakerSide.THEIR_LANGUAGE
+                      }
+                  }
+                },
+                shape = RoundedCornerShape(12.dp),
+                color = LIVE_TRANSLATE_CHIP_BG,
+              ) {
+                Text(
+                  text =
+                    if (uiState.isTranslationEnabled) {
+                      "${getLanguageName(activeTypedLanguage)} \u2192 ${getLanguageName(activeTypedTargetLanguage)}"
+                    } else {
+                      getLanguageName(activeTypedLanguage)
+                    },
+                  style = MaterialTheme.typography.labelMedium,
+                  color = LIVE_TRANSLATE_ACCENT,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+              }
+              IconButton(
+                onClick = { isTypingInputOpen = false },
+                modifier = Modifier.size(28.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Close,
+                  contentDescription = stringResource(R.string.livetranslate_type_close_cd),
+                  tint = LIVE_TRANSLATE_MUTED,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedTextField(
+                value = typedDraft,
+                onValueChange = { typedDraft = it },
+                placeholder = {
+                  Text(
+                    text =
+                      stringResource(
+                        R.string.livetranslate_type_input_placeholder,
+                        getLanguageName(activeTypedLanguage),
+                      ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LIVE_TRANSLATE_GREY,
+                  )
+                },
+                singleLine = false,
+                maxLines = 3,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submitTyped() }),
+                colors =
+                  OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = LIVE_TRANSLATE_WHITE,
+                    unfocusedTextColor = LIVE_TRANSLATE_WHITE,
+                    focusedBorderColor = LIVE_TRANSLATE_ACCENT,
+                    unfocusedBorderColor = LIVE_TRANSLATE_DIVIDER,
+                    cursorColor = LIVE_TRANSLATE_ACCENT,
+                  ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f).focusRequester(focusRequester),
+              )
+              FilledIconButton(
+                onClick = submitTyped,
+                enabled = typedDraft.isNotBlank(),
+                colors =
+                  IconButtonDefaults.filledIconButtonColors(
+                    containerColor = LIVE_TRANSLATE_ACCENT,
+                    contentColor = Color(0xFF0B111A),
+                  ),
+                modifier = Modifier.size(44.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Rounded.Send,
+                  contentDescription = stringResource(R.string.livetranslate_type_send_cd),
+                  modifier = Modifier.size(20.dp),
+                )
+              }
+            }
+          }
+        }
+      }
+
       Text(
         text = statusText,
         style = MaterialTheme.typography.bodyMedium,
@@ -1774,6 +2399,7 @@ private fun LiveTranslateBottomDock(
           when (uiState.mode) {
             LiveTranslateMode.LISTENING -> Icons.Rounded.Hearing
             LiveTranslateMode.CONVERSATION -> Icons.Rounded.RecordVoiceOver
+            LiveTranslateMode.FACE_TO_FACE -> Icons.Rounded.People
             LiveTranslateMode.TEXT_ONLY -> Icons.Rounded.Article
           }
         Surface(
@@ -1877,6 +2503,40 @@ private fun LiveTranslateBottomDock(
               if (uiState.isSessionListening) Icons.Rounded.Pause else Icons.Rounded.Mic,
             contentDescription = if (micGranted) actionCd else null,
             modifier = Modifier.size(24.dp),
+          )
+        }
+
+        // Input typing button right next to Pause/Mic: clicking it pauses listening and shows input field.
+        val typeInputCd = stringResource(R.string.livetranslate_type_input_cd)
+        FilledTonalIconButton(
+          onClick = {
+            if (!isTypingInputOpen) {
+              if (uiState.isSessionListening) {
+                onPauseForTyping()
+              }
+              if (uiState.mode.isTwoWay) {
+                typedSide = uiState.activeListeningSide
+              }
+              isTypingInputOpen = true
+            } else {
+              isTypingInputOpen = false
+            }
+          },
+          colors =
+            IconButtonDefaults.filledTonalIconButtonColors(
+              containerColor =
+                if (isTypingInputOpen) LIVE_TRANSLATE_ACCENT.copy(alpha = 0.25f)
+                else LIVE_TRANSLATE_CHIP_BG,
+              contentColor =
+                if (isTypingInputOpen) LIVE_TRANSLATE_ACCENT else LIVE_TRANSLATE_WHITE,
+            ),
+          shape = RoundedCornerShape(24.dp),
+          modifier = Modifier.size(46.dp).semantics { contentDescription = typeInputCd },
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Keyboard,
+            contentDescription = typeInputCd,
+            modifier = Modifier.size(22.dp),
           )
         }
       }

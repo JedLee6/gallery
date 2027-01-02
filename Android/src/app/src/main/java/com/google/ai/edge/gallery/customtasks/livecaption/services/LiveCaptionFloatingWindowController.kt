@@ -27,6 +27,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -62,6 +63,9 @@ import kotlin.math.roundToInt
 private const val TAG = "AGLiveCaptionOverlay"
 private const val RECENT_ENTRIES_IN_OVERLAY = 5
 private const val SPINNER_TICK_MS = 80L
+private const val AUTO_FADE_CHECK_MS = 600L
+private const val AUTO_FADE_IDLE_THRESHOLD_MS = 5_000L
+private const val AUTO_FADE_DIM_ALPHA = 0.28f
 private const val ACCENT_TEAL_HEX = "#4FD1C5"
 private const val TRANSLATION_BLUE_HEX = "#8CE6FF"
 
@@ -79,6 +83,8 @@ class LiveCaptionFloatingWindowController(
   private val onCycleOpacity: () -> Unit,
   private val onCycleFontSize: () -> Unit,
   private val onDisplayModeSelected: (LiveCaptionDisplayMode) -> Unit,
+  private val onToggleTouchLock: () -> Unit = {},
+  private val onToggleCompactMode: () -> Unit = {},
   private val onStopRequested: () -> Unit,
 ) {
   private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -91,9 +97,15 @@ class LiveCaptionFloatingWindowController(
   private var statusDotDrawable: GradientDrawable? = null
   private var titleTextView: TextView? = null
   private var styleButtonView: TextView? = null
+  private var compactButtonView: TextView? = null
+  private var lockButtonView: TextView? = null
+  private var resizeGripView: View? = null
   private var styleSelectorBar: LinearLayout? = null
   private var modeChipViews: Map<LiveCaptionDisplayMode, TextView> = emptyMap()
   private var isStyleSelectorExpanded: Boolean = false
+
+  private var unlockHandleView: TextView? = null
+  private var unlockHandleParams: WindowManager.LayoutParams? = null
 
   private var originalScrollView: ScrollView? = null
   private var splitDividerView: View? = null
@@ -104,10 +116,38 @@ class LiveCaptionFloatingWindowController(
   private var lastOrigKey: String = ""
   private var lastTransKey: String = ""
 
+  private var expandedBounds: FloatingWindowBounds? = null
+  private var compactY: Int? = null
+  private var currentCompactMode: Boolean = false
+  private var currentTouchLocked: Boolean = false
+  private var currentAutoFadeEnabled: Boolean = true
+  private var currentPaused: Boolean = false
+
+  private var lastActivityMs: Long = SystemClock.elapsedRealtime()
+  private var lastActivitySignature: String = ""
+  private var isAutoFaded: Boolean = false
+  private var isAutoFadeScheduled: Boolean = false
+
   private var spinnerPhaseDeg: Float = 0f
   private var hasActiveOriginalSpinner: Boolean = false
   private var hasActiveTranslatedSpinner: Boolean = false
   private var isSpinnerTickScheduled: Boolean = false
+
+  private val autoFadeCheckRunnable =
+    object : Runnable {
+      override fun run() {
+        isAutoFadeScheduled = false
+        val root = rootView ?: return
+        val shouldDim =
+          currentAutoFadeEnabled &&
+            !currentPaused &&
+            !hasActiveOriginalSpinner &&
+            !hasActiveTranslatedSpinner &&
+            (SystemClock.elapsedRealtime() - lastActivityMs >= AUTO_FADE_IDLE_THRESHOLD_MS)
+        setOverlayDimmed(root, shouldDim)
+        scheduleAutoFadeTickIfNeeded()
+      }
+    }
 
   private val spinnerTickRunnable =
     object : Runnable {
@@ -226,6 +266,17 @@ class LiveCaptionFloatingWindowController(
       }
     styleButtonView = styleBtn
 
+    val compactBtn =
+      createHeaderChipButton(if (initialState.isOverlayCompactMode) "◫" else "▬") {
+        onToggleCompactMode()
+      }
+    compactBtn.contentDescription = context.getString(R.string.livecaption_overlay_compact_label)
+    compactButtonView = compactBtn
+
+    val lockBtn = createHeaderChipButton("🔒") { onToggleTouchLock() }
+    lockBtn.contentDescription = context.getString(R.string.livecaption_overlay_lock_label)
+    lockButtonView = lockBtn
+
     val pauseBtn = createHeaderChipButton("❚❚") { onTogglePause() }
     val opacityBtn = createHeaderChipButton("◐") { onCycleOpacity() }
     val fontBtn = createHeaderChipButton("A+") { onCycleFontSize() }
@@ -234,6 +285,8 @@ class LiveCaptionFloatingWindowController(
     header.addView(dotView)
     header.addView(titleView)
     header.addView(styleBtn)
+    header.addView(compactBtn)
+    header.addView(lockBtn)
     header.addView(pauseBtn)
     header.addView(opacityBtn)
     header.addView(fontBtn)
@@ -356,6 +409,7 @@ class LiveCaptionFloatingWindowController(
             gravity = Gravity.BOTTOM or Gravity.END
           }
       }
+    resizeGripView = resizeGrip
     root.addView(resizeGrip)
 
     attachDragBehavior(header)
@@ -367,7 +421,11 @@ class LiveCaptionFloatingWindowController(
       windowManager.addView(root, params)
       rootView = root
       layoutParams = params
+      expandedBounds =
+        FloatingWindowBounds(params.x, params.y, params.width, params.height)
+      lastActivityMs = SystemClock.elapsedRealtime()
       update(initialState)
+      scheduleAutoFadeTickIfNeeded()
     } catch (e: Exception) {
       Log.e(TAG, "Failed adding Live Caption overlay window", e)
       rootView = null
@@ -390,12 +448,18 @@ class LiveCaptionFloatingWindowController(
     bg.setColor(Color.argb(alphaInt, 15, 18, 24))
     bg.setStroke(dp(1), Color.argb((alphaInt * 0.45f).roundToInt().coerceIn(45, 140), 255, 255, 255))
 
+    currentPaused = state.isPaused
+    currentAutoFadeEnabled = state.isOverlayAutoFadeEnabled
+    applyCompactModeIfChanged(state)
+    applyTouchLockIfChanged(state.isOverlayTouchLocked)
+
     statusDotDrawable?.setColor(
       if (state.isPaused) Color.parseColor("#FBBF24") else Color.parseColor("#4ADE80")
     )
 
     val titleText =
       when {
+        state.isOverlayCompactMode -> ""
         state.isPaused -> context.getString(R.string.livecaption_paused_overlay_text)
         state.translationEnabled && state.selectedAiModel != null ->
           "${context.getString(R.string.livecaption_task_title)} • ${state.targetLanguage.toEnglishName()}"
@@ -406,9 +470,25 @@ class LiveCaptionFloatingWindowController(
     styleButtonView?.text = "${displayModeLabel(state.displayMode)} ▾"
     updateModeChipHighlights(state.displayMode)
 
+    compactButtonView?.let { btn ->
+      btn.text = if (state.isOverlayCompactMode) "◫" else "▬"
+      (btn.background as? GradientDrawable)?.setColor(
+        if (state.isOverlayCompactMode) Color.parseColor("#3B82F6")
+        else Color.argb(55, 255, 255, 255)
+      )
+    }
+    lockButtonView?.let { btn ->
+      (btn.background as? GradientDrawable)?.setColor(
+        if (state.isOverlayTouchLocked) Color.parseColor("#3B82F6")
+        else Color.argb(55, 255, 255, 255)
+      )
+    }
+
     val font: LiveCaptionFontSize = state.fontSize
     originalTextView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, font.originalSp)
     translatedTextView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, font.translatedSp)
+    originalTextView?.maxLines = if (state.isOverlayCompactMode) 2 else Int.MAX_VALUE
+    translatedTextView?.maxLines = if (state.isOverlayCompactMode) 2 else Int.MAX_VALUE
 
     val showOriginalPane =
       state.displayMode == LiveCaptionDisplayMode.BILINGUAL ||
@@ -423,7 +503,10 @@ class LiveCaptionFloatingWindowController(
       if (state.displayMode == LiveCaptionDisplayMode.BILINGUAL) View.VISIBLE else View.GONE
 
     val groupedRecentCards =
-      rememberGroupedOverlayEntries(state.entries)
+      rememberGroupedOverlayEntries(
+        entries = state.entries,
+        maxGroups = if (state.isOverlayCompactMode) 1 else RECENT_ENTRIES_IN_OVERLAY,
+      )
     val confirmedTail = state.liveConfirmedText.trim()
     val interimTail =
       when {
@@ -646,14 +729,33 @@ class LiveCaptionFloatingWindowController(
       translatedScrollView?.post { translatedScrollView?.fullScroll(View.FOCUS_DOWN) }
     }
 
+    val activitySig =
+      "${state.liveOriginalText}|${state.liveConfirmedText}|${state.liveInterimText}|${state.entries.lastOrNull()?.id}|${state.entries.lastOrNull()?.translatedText}|${state.isPaused}|${state.displayMode}|${state.isOverlayCompactMode}"
+    val isActivelySpeaking =
+      !state.isPaused &&
+        (hasActiveOriginalSpinner ||
+          hasActiveTranslatedSpinner ||
+          state.silenceEndpointStatus.phase != LiveSpeechEndpointUiPhase.NONE ||
+          state.audioLevel >= 0.05f)
+    if (activitySig != lastActivitySignature || isActivelySpeaking) {
+      lastActivitySignature = activitySig
+      recordOverlayActivity()
+    } else if (!state.isOverlayAutoFadeEnabled) {
+      rootView?.let { setOverlayDimmed(it, dimmed = false) }
+    }
+
     scheduleSpinnerTickIfNeeded()
+    scheduleAutoFadeTickIfNeeded()
   }
 
   fun dismiss() {
     mainHandler.removeCallbacks(spinnerTickRunnable)
+    mainHandler.removeCallbacks(autoFadeCheckRunnable)
     isSpinnerTickScheduled = false
+    isAutoFadeScheduled = false
     hasActiveOriginalSpinner = false
     hasActiveTranslatedSpinner = false
+    dismissUnlockHandle()
     val view = rootView
     rootView = null
     layoutParams = null
@@ -662,8 +764,16 @@ class LiveCaptionFloatingWindowController(
     statusDotDrawable = null
     titleTextView = null
     styleButtonView = null
+    compactButtonView = null
+    lockButtonView = null
+    resizeGripView = null
     styleSelectorBar = null
     modeChipViews = emptyMap()
+    expandedBounds = null
+    compactY = null
+    currentCompactMode = false
+    currentTouchLocked = false
+    isAutoFaded = false
     originalScrollView = null
     splitDividerView = null
     translatedScrollView = null
@@ -671,6 +781,183 @@ class LiveCaptionFloatingWindowController(
     translatedTextView = null
     if (view != null) {
       runCatching { windowManager.removeView(view) }
+    }
+  }
+
+  private fun recordOverlayActivity() {
+    lastActivityMs = SystemClock.elapsedRealtime()
+    rootView?.let { setOverlayDimmed(it, dimmed = false) }
+  }
+
+  private fun setOverlayDimmed(root: View, dimmed: Boolean) {
+    if (isAutoFaded == dimmed) return
+    isAutoFaded = dimmed
+    root.animate().cancel()
+    root
+      .animate()
+      .alpha(if (dimmed) AUTO_FADE_DIM_ALPHA else 1f)
+      .setDuration(if (dimmed) 350L else 160L)
+      .start()
+  }
+
+  private fun scheduleAutoFadeTickIfNeeded() {
+    if (currentAutoFadeEnabled && !isAutoFadeScheduled && rootView != null) {
+      isAutoFadeScheduled = true
+      mainHandler.postDelayed(autoFadeCheckRunnable, AUTO_FADE_CHECK_MS)
+    }
+  }
+
+  private fun applyTouchLockIfChanged(locked: Boolean) {
+    if (currentTouchLocked == locked) return
+    currentTouchLocked = locked
+    val view = rootView ?: return
+    val params = layoutParams ?: return
+    if (locked) {
+      isStyleSelectorExpanded = false
+      styleSelectorBar?.visibility = View.GONE
+      params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+      runCatching { windowManager.updateViewLayout(view, params) }
+      showUnlockHandle(anchorParams = params)
+    } else {
+      params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+      runCatching { windowManager.updateViewLayout(view, params) }
+      dismissUnlockHandle()
+    }
+  }
+
+  @SuppressLint("ClickableViewAccessibility")
+  private fun showUnlockHandle(anchorParams: WindowManager.LayoutParams) {
+    if (unlockHandleView != null) return
+    val metrics = context.resources.displayMetrics
+    val handleBg =
+      GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(16).toFloat()
+        setColor(Color.argb(220, 26, 115, 232))
+        setStroke(dp(1), Color.argb(170, 255, 255, 255))
+      }
+    val handleView =
+      TextView(context).apply {
+        text = "🔒 ${context.getString(R.string.livecaption_overlay_unlock_label)}"
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextColor(Color.WHITE)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        background = handleBg
+        elevation = dp(10).toFloat()
+        setPadding(dp(10), dp(5), dp(10), dp(5))
+      }
+    val handleParams =
+      WindowManager.LayoutParams(
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.WRAP_CONTENT,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT,
+      ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        x = (anchorParams.x + anchorParams.width - dp(92)).coerceIn(dp(8), metrics.widthPixels - dp(96))
+        y = (anchorParams.y - dp(34)).coerceAtLeast(dp(36))
+      }
+
+    var downRawX = 0f
+    var downRawY = 0f
+    var startX = 0
+    var startY = 0
+    var dragged = false
+    handleView.setOnTouchListener { _, event ->
+      val p = unlockHandleParams ?: return@setOnTouchListener false
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          downRawX = event.rawX
+          downRawY = event.rawY
+          startX = p.x
+          startY = p.y
+          dragged = false
+          true
+        }
+        MotionEvent.ACTION_MOVE -> {
+          val dx = (event.rawX - downRawX).roundToInt()
+          val dy = (event.rawY - downRawY).roundToInt()
+          if (!dragged && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+            dragged = true
+          }
+          if (dragged) {
+            p.x = (startX + dx).coerceIn(dp(4), metrics.widthPixels - dp(80))
+            p.y = (startY + dy).coerceIn(dp(24), metrics.heightPixels - dp(40))
+            runCatching { windowManager.updateViewLayout(handleView, p) }
+          }
+          true
+        }
+        MotionEvent.ACTION_UP -> {
+          if (!dragged) {
+            onToggleTouchLock()
+          }
+          true
+        }
+        else -> false
+      }
+    }
+
+    try {
+      windowManager.addView(handleView, handleParams)
+      unlockHandleView = handleView
+      unlockHandleParams = handleParams
+    } catch (e: Exception) {
+      Log.w(TAG, "Unable to attach overlay unlock handle", e)
+    }
+  }
+
+  private fun dismissUnlockHandle() {
+    val handle = unlockHandleView
+    unlockHandleView = null
+    unlockHandleParams = null
+    if (handle != null) {
+      runCatching { windowManager.removeView(handle) }
+    }
+  }
+
+  private fun applyCompactModeIfChanged(state: LiveCaptionUiState) {
+    val compact = state.isOverlayCompactMode
+    if (currentCompactMode == compact) return
+    currentCompactMode = compact
+    val view = rootView ?: return
+    val params = layoutParams ?: return
+    val metrics = context.resources.displayMetrics
+    resizeGripView?.visibility = if (compact) View.GONE else View.VISIBLE
+    if (compact) {
+      expandedBounds = FloatingWindowBounds(params.x, params.y, params.width, params.height)
+      val compactHeight =
+        if (state.displayMode == LiveCaptionDisplayMode.BILINGUAL) dp(122) else dp(86)
+      val compactWidth = (metrics.widthPixels * 0.94f).roundToInt().coerceAtLeast(dp(240))
+      val targetX = ((metrics.widthPixels - compactWidth) / 2).coerceAtLeast(dp(6))
+      val defaultBottomY = (metrics.heightPixels * 0.72f).roundToInt()
+      val targetY =
+        (compactY ?: defaultBottomY).coerceIn(dp(24), (metrics.heightPixels - compactHeight - dp(12)).coerceAtLeast(dp(24)))
+      params.width = compactWidth
+      params.height = compactHeight
+      params.x = targetX
+      params.y = targetY
+      runCatching { windowManager.updateViewLayout(view, params) }
+    } else {
+      compactY = params.y
+      val restore = expandedBounds
+      if (restore != null) {
+        val clamped =
+          FloatingWindowBoundsCalculator.clampMove(
+            current = restore,
+            deltaX = 0,
+            deltaY = 0,
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+            edgeMarginPx = dp(6),
+          )
+        params.width = clamped.width
+        params.height = clamped.height
+        params.x = clamped.x
+        params.y = clamped.y
+        runCatching { windowManager.updateViewLayout(view, params) }
+      }
     }
   }
 
@@ -710,13 +997,13 @@ class LiveCaptionFloatingWindowController(
       setTextColor(Color.WHITE)
       gravity = Gravity.CENTER
       background = pillBg
-      setPadding(dp(7), dp(3), dp(7), dp(3))
+      setPadding(dp(6), dp(3), dp(6), dp(3))
       layoutParams =
         LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
           )
-          .apply { marginStart = dp(4) }
+          .apply { marginStart = dp(3) }
       setOnClickListener { onClick() }
     }
   }
@@ -735,6 +1022,7 @@ class LiveCaptionFloatingWindowController(
       val metrics = context.resources.displayMetrics
       when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
+          recordOverlayActivity()
           downRawX = event.rawX
           downRawY = event.rawY
           startX = params.x
@@ -760,6 +1048,11 @@ class LiveCaptionFloatingWindowController(
               )
             params.x = next.x
             params.y = next.y
+            if (!currentCompactMode) {
+              expandedBounds = next
+            } else {
+              compactY = next.y
+            }
             runCatching { windowManager.updateViewLayout(view, params) }
             true
           } else {
@@ -792,6 +1085,7 @@ class LiveCaptionFloatingWindowController(
       val metrics = context.resources.displayMetrics
       when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
+          recordOverlayActivity()
           downRawX = event.rawX
           downRawY = event.rawY
           startW = params.width
@@ -816,6 +1110,9 @@ class LiveCaptionFloatingWindowController(
             )
           params.width = next.width
           params.height = next.height
+          if (!currentCompactMode) {
+            expandedBounds = next
+          }
           runCatching { windowManager.updateViewLayout(view, params) }
           true
         }
@@ -973,8 +1270,9 @@ class LiveCaptionFloatingWindowController(
 
   private fun rememberGroupedOverlayEntries(
     entries: List<LiveCaptionEntry>,
+    maxGroups: Int = RECENT_ENTRIES_IN_OVERLAY,
   ): List<List<LiveCaptionEntry>> {
-    val tail = entries.takeLast(RECENT_ENTRIES_IN_OVERLAY * 3)
+    val tail = entries.takeLast(maxGroups * 3)
     if (tail.isEmpty()) return emptyList()
     val grouped = mutableListOf<MutableList<LiveCaptionEntry>>()
     for (entry in tail) {
@@ -989,6 +1287,6 @@ class LiveCaptionFloatingWindowController(
         grouped.add(mutableListOf(entry))
       }
     }
-    return grouped.takeLast(RECENT_ENTRIES_IN_OVERLAY)
+    return grouped.takeLast(maxGroups)
   }
 }

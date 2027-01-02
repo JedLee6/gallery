@@ -19,6 +19,7 @@ package com.google.ai.edge.gallery.customtasks.livecaption.viewmodels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionDisplayMode
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionEntry
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionFontSize
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiState
 import com.google.ai.edge.gallery.customtasks.livecaption.services.LiveCaptionSessionManager
@@ -67,6 +68,36 @@ constructor(
   fun setFontSize(fontSize: LiveCaptionFontSize) = sessionManager.setFontSize(fontSize)
 
   fun setDisplayMode(mode: LiveCaptionDisplayMode) = sessionManager.setDisplayMode(mode)
+
+  fun setOverlayTouchLocked(locked: Boolean) = sessionManager.setOverlayTouchLocked(locked)
+
+  fun toggleOverlayTouchLock() = sessionManager.toggleOverlayTouchLock()
+
+  fun setOverlayCompactMode(compact: Boolean) = sessionManager.setOverlayCompactMode(compact)
+
+  fun toggleOverlayCompactMode() = sessionManager.toggleOverlayCompactMode()
+
+  fun setOverlayAutoFadeEnabled(enabled: Boolean) =
+    sessionManager.setOverlayAutoFadeEnabled(enabled)
+
+  fun editCaptionEntries(entryIds: List<String>, newSourceText: String, newTranslatedText: String) =
+    sessionManager.editCaptionEntries(entryIds, newSourceText, newTranslatedText)
+
+  fun retranslateCaptionEntries(entryIds: List<String>, editedSourceText: String? = null): Boolean =
+    sessionManager.retranslateCaptionEntries(entryIds, editedSourceText)
+
+  fun editHistoryEntry(
+    sessionId: String,
+    entryId: String,
+    newSourceText: String,
+    newTranslatedText: String,
+  ) = sessionManager.editHistoryEntry(sessionId, entryId, newSourceText, newTranslatedText)
+
+  fun retranslateHistoryEntry(
+    sessionId: String,
+    entry: LiveCaptionEntry,
+    editedSourceText: String? = null,
+  ): Boolean = sessionManager.retranslateHistoryEntry(sessionId, entry, editedSourceText)
 
   fun togglePause() = sessionManager.togglePause()
 

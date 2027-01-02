@@ -109,9 +109,13 @@ data class LiveCaptionUiState(
   val liveInterimText: String = "",
   val silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
   val historySessions: List<LiveCaptionHistorySession> = emptyList(),
+  val retranslatingHistoryEntryIds: Set<String> = emptySet(),
   val displayMode: LiveCaptionDisplayMode = LiveCaptionDisplayMode.BILINGUAL,
   val overlayOpacity: Float = DEFAULT_OVERLAY_OPACITY,
   val fontSize: LiveCaptionFontSize = LiveCaptionFontSize.MEDIUM,
+  val isOverlayTouchLocked: Boolean = false,
+  val isOverlayCompactMode: Boolean = false,
+  val isOverlayAutoFadeEnabled: Boolean = true,
   val errorMessage: String? = null,
   val speechEngineError: SpeechEngineError? = null,
 ) {

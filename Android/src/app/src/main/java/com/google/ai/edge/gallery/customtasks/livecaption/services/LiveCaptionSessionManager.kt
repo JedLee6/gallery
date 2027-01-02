@@ -44,6 +44,7 @@ import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveClauseCom
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveClausePacingTracker
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveProgressiveClauseBuffer
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSentenceStreamer
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatorWarmupHelper
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.ProgressiveClauseStep
 import com.google.ai.edge.gallery.customtasks.livetranslate.services.splitConfirmedAndInterim
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
@@ -154,8 +155,10 @@ constructor(
   private data class CaptionTranslationWorkItem(
     val entryId: String,
     val revision: Long,
+    val isWarmupOnly: Boolean = false,
   )
 
+  private val warmupHelper = LiveTranslatorWarmupHelper()
   private val translationStateById = ConcurrentHashMap<String, CaptionTranslationState>()
   private val translationJobLock = Any()
   @Volatile private var activeTranslatingEntryId: String? = null
@@ -270,6 +273,7 @@ constructor(
     }
     if (status is Model.InitializationStatus.Initialized && _uiState.value.translationEnabled) {
       enqueueRecentUntranslatedEntries()
+      enqueueTranslatorWarmupIfNeeded()
     }
   }
 
@@ -292,6 +296,9 @@ constructor(
       )
     }
     val modelToInit = _uiState.value.selectedAiModel
+    if (!enabled) {
+      warmupHelper.invalidateConversation()
+    }
     if (
       enabled &&
         modelToInit != null &&
@@ -301,10 +308,12 @@ constructor(
       onInitializeAiModelCallback(modelToInit)
     } else if (enabled && modelToInit?.initStatusFlow?.value is Model.InitializationStatus.Initialized) {
       enqueueRecentUntranslatedEntries()
+      enqueueTranslatorWarmupIfNeeded()
     }
   }
 
   fun onSelectAiModel(model: Model?) {
+    warmupHelper.invalidateConversation()
     _uiState.update {
       it.copy(
         selectedAiModel = model,
@@ -322,6 +331,7 @@ constructor(
       onInitializeAiModelCallback(model)
     } else if (model?.initStatusFlow?.value is Model.InitializationStatus.Initialized) {
       enqueueRecentUntranslatedEntries()
+      enqueueTranslatorWarmupIfNeeded()
     }
   }
 
@@ -373,6 +383,264 @@ constructor(
     _uiState.update { it.copy(isFloatingWindowVisible = visible) }
   }
 
+  fun setOverlayTouchLocked(locked: Boolean) {
+    _uiState.update { it.copy(isOverlayTouchLocked = locked) }
+  }
+
+  fun toggleOverlayTouchLock() {
+    setOverlayTouchLocked(!_uiState.value.isOverlayTouchLocked)
+  }
+
+  fun setOverlayCompactMode(compact: Boolean) {
+    _uiState.update { it.copy(isOverlayCompactMode = compact) }
+  }
+
+  fun toggleOverlayCompactMode() {
+    setOverlayCompactMode(!_uiState.value.isOverlayCompactMode)
+  }
+
+  fun setOverlayAutoFadeEnabled(enabled: Boolean) {
+    _uiState.update { it.copy(isOverlayAutoFadeEnabled = enabled) }
+  }
+
+  fun editCaptionEntries(
+    entryIds: List<String>,
+    newSourceText: String,
+    newTranslatedText: String,
+  ) {
+    val primaryId = entryIds.firstOrNull() ?: return
+    val secondaryIds = entryIds.drop(1).toSet()
+    val cleanSource = newSourceText.trim()
+    val cleanTranslation = newTranslatedText.trim()
+    if (cleanSource.isEmpty() && cleanTranslation.isEmpty()) return
+
+    synchronized(translationJobLock) {
+      secondaryIds.forEach { id -> translationStateById.remove(id) }
+      translationStateById[primaryId]?.let { cur ->
+        translationStateById[primaryId] =
+          cur.copy(revision = cur.revision + 1L, latestSourceText = cleanSource)
+      }
+    }
+
+    _uiState.update { cur ->
+      val updated =
+        cur.entries.mapNotNull { entry ->
+          when (entry.id) {
+            in secondaryIds -> null
+            primaryId ->
+              entry.copy(
+                sourceText = cleanSource,
+                translatedText = cleanTranslation,
+                isTranslating = false,
+                translationError = null,
+              )
+            else -> entry
+          }
+        }
+      cur.copy(entries = updated)
+    }
+    sessionScope.launch { autoSaveCurrentSession() }
+  }
+
+  fun retranslateCaptionEntries(
+    entryIds: List<String>,
+    editedSourceText: String? = null,
+  ): Boolean {
+    val primaryId = entryIds.firstOrNull() ?: return false
+    val secondaryIds = entryIds.drop(1).toSet()
+    val state = _uiState.value
+    val model =
+      state.selectedAiModel?.takeIf { it.initStatusFlow.value is Model.InitializationStatus.Initialized }
+        ?: state.availableAiModels.firstOrNull {
+          it.initStatusFlow.value is Model.InitializationStatus.Initialized
+        }
+    if (model == null) {
+      _uiState.update {
+        it.copy(errorMessage = context.getString(R.string.history_retranslate_load_model_hint))
+      }
+      return false
+    }
+    val matching = state.entries.filter { it.id == primaryId || it.id in secondaryIds }
+    if (matching.isEmpty()) return false
+    val targetSource =
+      (editedSourceText?.trim()
+          ?: LiveTranslateSentenceStreamer.joinClauses(matching.map { it.sourceText }))
+        .trim()
+    if (targetSource.isEmpty()) return false
+
+    _uiState.update { cur ->
+      val updated =
+        cur.entries.mapNotNull { entry ->
+          when (entry.id) {
+            in secondaryIds -> null
+            primaryId ->
+              entry.copy(
+                sourceText = targetSource,
+                isTranslating = true,
+                translationError = null,
+              )
+            else -> entry
+          }
+        }
+      cur.copy(entries = updated, translationEnabled = true, selectedAiModel = cur.selectedAiModel ?: model)
+    }
+
+    val activeQueue = translationQueue
+    if (activeQueue != null && isRunning) {
+      synchronized(translationJobLock) {
+        secondaryIds.forEach { id -> translationStateById.remove(id) }
+      }
+      enqueueCaptionTranslationRevision(entryId = primaryId, sourceText = targetSource)
+    } else {
+      warmupHelper.preemptActiveWarmupIfRunning()
+      _uiState.update { it.copy(retranslatingHistoryEntryIds = it.retranslatingHistoryEntryIds + primaryId) }
+      sessionScope.launch {
+        try {
+          val translated =
+            translateSegmentWithLlm(
+              model = model,
+              sourceText = targetSource,
+              targetLanguage = state.targetLanguage,
+              forceReset = true,
+            )
+          updateEntry(primaryId) {
+            val nextTx = if (translated.isNotBlank()) translated else it.translatedText
+            it.copy(translatedText = nextTx, isTranslating = false, translationError = null)
+          }
+          autoSaveCurrentSession()
+        } catch (e: CancellationException) {
+          updateEntry(primaryId) { it.copy(isTranslating = false) }
+          throw e
+        } catch (e: Exception) {
+          Log.w(TAG, "Offline Live Caption card re-translation failed", e)
+          updateEntry(primaryId) {
+            it.copy(isTranslating = false, translationError = e.message ?: "Translation failed")
+          }
+        } finally {
+          _uiState.update {
+            it.copy(retranslatingHistoryEntryIds = it.retranslatingHistoryEntryIds - primaryId)
+          }
+        }
+      }
+    }
+    return true
+  }
+
+  fun editHistoryEntry(
+    sessionId: String,
+    entryId: String,
+    newSourceText: String,
+    newTranslatedText: String,
+  ) {
+    val cleanSource = newSourceText.trim()
+    val cleanTranslation = newTranslatedText.trim()
+    if (cleanSource.isEmpty() && cleanTranslation.isEmpty()) return
+
+    if (sessionId == currentSessionIdInternal && isRunning) {
+      editCaptionEntries(listOf(entryId), cleanSource, cleanTranslation)
+      return
+    }
+    if (sessionId == currentSessionIdInternal) {
+      _uiState.update { cur ->
+        cur.copy(
+          entries =
+            cur.entries.map { entry ->
+              if (entry.id == entryId) {
+                entry.copy(
+                  sourceText = cleanSource,
+                  translatedText = cleanTranslation,
+                  isTranslating = false,
+                  translationError = null,
+                )
+              } else {
+                entry
+              }
+            }
+        )
+      }
+    }
+    sessionScope.launch(ioDispatcher) {
+      updateArchivedHistoryEntry(
+        sessionId = sessionId,
+        entryId = entryId,
+        newSourceText = cleanSource,
+        newTranslatedText = cleanTranslation,
+      )
+    }
+  }
+
+  fun retranslateHistoryEntry(
+    sessionId: String,
+    entry: LiveCaptionEntry,
+    editedSourceText: String? = null,
+  ): Boolean {
+    if (sessionId == currentSessionIdInternal && isRunning) {
+      return retranslateCaptionEntries(listOf(entry.id), editedSourceText)
+    }
+
+    val state = _uiState.value
+    val model =
+      state.selectedAiModel?.takeIf { it.initStatusFlow.value is Model.InitializationStatus.Initialized }
+        ?: state.availableAiModels.firstOrNull {
+          it.initStatusFlow.value is Model.InitializationStatus.Initialized
+        }
+    if (model == null) {
+      _uiState.update {
+        it.copy(errorMessage = context.getString(R.string.history_retranslate_load_model_hint))
+      }
+      return false
+    }
+    val targetSource = (editedSourceText?.trim() ?: entry.sourceText).trim()
+    if (targetSource.isEmpty()) return false
+
+    val session = state.historySessions.firstOrNull { it.sessionId == sessionId }
+    val targetLanguage = session?.targetLanguage ?: state.targetLanguage
+    _uiState.update {
+      it.copy(retranslatingHistoryEntryIds = it.retranslatingHistoryEntryIds + entry.id)
+    }
+    sessionScope.launch {
+      try {
+        if (editedSourceText != null) {
+          updateArchivedHistoryEntry(
+            sessionId = sessionId,
+            entryId = entry.id,
+            newSourceText = targetSource,
+            newTranslatedText = null,
+          )
+        }
+        val translated =
+          translateSegmentWithLlm(
+            model = model,
+            sourceText = targetSource,
+            targetLanguage = targetLanguage,
+            forceReset = true,
+          )
+        if (translated.isNotBlank()) {
+          updateArchivedHistoryEntry(
+            sessionId = sessionId,
+            entryId = entry.id,
+            newSourceText = targetSource,
+            newTranslatedText = translated,
+          )
+          if (sessionId == currentSessionIdInternal) {
+            updateEntry(entry.id) {
+              it.copy(sourceText = targetSource, translatedText = translated, isTranslating = false)
+            }
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.w(TAG, "Archived Live Caption history re-translation failed", e)
+      } finally {
+        _uiState.update {
+          it.copy(retranslatingHistoryEntryIds = it.retranslatingHistoryEntryIds - entry.id)
+        }
+      }
+    }
+    return true
+  }
+
   suspend fun loadHistoryAudio(path: String?): ByteArray? =
     withContext(ioDispatcher) { historyMediaStore.loadPcmAudio(path) }
 
@@ -381,6 +649,7 @@ constructor(
   fun clearAllHistory() = clearAllCaptionHistorySessions()
 
   fun clearCaptions() {
+    warmupHelper.invalidateConversation()
     transcriptTracker.resetForNewSegment()
     silenceEndpointDetector.reset()
     audioClipRecorder.reset()
@@ -487,6 +756,7 @@ constructor(
         phase = LiveCaptionPhase.PREPARING,
         isPaused = false,
         isFloatingWindowVisible = true,
+        isOverlayTouchLocked = false,
         audioLevel = 0f,
         entries = emptyList(),
         activeUtteranceGroupId = nextGroup,
@@ -592,6 +862,7 @@ constructor(
     val txQueue = Channel<CaptionTranslationWorkItem>(Channel.UNLIMITED)
     translationQueue = txQueue
     translationWorkerJob = sessionScope.launch { runTranslationWorker(epoch, txQueue) }
+    enqueueTranslatorWarmupIfNeeded(txQueue)
 
     _uiState.update {
       it.copy(
@@ -613,6 +884,7 @@ constructor(
     _uiState.update { it.copy(isPaused = nextPaused, audioLevel = 0f) }
     captureController?.setPaused(nextPaused)
     if (nextPaused) {
+      warmupHelper.invalidateConversation()
       pauseFlushJob?.cancel()
       flushPendingLiveTail()
       asrLoopJob?.cancel()
@@ -620,11 +892,13 @@ constructor(
       sessionScope.launch { runCatching { activeAsrService?.cancelRecording() } }
     } else {
       restartAsrStreamForSession(sessionEpoch.get())
+      enqueueTranslatorWarmupIfNeeded()
     }
   }
 
   suspend fun stopSession() {
     sessionEpoch.incrementAndGet()
+    warmupHelper.invalidateConversation()
     flushPendingLiveTail()
     stopInternalResources()
     autoSaveCurrentSession()
@@ -633,6 +907,7 @@ constructor(
         phase = LiveCaptionPhase.IDLE,
         isPaused = false,
         isFloatingWindowVisible = false,
+        isOverlayTouchLocked = false,
         audioLevel = 0f,
         liveOriginalText = "",
         liveConfirmedText = "",
@@ -1129,7 +1404,25 @@ constructor(
     }
   }
 
+  private fun enqueueTranslatorWarmupIfNeeded(
+    targetQueue: Channel<CaptionTranslationWorkItem>? = translationQueue,
+  ) {
+    val state = _uiState.value
+    if (!state.translationEnabled || state.selectedAiModel == null) return
+    if (state.phase != LiveCaptionPhase.CAPTURING && state.phase != LiveCaptionPhase.PREPARING) {
+      return
+    }
+    targetQueue?.trySend(
+      CaptionTranslationWorkItem(
+        entryId = "__warmup__",
+        revision = 0L,
+        isWarmupOnly = true,
+      )
+    )
+  }
+
   private fun enqueueCaptionTranslationRevision(entryId: String, sourceText: String) {
+    warmupHelper.preemptActiveWarmupIfRunning()
     val nextRev: Long
     synchronized(translationJobLock) {
       nextRev = (translationStateById[entryId]?.revision ?: 0L) + 1L
@@ -1163,9 +1456,38 @@ constructor(
   ) {
     for (workItem in queue) {
       if (sessionEpoch.get() != epoch) break
-      val entryId = workItem.entryId
       val state = _uiState.value
       val model = state.selectedAiModel
+      if (workItem.isWarmupOnly) {
+        if (!state.translationEnabled || model == null || !queue.isEmpty) continue
+        if (model.initStatusFlow.value is Model.InitializationStatus.Initializing) {
+          model.initStatusFlow.first { it !is Model.InitializationStatus.Initializing }
+        }
+        if (
+          sessionEpoch.get() != epoch ||
+            !_uiState.value.translationEnabled ||
+            model.initStatusFlow.value !is Model.InitializationStatus.Initialized ||
+            !queue.isEmpty
+        ) {
+          continue
+        }
+        runCatching {
+          warmupHelper.runWarmupIfNeeded(
+            model = model,
+            systemInstruction = LiveCaptionTranslationPromptHelper.SYSTEM_INSTRUCTION,
+            sampleTargetLanguage = _uiState.value.targetLanguage,
+            isStillValid = {
+              sessionEpoch.get() == epoch &&
+                _uiState.value.translationEnabled &&
+                !_uiState.value.isPaused &&
+                queue.isEmpty
+            },
+            coroutineScope = sessionScope,
+          )
+        }
+        continue
+      }
+      val entryId = workItem.entryId
       if (!state.translationEnabled || model == null) {
         updateEntry(entryId) { it.copy(isTranslating = false) }
         continue
@@ -1247,6 +1569,11 @@ constructor(
             activeTranslatingModel = null
           }
         }
+        warmupHelper.prepareNextAfterTurnIfIdle(
+          model = model,
+          systemInstruction = LiveCaptionTranslationPromptHelper.SYSTEM_INSTRUCTION,
+          isQueueIdle = { queue.isEmpty && sessionEpoch.get() == epoch },
+        )
       }
     }
   }
@@ -1256,14 +1583,14 @@ constructor(
     sourceText: String,
     targetLanguage: Language,
     onPartialTranslation: (String) -> Unit = {},
+    forceReset: Boolean = false,
   ): String =
     withContext(inferenceDispatcher) {
       currentCoroutineContext().ensureActive()
-      model.runtimeHelper.resetConversation(
+      warmupHelper.ensurePreparedBeforeTurn(
         model = model,
-        supportImage = false,
-        supportAudio = false,
-        systemInstruction = Contents.of(LiveCaptionTranslationPromptHelper.SYSTEM_INSTRUCTION),
+        systemInstruction = LiveCaptionTranslationPromptHelper.SYSTEM_INSTRUCTION,
+        forceReset = forceReset,
       )
       currentCoroutineContext().ensureActive()
 

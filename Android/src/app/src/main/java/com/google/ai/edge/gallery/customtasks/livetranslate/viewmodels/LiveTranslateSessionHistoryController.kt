@@ -33,6 +33,7 @@ import com.google.ai.edge.gallery.proto.audioMessageProto
 import com.google.ai.edge.gallery.proto.chatMessageProto
 import com.google.ai.edge.gallery.proto.chatSessionProto
 import java.util.UUID
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -458,4 +459,135 @@ private fun parseTurnMeta(raw: String, fallbackIndex: Int): ParsedTurnMeta {
       ?: LiveTranslateSpeakerSide.THEIR_LANGUAGE
   val turnId = parts.getOrNull(3)?.takeIf { it.isNotBlank() } ?: "entry-$fallbackIndex"
   return ParsedTurnMeta(src, tgt, side, turnId)
+}
+
+internal fun LiveTranslateViewModel.editHistoryEntry(
+  sessionId: String,
+  entryId: String,
+  newSourceText: String,
+  newTranslatedText: String,
+) {
+  if (sessionId == currentSessionIdInternal) {
+    editUtteranceCard(
+      turnIds = listOf(entryId),
+      newSourceText = newSourceText,
+      newTranslatedText = newTranslatedText,
+    )
+    return
+  }
+  applicationScope.launch(ioDispatcher) {
+    updateArchivedHistoryEntry(
+      sessionId = sessionId,
+      entryId = entryId,
+      newSourceText = newSourceText,
+      newTranslatedText = newTranslatedText,
+    )
+  }
+}
+
+internal fun LiveTranslateViewModel.retranslateHistoryEntry(
+  sessionId: String,
+  entry: com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateHistoryEntry,
+  editedSourceText: String? = null,
+): Boolean {
+  val cleanSource = (editedSourceText ?: entry.sourceText).trim()
+  if (cleanSource.isEmpty()) return false
+  val model = latestKnownModel ?: return false
+  if (sessionId == currentSessionIdInternal) {
+    retranslateUtteranceCard(turnIds = listOf(entry.id), editedSourceText = cleanSource)
+    return true
+  }
+
+  val epoch = sessionEpoch.get()
+  val direction =
+    com.google.ai.edge.gallery.customtasks.livetranslate.models.ResolvedTranslationDirection(
+      sourceLanguage = entry.sourceLanguage,
+      targetLanguage = entry.targetLanguage,
+      speakerSide = entry.speakerSide,
+    )
+  _uiState.update { it.copy(retranslatingHistoryEntryIds = it.retranslatingHistoryEntryIds + entry.id) }
+  applicationScope.launch(ioDispatcher) {
+    updateArchivedHistoryEntry(
+      sessionId = sessionId,
+      entryId = entry.id,
+      newSourceText = cleanSource,
+      newTranslatedText = null,
+    )
+  }
+  warmupHelper.preemptActiveWarmupIfRunning()
+  val queue = ensureTranslationQueue(epoch)
+  pendingTranslationWorkCount.incrementAndGet()
+  queue.trySend(
+    LiveTranslateViewModel.LiveTranslateWorkItem(
+      turnEpoch = epoch,
+      sessionId = sessionId,
+      utteranceGroupId = 0L,
+      turnId = entry.id,
+      model = model,
+      spokenText = cleanSource,
+      direction = direction,
+      isEndOfUtterance = false,
+      turnRevision = 1L,
+      isWarmupOnly = false,
+      archivedSessionId = sessionId,
+    )
+  )
+  return true
+}
+
+internal suspend fun LiveTranslateViewModel.updateArchivedHistoryEntry(
+  sessionId: String,
+  entryId: String,
+  newSourceText: String,
+  newTranslatedText: String?,
+) {
+  if (sessionId in deletedSessionIds) return
+  sessionSaveMutex.withLock {
+    if (sessionId in deletedSessionIds) return@withLock
+    val all = chatSessionRepository.chatSessions.first()
+    val existingProto = all.firstOrNull { it.sessionId == sessionId } ?: return@withLock
+    val mapped = existingProto.toHistorySession(isActive = false)
+    val cleanSource = newSourceText.trim()
+    val updatedTurns =
+      mapped.entries.map { item ->
+        val nextSrc = if (item.id == entryId) cleanSource else item.sourceText
+        val nextTx =
+          if (item.id == entryId && newTranslatedText != null) newTranslatedText.trim()
+          else item.translatedText
+        LiveTranslateTurn(
+          id = item.id,
+          sourceLanguage = item.sourceLanguage,
+          targetLanguage = item.targetLanguage,
+          speakerSide = item.speakerSide,
+          sourceText = nextSrc,
+          translatedText = nextTx,
+          isTranslating = false,
+          isExpanded = true,
+          isTranscriptionOnly = item.isTranscriptionOnly && nextTx.isBlank(),
+          userAudioFilePath = item.userAudioFilePath,
+          userAudioSampleRateHz = item.userAudioSampleRateHz,
+          translatedAudioFilePath =
+            if (item.id == entryId && newTranslatedText != null) null
+            else item.translatedAudioFilePath,
+          translatedAudioSampleRateHz =
+            if (item.id == entryId && newTranslatedText != null) 0
+            else item.translatedAudioSampleRateHz,
+        )
+      }
+    val nextTitle =
+      updatedTurns.firstOrNull { it.sourceText.isNotBlank() }?.sourceText?.let {
+        LiveTranslateLanguageHelper.buildSessionTitle(it)
+      } ?: existingProto.title
+    val messages = updatedTurns.toChatMessageProtos()
+    if (messages.isEmpty()) return@withLock
+    val savedProto = chatSessionProto {
+      this.sessionId = existingProto.sessionId
+      this.title = nextTitle
+      this.timestampMs = existingProto.timestampMs
+      this.originalModel = existingProto.originalModel
+      this.taskId = existingProto.taskId
+      this.messages.addAll(messages)
+    }
+    chatSessionRepository.saveChatSession(savedProto)
+  }
 }

@@ -63,15 +63,20 @@ import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PresentToAll
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -83,6 +88,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -120,6 +126,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.common.InlineEditTranslationDialog
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionDisplayMode
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionEntry
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionFontSize
@@ -161,6 +168,7 @@ fun LiveCaptionScreen(
   var showTargetLanguageSheet by remember { mutableStateOf(false) }
   var showAutoDetectInfoDialog by remember { mutableStateOf(false) }
   var pendingStartAfterPermission by remember { mutableStateOf(false) }
+  var editingCard by remember { mutableStateOf<LiveCaptionUtteranceCardData?>(null) }
 
   val projectionManager = remember {
     context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -308,6 +316,9 @@ fun LiveCaptionScreen(
       onOpacityChanged = { viewModel.setOverlayOpacity(it) },
       onFontSizeSelected = { viewModel.setFontSize(it) },
       onDisplayModeSelected = { viewModel.setDisplayMode(it) },
+      onToggleTouchLock = { viewModel.toggleOverlayTouchLock() },
+      onToggleCompactMode = { viewModel.toggleOverlayCompactMode() },
+      onAutoFadeChanged = { viewModel.setOverlayAutoFadeEnabled(it) },
       onRequestOverlayPermission = {
         val intent =
           Intent(
@@ -419,6 +430,8 @@ fun LiveCaptionScreen(
                 card = card,
                 uiState = uiState,
                 hasActiveLiveAudio = hasActiveLiveAudio,
+                onEditCard = { editingCard = card },
+                onRetranslateCard = { viewModel.retranslateCaptionEntries(card.entries.map { it.id }) },
               )
             }
           }
@@ -469,6 +482,34 @@ fun LiveCaptionScreen(
       },
     )
   }
+
+  editingCard?.let { card ->
+    val joinedSource =
+      LiveTranslateSentenceStreamer.joinClauses(
+        card.entries.mapNotNull { it.sourceText.trim().takeIf(String::isNotEmpty) }
+      )
+    val joinedTranslation =
+      LiveTranslateSentenceStreamer.joinClauses(
+        card.entries.mapNotNull { it.translatedText.trim().takeIf(String::isNotEmpty) }
+      )
+    val entryIds = card.entries.map { it.id }
+    val hasAvailableAiModel =
+      uiState.selectedAiModel != null || uiState.availableAiModels.isNotEmpty()
+    InlineEditTranslationDialog(
+      initialSourceText = joinedSource,
+      initialTranslatedText = joinedTranslation,
+      canRetranslate = hasAvailableAiModel && entryIds.isNotEmpty(),
+      onSaveOnly = { editedSource, editedTranslation ->
+        viewModel.editCaptionEntries(entryIds, editedSource, editedTranslation)
+        editingCard = null
+      },
+      onSaveAndRetranslate = { editedSource ->
+        viewModel.retranslateCaptionEntries(entryIds, editedSource)
+        editingCard = null
+      },
+      onDismiss = { editingCard = null },
+    )
+  }
 }
 
 @Composable
@@ -486,6 +527,9 @@ private fun SetupAndControlsCard(
   onOpacityChanged: (Float) -> Unit,
   onFontSizeSelected: (LiveCaptionFontSize) -> Unit,
   onDisplayModeSelected: (LiveCaptionDisplayMode) -> Unit,
+  onToggleTouchLock: () -> Unit,
+  onToggleCompactMode: () -> Unit,
+  onAutoFadeChanged: (Boolean) -> Unit,
   onRequestOverlayPermission: () -> Unit,
   onRequestAudioPermission: () -> Unit,
   onStartCapture: () -> Unit,
@@ -913,6 +957,64 @@ private fun SetupAndControlsCard(
                 )
               }
             }
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              FilterChip(
+                selected = uiState.isOverlayTouchLocked,
+                enabled = uiState.isBusy,
+                onClick = onToggleTouchLock,
+                leadingIcon = {
+                  Icon(
+                    imageVector =
+                      if (uiState.isOverlayTouchLocked) Icons.Rounded.Lock
+                      else Icons.Rounded.LockOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                },
+                label = {
+                  Text(
+                    text = stringResource(R.string.livecaption_overlay_lock_label),
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                },
+              )
+              FilterChip(
+                selected = uiState.isOverlayCompactMode,
+                onClick = onToggleCompactMode,
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Rounded.ViewAgenda,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                },
+                label = {
+                  Text(
+                    text = stringResource(R.string.livecaption_overlay_compact_label),
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                },
+              )
+            }
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = stringResource(R.string.livecaption_overlay_auto_fade_label),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+              )
+              Switch(
+                checked = uiState.isOverlayAutoFadeEnabled,
+                onCheckedChange = onAutoFadeChanged,
+              )
+            }
           }
         }
       }
@@ -1144,6 +1246,8 @@ private fun LiveCaptionUtteranceCard(
   card: LiveCaptionUtteranceCardData,
   uiState: LiveCaptionUiState,
   hasActiveLiveAudio: Boolean,
+  onEditCard: () -> Unit,
+  onRetranslateCard: () -> Unit,
 ) {
   val renderOriginal = uiState.displayMode != LiveCaptionDisplayMode.TRANSLATED_ONLY
   val showTranslation =
@@ -1228,7 +1332,8 @@ private fun LiveCaptionUtteranceCard(
         card.entries.mapNotNull { it.translatedText.trim().takeIf { tx -> tx.isNotEmpty() } }
       )
     }
-  val isCardTranslating = card.entries.any { it.isTranslating }
+  val isCardTranslating =
+    card.entries.any { it.isTranslating || it.id in uiState.retranslatingHistoryEntryIds }
   val showTranslationLoading =
     renderTranslated &&
       showTranslation &&
@@ -1265,6 +1370,45 @@ private fun LiveCaptionUtteranceCard(
     modifier = Modifier.fillMaxWidth(),
   ) {
     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (!isAsrRecognizingForCard && card.entries.isNotEmpty()) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.End,
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          IconButton(onClick = onEditCard, modifier = Modifier.size(28.dp)) {
+            Icon(
+              imageVector = Icons.Rounded.Edit,
+              contentDescription = stringResource(R.string.livetranslate_edit_cd),
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(16.dp),
+            )
+          }
+          if (uiState.selectedAiModel != null || uiState.availableAiModels.isNotEmpty()) {
+            Spacer(modifier = Modifier.width(4.dp))
+            IconButton(
+              onClick = onRetranslateCard,
+              enabled = !isCardTranslating,
+              modifier = Modifier.size(28.dp),
+            ) {
+              if (isCardTranslating) {
+                CircularProgressIndicator(
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(15.dp),
+                )
+              } else {
+                Icon(
+                  imageVector = Icons.Rounded.Refresh,
+                  contentDescription = stringResource(R.string.livetranslate_retranslate_cd),
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+          }
+        }
+      }
       if (renderOriginal && annotatedOriginal.isNotEmpty()) {
         SelectableOrStreamingText(
           text = annotatedOriginal,

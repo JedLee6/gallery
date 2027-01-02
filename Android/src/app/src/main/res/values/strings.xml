@@ -2474,6 +2474,23 @@
   <string name="livetranslate_status_transcribing" translatable="true" description="Status text shown in bottom dock when Live Transcribe mode is actively listening. [CHAR_LIMIT=30]">Transcribing…</string>
   <string name="livetranslate_history_original_label" translatable="true" description="Section badge above original transcribed text in saved history details. [CHAR_LIMIT=25]">Transcribed</string>
   <string name="livetranslate_history_translated_label" translatable="true" description="Section badge above translated text in saved history details. [CHAR_LIMIT=25]">Translated</string>
+  <string name="livetranslate_mode_face_to_face_title" translatable="true" description="Mode option title for split-screen Face-to-Face Live Translate view. [CHAR_LIMIT=25]">Face-to-face</string>
+  <string name="livetranslate_mode_face_to_face_desc" translatable="true" description="Description of Face-to-Face split-screen translation mode with top half rotated 180 degrees. [CHAR_LIMIT=110]">Split screen with top panel rotated for someone across from you</string>
+  <string name="livetranslate_type_input_cd" translatable="true" description="Accessibility label for keyboard typing button next to Pause button in Live Translate. [CHAR_LIMIT=40]">Type text to translate</string>
+  <string name="livetranslate_type_input_placeholder" translatable="true" description="Placeholder shown inside Live Translate text input field when listening is paused. [CHAR_LIMIT=50]">Type text in %1$s…</string>
+  <string name="livetranslate_type_send_cd" translatable="true" description="Accessibility label for send button in Live Translate typed input bar. [CHAR_LIMIT=25]">Send text</string>
+  <string name="livetranslate_type_close_cd" translatable="true" description="Accessibility label for closing typed text input bar in Live Translate. [CHAR_LIMIT=25]">Close text input</string>
+  <string name="livetranslate_edit_cd" translatable="true" description="Accessibility label for inline edit button on a translation card. [CHAR_LIMIT=30]">Edit card</string>
+  <string name="livetranslate_retranslate_cd" translatable="true" description="Accessibility label for one-tap re-translate button on a translation card. [CHAR_LIMIT=30]">Re-translate</string>
+  <string name="livetranslate_edit_dialog_title" translatable="true" description="Dialog title when editing transcribed and translated text. [CHAR_LIMIT=35]">Edit text</string>
+  <string name="livetranslate_edit_source_label" translatable="true" description="Text field label for original spoken/transcribed text in edit dialog. [CHAR_LIMIT=30]">Transcribed text</string>
+  <string name="livetranslate_edit_translation_label" translatable="true" description="Text field label for translated text in edit dialog. [CHAR_LIMIT=30]">Translation</string>
+  <string name="livetranslate_edit_save_button" translatable="true" description="Save button in inline edit dialog. [CHAR_LIMIT=20]">Save</string>
+  <string name="livetranslate_edit_retranslate_button" translatable="true" description="Button in inline edit dialog saving edited source text and running translation again. [CHAR_LIMIT=30]">Save &amp; Re-translate</string>
+  <string name="history_retranslate_load_model_hint" translatable="true" description="Toast shown when trying to re-translate from history without a loaded AI translation model. [CHAR_LIMIT=80]">Load an AI translation model first to re-translate</string>
+  <string name="history_search_placeholder" translatable="true" description="Search placeholder inside Live Translate and Live Caption history sheets. [CHAR_LIMIT=45]">Search transcripts &amp; translations…</string>
+  <string name="history_search_no_results" translatable="true" description="Empty state message when history search matches no sessions or entries. [CHAR_LIMIT=60]">No matching transcripts found</string>
+  <string name="history_export_cd" translatable="true" description="Accessibility label for Export button in history detail bar. [CHAR_LIMIT=25]">Export transcript</string>
 
   <!-- Audio/Video Translate & Transcribe -->
   <string name="audiotranscribe_task_title" translatable="true" description="Title of the Audio/Video Translate &amp; Transcribe task shown in the task list. [CHAR_LIMIT=42]">Audio/Video Translate &amp; Transcribe</string>
@@ -2607,6 +2624,11 @@
   <string name="livecaption_overlay_translation_empty_hint" translatable="true" description="Placeholder in bottom translated pane of bilingual floating overlay before first translation. [CHAR_LIMIT=60]">Translations will appear here</string>
   <string name="livecaption_overlay_enable_translation_hint" translatable="true" description="Hint in floating window when translation pane is visible without AI translation enabled. [CHAR_LIMIT=70]">Select an AI model and enable translation to translate</string>
   <string name="livecaption_translating_label" translatable="true" description="Short loading status shown while caption text is being translated. [CHAR_LIMIT=30]">Translating…</string>
+  <string name="livecaption_overlay_lock_label" translatable="true" description="Floating window toggle button label locking touches so taps pass through to apps underneath. [CHAR_LIMIT=25]">Lock touch</string>
+  <string name="livecaption_overlay_unlock_label" translatable="true" description="Floating handle label to unlock click-through mode. [CHAR_LIMIT=25]">Unlock</string>
+  <string name="livecaption_overlay_compact_label" translatable="true" description="Toggle chip label switching floating overlay to compact subtitle bar. [CHAR_LIMIT=25]">Compact bar</string>
+  <string name="livecaption_overlay_auto_fade_label" translatable="true" description="Toggle label enabling automatic dimming of floating overlay after silence. [CHAR_LIMIT=40]">Auto-fade after silence</string>
+  <string name="livecaption_notification_unlock" translatable="true" description="Foreground notification action button unlocking touch pass-through on floating overlay. [CHAR_LIMIT=25]">Unlock Overlay</string>
 
   <!-- Text to Speech -->
   <string name="tts_feature_task_title" translatable="true" description="Title of the Text to Speech task shown on the home screen. [CHAR_LIMIT=25]">Text to Speech</string>

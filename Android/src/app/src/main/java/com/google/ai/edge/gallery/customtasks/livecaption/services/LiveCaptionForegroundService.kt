@@ -59,6 +59,7 @@ class LiveCaptionForegroundService : Service() {
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var overlayController: LiveCaptionFloatingWindowController? = null
   private var stateObserverJob: Job? = null
+  private var lastNotifiedTouchLocked: Boolean = false
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -76,11 +77,16 @@ class LiveCaptionForegroundService : Service() {
         overlayController?.recenter()
         return START_NOT_STICKY
       }
+      ACTION_UNLOCK_OVERLAY -> {
+        sessionManager.setOverlayTouchLocked(false)
+        return START_NOT_STICKY
+      }
       ACTION_START -> {
+        lastNotifiedTouchLocked = false
         ensureNotificationChannel()
         startForeground(
           NOTIFICATION_ID,
-          buildNotification(),
+          buildNotification(isTouchLocked = false),
           ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
         )
 
@@ -125,6 +131,11 @@ class LiveCaptionForegroundService : Service() {
     stateObserverJob =
       serviceScope.launch {
         sessionManager.uiState.collect { state ->
+          if (lastNotifiedTouchLocked != state.isOverlayTouchLocked) {
+            lastNotifiedTouchLocked = state.isOverlayTouchLocked
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIFICATION_ID, buildNotification(isTouchLocked = state.isOverlayTouchLocked))
+          }
           if (state.isFloatingWindowVisible && Settings.canDrawOverlays(this@LiveCaptionForegroundService)) {
             if (overlayController?.isShowing != true) {
               ensureOverlayVisible()
@@ -147,6 +158,8 @@ class LiveCaptionForegroundService : Service() {
           onCycleOpacity = { sessionManager.cycleOverlayOpacity() },
           onCycleFontSize = { sessionManager.cycleFontSize() },
           onDisplayModeSelected = { mode -> sessionManager.setDisplayMode(mode) },
+          onToggleTouchLock = { sessionManager.toggleOverlayTouchLock() },
+          onToggleCompactMode = { sessionManager.toggleOverlayCompactMode() },
           onStopRequested = {
             serviceScope.launch {
               sessionManager.stopSession()
@@ -188,7 +201,7 @@ class LiveCaptionForegroundService : Service() {
     manager.createNotificationChannel(channel)
   }
 
-  private fun buildNotification(): Notification {
+  private fun buildNotification(isTouchLocked: Boolean = false): Notification {
     val openAppIntent =
       Intent(this, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -208,18 +221,37 @@ class LiveCaptionForegroundService : Service() {
         stopIntent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
-    return NotificationCompat.Builder(this, CHANNEL_ID)
-      .setSmallIcon(R.mipmap.ic_launcher)
-      .setContentTitle(getString(R.string.livecaption_notification_title))
-      .setContentText(getString(R.string.livecaption_notification_text))
-      .setContentIntent(openAppPendingIntent)
-      .setOngoing(true)
-      .addAction(
+    val builder =
+      NotificationCompat.Builder(this, CHANNEL_ID)
+        .setSmallIcon(R.mipmap.ic_launcher)
+        .setContentTitle(getString(R.string.livecaption_notification_title))
+        .setContentText(getString(R.string.livecaption_notification_text))
+        .setContentIntent(openAppPendingIntent)
+        .setOngoing(true)
+        .addAction(
+          0,
+          getString(R.string.livecaption_notification_stop),
+          stopPendingIntent,
+        )
+    if (isTouchLocked) {
+      val unlockIntent =
+        Intent(this, LiveCaptionForegroundService::class.java).apply {
+          action = ACTION_UNLOCK_OVERLAY
+        }
+      val unlockPendingIntent =
+        PendingIntent.getService(
+          this,
+          103,
+          unlockIntent,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+      builder.addAction(
         0,
-        getString(R.string.livecaption_notification_stop),
-        stopPendingIntent,
+        getString(R.string.livecaption_notification_unlock),
+        unlockPendingIntent,
       )
-      .build()
+    }
+    return builder.build()
   }
 
   @Suppress("DEPRECATION")
@@ -235,6 +267,8 @@ class LiveCaptionForegroundService : Service() {
     private const val ACTION_STOP = "com.google.ai.edge.gallery.livecaption.ACTION_STOP"
     private const val ACTION_SHOW_OVERLAY =
       "com.google.ai.edge.gallery.livecaption.ACTION_SHOW_OVERLAY"
+    private const val ACTION_UNLOCK_OVERLAY =
+      "com.google.ai.edge.gallery.livecaption.ACTION_UNLOCK_OVERLAY"
     private const val EXTRA_RESULT_CODE = "extra_result_code"
     private const val EXTRA_RESULT_DATA = "extra_result_data"
 
