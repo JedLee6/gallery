@@ -42,10 +42,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -250,8 +253,14 @@ fun LiveTranslateScreen(
   }
 
   Scaffold(
-    snackbarHost = { SnackbarHost(snackbarHostState) },
+    snackbarHost = {
+      SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier.padding(bottom = bottomPadding).imePadding(),
+      )
+    },
     containerColor = MaterialTheme.colorScheme.background,
+    contentWindowInsets = WindowInsets(0, 0, 0, 0),
   ) { innerPadding ->
     if (!uiState.hasStartedSession) {
       LiveTranslateSetupContent(
@@ -276,6 +285,7 @@ fun LiveTranslateScreen(
     } else {
       LiveTranslateConversationContent(
         uiState = uiState,
+        bottomPadding = bottomPadding,
         micGranted = micPermission.isGranted,
         onOpenHistory = viewModel::openHistorySheet,
         onToggleTranslation = viewModel::toggleTranslationEnabled,
@@ -727,6 +737,7 @@ private val LIVE_TRANSLATE_SOURCE_SOFT = Color(0xFFD8DEE9)
 @Composable
 private fun LiveTranslateConversationContent(
   uiState: LiveTranslateUiState,
+  bottomPadding: Dp,
   micGranted: Boolean,
   onOpenHistory: () -> Unit,
   onToggleTranslation: () -> Unit,
@@ -1130,6 +1141,7 @@ private fun LiveTranslateConversationContent(
     // Bottom glowing Listening / Transcribing wave + Mode + Translate Toggle + Pause/Resume + Typing dock.
     LiveTranslateBottomDock(
       uiState = uiState,
+      bottomPadding = bottomPadding,
       micGranted = micGranted,
       onOpenModeSheet = onOpenModeSheet,
       onToggleTranslation = onToggleTranslation,
@@ -2194,6 +2206,7 @@ private fun FaceToFaceHalfPane(
 @Composable
 private fun LiveTranslateBottomDock(
   uiState: LiveTranslateUiState,
+  bottomPadding: Dp,
   micGranted: Boolean,
   onOpenModeSheet: () -> Unit,
   onToggleTranslation: () -> Unit,
@@ -2251,6 +2264,8 @@ private fun LiveTranslateBottomDock(
       else R.string.livetranslate_translation_toggle_off_cd
     )
 
+  val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
   Box(
     modifier = Modifier.fillMaxWidth().background(LIVE_TRANSLATE_BG),
   ) {
@@ -2263,8 +2278,14 @@ private fun LiveTranslateBottomDock(
     Column(
       modifier =
         Modifier.fillMaxWidth()
-          .navigationBarsPadding()
-          .padding(top = 12.dp, bottom = 14.dp, start = 16.dp, end = 16.dp),
+          .padding(bottom = bottomPadding)
+          .imePadding()
+          .padding(
+            top = if (isTypingInputOpen && isImeVisible) 8.dp else 12.dp,
+            bottom = if (isTypingInputOpen && isImeVisible) 8.dp else 14.dp,
+            start = 16.dp,
+            end = 16.dp,
+          ),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       if (isTypingInputOpen) {
@@ -2409,13 +2430,15 @@ private fun LiveTranslateBottomDock(
         }
       }
 
-      Text(
-        text = statusText,
-        style = MaterialTheme.typography.bodyMedium,
-        color = LIVE_TRANSLATE_MUTED,
-      )
+      if (!(isTypingInputOpen && isImeVisible)) {
+        Text(
+          text = statusText,
+          style = MaterialTheme.typography.bodyMedium,
+          color = LIVE_TRANSLATE_MUTED,
+        )
 
-      Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(14.dp))
+      }
 
       Row(
         modifier = Modifier.fillMaxWidth(),
