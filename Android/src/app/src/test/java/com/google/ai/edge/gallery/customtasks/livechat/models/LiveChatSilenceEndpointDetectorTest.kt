@@ -247,18 +247,20 @@ class LiveChatSilenceEndpointDetectorTest {
     assertEquals(1_250L, detector.currentSilenceThresholdMs())
 
     detector.setSilenceThresholdMs(-50L)
-    assertEquals(0L, detector.currentSilenceThresholdMs())
+    assertEquals(100L, detector.currentSilenceThresholdMs())
     assertEquals(LiveChatSilenceEndpointDetector.MIN_SILENCE_SUBMIT_DELAY_MS, detector.currentSilenceThresholdMs())
 
     detector.setSilenceThresholdMs(0L)
-    assertEquals(0L, detector.currentSilenceThresholdMs())
-    assertEquals(0L, LiveChatSilenceEndpointDetector.snapSecondsToMs(0.0f))
-    assertTrue(detector.onUserTranscriptUpdated("instant test", nowMs = 200L))
-    assertEquals(0L, detector.remainingDelayMs(nowMs = 200L))
+    assertEquals(100L, detector.currentSilenceThresholdMs())
+    assertEquals(100L, LiveChatSilenceEndpointDetector.snapSecondsToMs(0.0f))
 
     detector.setSilenceThresholdMs(100L)
     assertEquals(100L, detector.currentSilenceThresholdMs())
     assertEquals(100L, LiveChatSilenceEndpointDetector.snapSecondsToMs(0.1f))
+    assertEquals(600L, DEFAULT_LIVE_CHAT_SILENCE_THRESHOLD_MS)
+    assertEquals(600L, LiveChatSilenceEndpointDetector.snapSecondsToMs(0.6f))
+    assertEquals(600L, LiveChatUiState().silenceThresholdMs)
+    assertEquals(600L, LiveChatUiState().silenceEndpointStatus.totalMs)
     assertEquals(1_250L, LiveChatSilenceEndpointDetector.snapSecondsToMs(1.25f))
     assertEquals(2_000L, LiveChatSilenceEndpointDetector.snapSecondsToMs(2.0f))
 

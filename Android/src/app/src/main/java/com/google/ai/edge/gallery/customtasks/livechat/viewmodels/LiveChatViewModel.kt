@@ -1553,7 +1553,7 @@ constructor(
         isWaitingForFirstToken = false,
         assistantDialogue = "",
         liveTranscript = "",
-        silenceEndpointStatus = SilenceEndpointStatus(),
+        silenceEndpointStatus = SilenceEndpointStatus(totalMs = it.silenceThresholdMs),
         turns = emptyList(),
         errorMessage = null,
         phase = if (keepActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED,

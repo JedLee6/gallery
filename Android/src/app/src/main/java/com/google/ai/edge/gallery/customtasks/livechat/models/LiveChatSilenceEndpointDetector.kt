@@ -224,7 +224,7 @@ internal class LiveChatSilenceEndpointDetector(
     text.trim().replace(WHITESPACE_REGEX, " ")
 
   companion object {
-    const val MIN_SILENCE_SUBMIT_DELAY_MS = 0L
+    const val MIN_SILENCE_SUBMIT_DELAY_MS = 100L
     const val MAX_SILENCE_SUBMIT_DELAY_MS = 2_000L
     const val DEFAULT_SILENCE_SUBMIT_DELAY_MS = 1_250L
     const val DEFAULT_RECOGNIZING_TO_COUNTDOWN_GRACE_MS = 180L
@@ -234,7 +234,7 @@ internal class LiveChatSilenceEndpointDetector(
     fun clampThresholdMs(thresholdMs: Long): Long =
       thresholdMs.coerceIn(MIN_SILENCE_SUBMIT_DELAY_MS, MAX_SILENCE_SUBMIT_DELAY_MS)
 
-    /** Snaps slider seconds in `[0.0s, 2.0s]` cleanly to 50 ms increments. */
+    /** Snaps slider seconds in `[0.1s, 2.0s]` cleanly to 50 ms increments. */
     fun snapSecondsToMs(rawSeconds: Float): Long {
       if (!rawSeconds.isFinite()) return DEFAULT_SILENCE_SUBMIT_DELAY_MS
       val stepped = (rawSeconds * 20f).roundToLong() * 50L

@@ -179,6 +179,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHigh
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVisionAttachmentSource
+import com.google.ai.edge.gallery.customtasks.livechat.models.DEFAULT_LIVE_CHAT_SILENCE_THRESHOLD_MS
 import com.google.ai.edge.gallery.customtasks.livechat.models.MAX_LIVE_CHAT_TTS_SPEED
 import com.google.ai.edge.gallery.customtasks.livechat.models.MIN_LIVE_CHAT_TTS_SPEED
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
@@ -1128,7 +1129,7 @@ private fun LiveChatSilencePacePill(
   val clampedMs = LiveChatSilenceEndpointDetector.clampThresholdMs(silenceThresholdMs)
   val secondsValue = clampedMs / 1000f
   val formattedSeconds = formatSecondsLabel(secondsValue)
-  val isCustom = clampedMs != LiveChatSilenceEndpointDetector.DEFAULT_SILENCE_SUBMIT_DELAY_MS
+  val isCustom = clampedMs != DEFAULT_LIVE_CHAT_SILENCE_THRESHOLD_MS
   LiveChatQuickRangePill(
     icon = Icons.Rounded.Timer,
     chipLabel = stringResource(R.string.livechat_silence_pace_chip, formattedSeconds),
@@ -1143,7 +1144,7 @@ private fun LiveChatSilencePacePill(
     minLabel = stringResource(R.string.livechat_silence_pace_fast),
     midLabel = formatSecondsLabel(1.0f),
     maxLabel = stringResource(R.string.livechat_silence_pace_patient),
-    presets = listOf(0.0f, 0.5f, 1.0f, 1.25f, 2.0f),
+    presets = listOf(0.1f, 0.4f, 0.6f, 1.0f, 2.0f),
     snapValue = { raw -> LiveChatSilenceEndpointDetector.snapSecondsToMs(raw) / 1000f },
     formatValue = ::formatSecondsLabel,
     isSelectedPreset = { current, preset ->

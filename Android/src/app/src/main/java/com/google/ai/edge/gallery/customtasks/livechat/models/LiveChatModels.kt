@@ -45,6 +45,7 @@ private const val KEY_AUDIO_ROUTE_PREFERENCE = "live_chat_audio_route_preference
 const val MIN_LIVE_CHAT_TTS_SPEED = 0.2f
 const val MAX_LIVE_CHAT_TTS_SPEED = 3.0f
 const val DEFAULT_LIVE_CHAT_TTS_SPEED = 1.0f
+const val DEFAULT_LIVE_CHAT_SILENCE_THRESHOLD_MS = 600L
 
 fun normalizeLiveChatTtsSpeed(speed: Float): Float =
   (((speed.coerceIn(MIN_LIVE_CHAT_TTS_SPEED, MAX_LIVE_CHAT_TTS_SPEED) * 20f).toInt().let { steps ->
@@ -180,8 +181,9 @@ data class LiveChatUiState(
   val latestScreenCapturePreview: Bitmap? = null,
   val lastScreenCapturedAtMs: Long = 0L,
   val liveTranscript: String = "",
-  val silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
-  val silenceThresholdMs: Long = LiveChatSilenceEndpointDetector.DEFAULT_SILENCE_SUBMIT_DELAY_MS,
+  val silenceEndpointStatus: SilenceEndpointStatus =
+    SilenceEndpointStatus(totalMs = DEFAULT_LIVE_CHAT_SILENCE_THRESHOLD_MS),
+  val silenceThresholdMs: Long = DEFAULT_LIVE_CHAT_SILENCE_THRESHOLD_MS,
   val bargeInSensitivity: LiveChatBargeInSensitivity = LiveChatBargeInSensitivity.MEDIUM,
   val ttsSpeed: Float = DEFAULT_LIVE_CHAT_TTS_SPEED,
   val ttsSupportsSpeedControl: Boolean = true,
@@ -297,7 +299,7 @@ constructor(@ApplicationContext private val context: Context) {
   }
 
   fun getSilenceThresholdMs(): Long {
-    val raw = prefs.getLong(KEY_SILENCE_THRESHOLD_MS, LiveChatSilenceEndpointDetector.DEFAULT_SILENCE_SUBMIT_DELAY_MS)
+    val raw = prefs.getLong(KEY_SILENCE_THRESHOLD_MS, DEFAULT_LIVE_CHAT_SILENCE_THRESHOLD_MS)
     return LiveChatSilenceEndpointDetector.clampThresholdMs(raw)
   }
 

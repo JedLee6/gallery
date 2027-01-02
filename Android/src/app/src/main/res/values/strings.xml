@@ -2870,7 +2870,7 @@
   <string name="livechat_silence_pace_chip" translatable="true" description="Compact pill label showing current silence cutoff delay in Live Chat. [CHAR_LIMIT=24]">Pause: %1$s</string>
   <string name="livechat_silence_pace_title" translatable="true" description="Header title inside turn pause dropdown in Live Chat. [CHAR_LIMIT=35]">Turn pause cutoff</string>
   <string name="livechat_silence_pace_subtitle" translatable="true" description="Helper text inside turn pause dropdown in Live Chat. [CHAR_LIMIT=80]">Silence wait before auto-sending your spoken turn</string>
-  <string name="livechat_silence_pace_fast" translatable="true" description="Minimum slider label for turn pause cutoff. [CHAR_LIMIT=20]">0.0s Fast</string>
+  <string name="livechat_silence_pace_fast" translatable="true" description="Minimum slider label for turn pause cutoff. [CHAR_LIMIT=20]">0.1s Fast</string>
   <string name="livechat_silence_pace_patient" translatable="true" description="Maximum slider label for turn pause cutoff. [CHAR_LIMIT=20]">2.0s Patient</string>
   <string name="livechat_barge_in_chip" translatable="true" description="Compact pill label showing current barge-in interrupt sensitivity in Live Chat. [CHAR_LIMIT=28]">Interrupt: %1$s</string>
   <string name="livechat_barge_in_ducked_chip" translatable="true" description="Compact badge shown briefly while TTS volume is ducked confirming speech. [CHAR_LIMIT=20]">Ducked…</string>
