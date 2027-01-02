@@ -252,4 +252,22 @@ class LiveChatSpokenHighlightMatcherTest {
       ) { 2 }
     assertEquals(1, clamped)
   }
+
+  @Test
+  fun computeHighlightScrollDeltaPx_capsDeltaSoMultilineSpanStartStaysVisible() {
+    // Viewport [100f .. 900f], topMargin = 8 -> visibleTopLimit = 108f.
+    // A tall multi-line sentence starts at lineTopY = 180f (just below top) and wraps down to
+    // lineBottomY = 960f (> 884f). Must reveal without pushing start above 108f (max 72f).
+    val delta =
+      LiveChatSpokenHighlightMatcher.computeHighlightScrollDeltaPx(
+        lineTopY = 180f,
+        lineBottomY = 960f,
+        viewportTopY = 100f,
+        viewportBottomY = 900f,
+        bottomMarginPx = 16f,
+        topMarginPx = 8f,
+        targetTopFraction = 0.30f,
+      )
+    assertEquals(72f, delta, 0.01f)
+  }
 }

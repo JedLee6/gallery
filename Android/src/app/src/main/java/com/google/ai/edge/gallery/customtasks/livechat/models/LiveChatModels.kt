@@ -26,6 +26,7 @@ import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEng
 import com.google.ai.edge.gallery.data.SpeechEngineError
 import com.google.ai.edge.gallery.data.SpeechEngineErrorCause
 import com.google.ai.edge.gallery.data.SpeechEngineKind
+import com.google.ai.edge.gallery.data.TtsVoice
 import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
@@ -36,6 +37,20 @@ import javax.inject.Singleton
 private const val PREFS_NAME = "live_chat_prefs"
 private const val KEY_SYSTEM_PROMPT_OVERRIDE = "live_chat_system_prompt_override"
 private const val KEY_LAST_ENTRY_GREETING = "live_chat_last_entry_greeting"
+private const val KEY_SILENCE_THRESHOLD_MS = "live_chat_silence_threshold_ms"
+private const val KEY_BARGE_IN_SENSITIVITY = "live_chat_barge_in_sensitivity"
+private const val KEY_TTS_SPEED = "live_chat_tts_speed"
+private const val KEY_AUDIO_ROUTE_PREFERENCE = "live_chat_audio_route_preference"
+
+const val MIN_LIVE_CHAT_TTS_SPEED = 0.2f
+const val MAX_LIVE_CHAT_TTS_SPEED = 3.0f
+const val DEFAULT_LIVE_CHAT_TTS_SPEED = 1.0f
+
+fun normalizeLiveChatTtsSpeed(speed: Float): Float =
+  (((speed.coerceIn(MIN_LIVE_CHAT_TTS_SPEED, MAX_LIVE_CHAT_TTS_SPEED) * 20f).toInt().let { steps ->
+    val rounded = kotlin.math.round(speed.coerceIn(MIN_LIVE_CHAT_TTS_SPEED, MAX_LIVE_CHAT_TTS_SPEED) * 20f)
+    rounded / 20f
+  })).coerceIn(MIN_LIVE_CHAT_TTS_SPEED, MAX_LIVE_CHAT_TTS_SPEED)
 
 const val DEFAULT_LIVE_CHAT_SYSTEM_PROMPT =
   "You are a helpful, friendly, and natural voice assistant in a real-time live conversation. " +
@@ -121,6 +136,32 @@ data class LiveChatHistorySession(
   val isActiveSession: Boolean = false,
 )
 
+/** Active output device route used during Live Chat communication audio mode. */
+enum class LiveChatAudioRoute {
+  SPEAKER,
+  BLUETOOTH,
+  WIRED_HEADSET,
+  EARPIECE,
+}
+
+/** User preference for selecting the Live Chat communication audio output route. */
+enum class LiveChatAudioRoutePreference {
+  AUTO,
+  SPEAKER,
+  BLUETOOTH,
+  EARPIECE,
+}
+
+/** Snapshot of active and available Live Chat audio routes. */
+data class LiveChatAudioRouteState(
+  val activeRoute: LiveChatAudioRoute = LiveChatAudioRoute.SPEAKER,
+  val preference: LiveChatAudioRoutePreference = LiveChatAudioRoutePreference.AUTO,
+  val activeDeviceName: String? = null,
+  val isBluetoothAvailable: Boolean = false,
+  val isWiredHeadsetAvailable: Boolean = false,
+  val isEarpieceAvailable: Boolean = false,
+)
+
 /** UI state for the Live Chat screen. */
 data class LiveChatUiState(
   val phase: LiveChatPhase = LiveChatPhase.WARMING,
@@ -129,6 +170,7 @@ data class LiveChatUiState(
   val isRunningInference: Boolean = false,
   val isWaitingForFirstToken: Boolean = false,
   val isSpeakingTts: Boolean = false,
+  val isTtsDucked: Boolean = false,
   val isEchoCancellationActive: Boolean = false,
   val isHardwareAecSupported: Boolean = false,
   val isCameraEnabled: Boolean = false,
@@ -139,6 +181,13 @@ data class LiveChatUiState(
   val lastScreenCapturedAtMs: Long = 0L,
   val liveTranscript: String = "",
   val silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
+  val silenceThresholdMs: Long = LiveChatSilenceEndpointDetector.DEFAULT_SILENCE_SUBMIT_DELAY_MS,
+  val bargeInSensitivity: LiveChatBargeInSensitivity = LiveChatBargeInSensitivity.MEDIUM,
+  val ttsSpeed: Float = DEFAULT_LIVE_CHAT_TTS_SPEED,
+  val ttsSupportsSpeedControl: Boolean = true,
+  val availableTtsVoices: List<TtsVoice> = emptyList(),
+  val selectedTtsVoiceId: String = "",
+  val audioRouteState: LiveChatAudioRouteState = LiveChatAudioRouteState(),
   val assistantDialogue: String = "",
   val activeSpokenText: String = "",
   val activeSpokenWordIndex: Int? = null,
@@ -154,8 +203,10 @@ data class LiveChatUiState(
   val errorMessage: String? = null,
   val asrModelDisplayName: String = "",
   val asrLanguageCode: String = AsrDefaults.LANGUAGE_CODE,
+  val asrDetectedLanguageCode: String? = null,
   val asrLanguageControlMode: AsrLanguageControlMode = AsrLanguageControlMode.FORCED_SINGLE,
   val availableAsrLanguages: List<Language> = emptyList(),
+  val replayingTurnId: String? = null,
   val replayingHistoryTurnId: String? = null,
 ) {
   val hasSpeechEngineError: Boolean
@@ -243,5 +294,43 @@ constructor(@ApplicationContext private val context: Context) {
 
   fun saveLastEntryGreeting(greeting: String) {
     prefs.edit { putString(KEY_LAST_ENTRY_GREETING, greeting) }
+  }
+
+  fun getSilenceThresholdMs(): Long {
+    val raw = prefs.getLong(KEY_SILENCE_THRESHOLD_MS, LiveChatSilenceEndpointDetector.DEFAULT_SILENCE_SUBMIT_DELAY_MS)
+    return LiveChatSilenceEndpointDetector.clampThresholdMs(raw)
+  }
+
+  fun saveSilenceThresholdMs(thresholdMs: Long) {
+    prefs.edit {
+      putLong(KEY_SILENCE_THRESHOLD_MS, LiveChatSilenceEndpointDetector.clampThresholdMs(thresholdMs))
+    }
+  }
+
+  fun getBargeInSensitivity(): LiveChatBargeInSensitivity {
+    val stored = prefs.getString(KEY_BARGE_IN_SENSITIVITY, null)
+    return LiveChatBargeInSensitivity.entries.firstOrNull { it.name == stored }
+      ?: LiveChatBargeInSensitivity.MEDIUM
+  }
+
+  fun saveBargeInSensitivity(sensitivity: LiveChatBargeInSensitivity) {
+    prefs.edit { putString(KEY_BARGE_IN_SENSITIVITY, sensitivity.name) }
+  }
+
+  fun getTtsSpeed(): Float =
+    normalizeLiveChatTtsSpeed(prefs.getFloat(KEY_TTS_SPEED, DEFAULT_LIVE_CHAT_TTS_SPEED))
+
+  fun saveTtsSpeed(speed: Float) {
+    prefs.edit { putFloat(KEY_TTS_SPEED, normalizeLiveChatTtsSpeed(speed)) }
+  }
+
+  fun getAudioRoutePreference(): LiveChatAudioRoutePreference {
+    val stored = prefs.getString(KEY_AUDIO_ROUTE_PREFERENCE, null)
+    return LiveChatAudioRoutePreference.entries.firstOrNull { it.name == stored }
+      ?: LiveChatAudioRoutePreference.AUTO
+  }
+
+  fun saveAudioRoutePreference(preference: LiveChatAudioRoutePreference) {
+    prefs.edit { putString(KEY_AUDIO_ROUTE_PREFERENCE, preference.name) }
   }
 }

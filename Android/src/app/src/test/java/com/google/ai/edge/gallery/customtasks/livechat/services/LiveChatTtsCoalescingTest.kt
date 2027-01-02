@@ -231,4 +231,57 @@ class LiveChatTtsCoalescingTest {
       )
     )
   }
+
+  @Test
+  fun languageSmoother_anchorsTurnWithAsrAndPreventsFlickerOnLoanwordsAndShortClauses() {
+    val smoother = LiveChatTtsLanguageSmoother(asrLanguageHint = "de-DE", fallbackLanguageTag = "en-US")
+
+    // First clause has ambiguous scores where English slightly leads due to a brand name,
+    // while German (user ASR anchor) is still a plausible candidate -> holds German anchor.
+    assertEquals(
+      "de-DE",
+      smoother.resolveNextSegmentLanguage(
+        text = "Klar, das neue Pixel Studio.",
+        candidates = listOf(TtsLanguageCandidate("en-US", 0.56f), TtsLanguageCandidate("de-DE", 0.34f)),
+      ),
+    )
+
+    // Short English brand/loanword clause mid-turn must NOT flicker TTS voice away from German.
+    assertEquals(
+      "de-DE",
+      smoother.resolveNextSegmentLanguage(
+        text = "Open Google Maps!",
+        candidates = listOf(TtsLanguageCandidate("en-US", 0.91f)),
+      ),
+    )
+
+    // Two consecutive long high-confidence English clauses can smoothly switch when intended.
+    assertEquals(
+      "de-DE",
+      smoother.resolveNextSegmentLanguage(
+        text = "Here is the full detailed weather forecast for this week.",
+        candidates = listOf(TtsLanguageCandidate("en-US", 0.82f), TtsLanguageCandidate("de-DE", 0.05f)),
+      ),
+    )
+    assertEquals(
+      "en-US",
+      smoother.resolveNextSegmentLanguage(
+        text = "Tomorrow morning will remain sunny with light winds throughout.",
+        candidates = listOf(TtsLanguageCandidate("en-US", 0.84f), TtsLanguageCandidate("de-DE", 0.04f)),
+      ),
+    )
+  }
+
+  @Test
+  fun languageSmoother_allowsImmediateSwitchForDistinctNonLatinScriptOrClearTranslation() {
+    val smoother = LiveChatTtsLanguageSmoother(asrLanguageHint = "en-US", fallbackLanguageTag = "en-US")
+    // User asked to translate to Japanese; first clause is unmistakably Japanese script.
+    assertEquals(
+      "ja-JP",
+      smoother.resolveNextSegmentLanguage(
+        text = "おはようございます、お元気ですか。",
+        candidates = listOf(TtsLanguageCandidate("ja-JP", 0.96f)),
+      ),
+    )
+  }
 }

@@ -286,4 +286,21 @@ class LiveChatBargeInEvaluatorTest {
     assertFalse(idleMuted.isLiveSessionActive)
     assertEquals(LiveChatPhase.PAUSED, idleMuted.phase)
   }
+
+  @Test
+  fun ttsSpeedNormalization_andAudioRoutePreference_clampAndMapCleanly() {
+    assertEquals(0.2f, normalizeLiveChatTtsSpeed(0.05f), 0.001f)
+    assertEquals(3.0f, normalizeLiveChatTtsSpeed(4.2f), 0.001f)
+    assertEquals(1.25f, normalizeLiveChatTtsSpeed(1.24f), 0.001f)
+    assertEquals(1.0f, normalizeLiveChatTtsSpeed(1.0f), 0.001f)
+
+    val controller =
+      com.google.ai.edge.gallery.customtasks.livechat.services.NoOpLiveChatAudioSessionController
+    controller.setAudioRoutePreference(LiveChatAudioRoutePreference.EARPIECE)
+    assertEquals(LiveChatAudioRoute.EARPIECE, controller.audioRouteState.value.activeRoute)
+    controller.setAudioRoutePreference(LiveChatAudioRoutePreference.BLUETOOTH)
+    assertEquals(LiveChatAudioRoute.BLUETOOTH, controller.audioRouteState.value.activeRoute)
+    controller.setAudioRoutePreference(LiveChatAudioRoutePreference.AUTO)
+    assertEquals(LiveChatAudioRoute.SPEAKER, controller.audioRouteState.value.activeRoute)
+  }
 }

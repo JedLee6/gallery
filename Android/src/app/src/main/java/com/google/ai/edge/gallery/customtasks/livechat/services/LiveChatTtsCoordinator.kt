@@ -24,6 +24,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatLanguageFo
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTtsSegment
+import com.google.ai.edge.gallery.customtasks.livechat.models.normalizeLiveChatTtsSpeed
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.TAG
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.persistTurnAudioAndSave
@@ -38,6 +39,8 @@ import com.google.ai.edge.gallery.data.supplementary.toSpeechEngineErrorCause
 import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import com.google.ai.edge.gallery.services.tts.DEFAULT_TTS_LANGUAGE_CODE
 import com.google.ai.edge.gallery.services.tts.MediaPipeTtsEngine
+import com.google.ai.edge.gallery.services.tts.MlKitTtsEngine
+import com.google.ai.edge.gallery.services.tts.PlatformTtsEngine
 import com.google.ai.edge.gallery.services.tts.TtsConfig
 import com.google.ai.edge.gallery.services.tts.TtsModelIdentifier
 import com.google.ai.edge.gallery.services.tts.TtsOutput
@@ -67,6 +70,7 @@ import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -276,10 +280,19 @@ internal fun LiveChatViewModel.resolveLiveChatTtsConfig(
       isSystemEngine = isSystemEngine,
       supportedLanguages = supportedTags,
     )
+  val requestedSpeed = normalizeLiveChatTtsSpeed(uiState.value.ttsSpeed)
+  val usesDirectPlayback =
+    service is PlatformTtsEngine ||
+      service is MlKitTtsEngine ||
+      isSystemEngine ||
+      modelId == TtsModelIdentifier.ML_KIT
   return TtsConfig(
     modelId = modelId,
     languageCode = resolvedLang,
     voiceId = resolvedVoiceId,
+    // AudioStream engines synthesize at 1.0x and let LiveChatPcmAudioPlayer retime uniformly
+    // across 0.2x..3.0x without double-scaling (e.g. Supertonic's 0.6x..1.8x flow multiplier).
+    speed = if (usesDirectPlayback) requestedSpeed else 1.0f,
     queueMode = queueMode,
     // ML Kit GenAI SpeechSynthesizer warms and runs reliably with standard speech media
     // attributes; AudioManager MODE_IN_COMMUNICATION still handles the communication route.
@@ -347,9 +360,12 @@ internal suspend fun LiveChatViewModel.prepareTtsServiceForConfig(
 internal fun LiveChatViewModel.startStreamingTts(
   captureSessionId: String? = null,
   captureTurnId: String? = null,
+  turnAsrLanguageHint: String? = null,
 ) {
   postTtsEchoResetJob?.cancel()
   postTtsEchoResetJob = null
+  restoreTtsVolumeFromDuck()
+  pcmAudioPlayer.setPlaybackSpeed(uiState.value.ttsSpeed)
   if (!isTtsSpeakingOrInEchoTail()) {
     synchronized(recentSpokenTtsLock) { recentSpokenTtsBuilder.clear() }
   }
@@ -386,7 +402,7 @@ internal fun LiveChatViewModel.startStreamingTts(
           Log.d(TAG, "Skipping Live Chat TTS playback because TTS engine failed")
           return@launch
         }
-        streamLiveChatTtsSentences(channel, playbackEpoch)
+        streamLiveChatTtsSentences(channel, playbackEpoch, turnAsrLanguageHint)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -423,13 +439,16 @@ internal fun LiveChatViewModel.startStreamingTts(
             LiveChatEchoCancellationBridge.onTtsPlaybackStopped()
             pcmAudioPlayer.stopAndFlush()
             lastTtsEndedAtMs = SystemClock.elapsedRealtime()
+            restoreTtsVolumeFromDuck()
             updateUiState {
               it.copy(
                 isSpeakingTts = false,
+                isTtsDucked = false,
                 activeSpokenText = "",
                 activeSpokenWordIndex = null,
                 activeSpokenWordCharRange = null,
                 activeSpokenOffsetHint = 0,
+                replayingTurnId = null,
                 replayingHistoryTurnId = null,
               )
             }
@@ -447,6 +466,220 @@ internal fun LiveChatViewModel.enqueueTtsSegment(segment: LiveChatTtsSegment) {
     if (clean.isBlank() || !TtsTextNormalizer.hasSpeakableContent(clean)) continue
     ttsChannel?.trySend(LiveChatTtsSegment(text = clean, languageCode = segment.languageCode))
   }
+}
+
+internal data class TtsLanguageCandidate(
+  val languageTag: String,
+  val confidence: Float,
+)
+
+/**
+ * Turn-level TTS language smoother that anchors the conversation turn using the user's detected
+ * ASR language and ML Kit multi-candidate scores (`identifyPossibleLanguages`), preventing voice
+ * and accent flickering on short clauses, loanwords, or brand names.
+ */
+internal class LiveChatTtsLanguageSmoother(
+  asrLanguageHint: String? = null,
+  fallbackLanguageTag: String? = null,
+) {
+  private val asrAnchorTag: String? = LiveChatLanguageFormatter.normalizeLanguageCode(asrLanguageHint)
+  private val defaultTag: String? =
+    LiveChatLanguageFormatter.normalizeLanguageCode(fallbackLanguageTag)
+
+  private var currentTurnTag: String? = null
+  private var pendingCandidatePrimary: String? = null
+  private var pendingCandidateTag: String? = null
+  private var pendingCandidateCount: Int = 0
+
+  fun resolveNextSegmentLanguage(
+    text: String,
+    candidates: List<TtsLanguageCandidate>,
+  ): String? {
+    val clean = text.trim()
+    val nonSpaceChars = clean.count { !it.isWhitespace() }
+    val wordCount = clean.split(WHITESPACE_REGEX).count { it.isNotEmpty() }
+    val validCandidates =
+      candidates.mapNotNull { candidate ->
+        val normalized = LiveChatLanguageFormatter.normalizeLanguageCode(candidate.languageTag)
+          ?: return@mapNotNull null
+        TtsLanguageCandidate(normalized, candidate.confidence.coerceIn(0f, 1f))
+      }
+
+    val anchor = currentTurnTag ?: asrAnchorTag
+    if (validCandidates.isEmpty()) {
+      pendingCandidateCount = 0
+      return anchor ?: defaultTag
+    }
+
+    val top = validCandidates.first()
+    val topPrimary = canonicalPrimaryLanguage(top.languageTag)
+    val anchorPrimary = anchor?.let(::canonicalPrimaryLanguage)
+    val anchorCand =
+      anchorPrimary?.let { primary ->
+        validCandidates.firstOrNull { canonicalPrimaryLanguage(it.languageTag) == primary }
+      }
+
+    if (anchor == null || anchorPrimary == null) {
+      pendingCandidateCount = 0
+      return if (top.confidence >= FIRST_TURN_SWITCH_MIN_CONFIDENCE || validCandidates.size == 1) {
+        currentTurnTag = top.languageTag
+        top.languageTag
+      } else {
+        defaultTag ?: top.languageTag
+      }
+    }
+
+    if (topPrimary == anchorPrimary) {
+      pendingCandidateCount = 0
+      pendingCandidatePrimary = null
+      pendingCandidateTag = null
+      if (currentTurnTag == null) {
+        currentTurnTag = top.languageTag
+      }
+      return currentTurnTag
+    }
+
+    val hasScriptShift = hasDistinctNonLatinScript(clean, anchorPrimary)
+    if (hasScriptShift && top.confidence >= SCRIPT_SHIFT_MIN_CONFIDENCE) {
+      pendingCandidateCount = 0
+      currentTurnTag = top.languageTag
+      return top.languageTag
+    }
+
+    // First assistant segment with an ASR anchor from the user's spoken language.
+    if (currentTurnTag == null) {
+      val anchorStillPlausible =
+        anchorCand != null &&
+          anchorCand.confidence >= ANCHOR_RUNNER_UP_MIN_CONFIDENCE &&
+          (top.confidence < FIRST_SEGMENT_OVERRIDE_CONFIDENCE || nonSpaceChars < MIN_SWITCH_CLAUSE_CHARS)
+      val clearForeignAnswer =
+        !anchorStillPlausible &&
+          top.confidence >= FIRST_TURN_SWITCH_CONFIDENCE &&
+          (nonSpaceChars >= 14 || (anchorCand?.confidence ?: 0f) < ANCHOR_WEAK_CONFIDENCE)
+      currentTurnTag = if (clearForeignAnswer) top.languageTag else asrAnchorTag
+      return currentTurnTag
+    }
+
+    // Mid-turn clause after language was already established: protect short clauses, brand names,
+    // and loanwords from causing jarring accent switches.
+    val isShortClause = nonSpaceChars < MIN_SWITCH_CLAUSE_CHARS || wordCount <= SHORT_CLAUSE_MAX_WORDS
+    if (isShortClause) {
+      pendingCandidateCount = 0
+      return currentTurnTag
+    }
+
+    val currentStillPresent =
+      anchorCand != null &&
+        anchorCand.confidence >= ANCHOR_RUNNER_UP_MIN_CONFIDENCE &&
+        top.confidence < MID_TURN_HIGH_CONFIDENCE
+    if (currentStillPresent) {
+      pendingCandidateCount = 0
+      return currentTurnTag
+    }
+
+    if (
+      top.confidence >= IMMEDIATE_SWITCH_CONFIDENCE &&
+        nonSpaceChars >= IMMEDIATE_SWITCH_MIN_CHARS &&
+        (anchorCand == null || anchorCand.confidence < ANCHOR_WEAK_CONFIDENCE)
+    ) {
+      pendingCandidateCount = 0
+      pendingCandidatePrimary = null
+      pendingCandidateTag = null
+      currentTurnTag = top.languageTag
+      return currentTurnTag
+    }
+
+    if (top.confidence >= HYSTERESIS_CANDIDATE_CONFIDENCE) {
+      if (pendingCandidatePrimary == topPrimary) {
+        pendingCandidateCount++
+        pendingCandidateTag = top.languageTag
+      } else {
+        pendingCandidatePrimary = topPrimary
+        pendingCandidateTag = top.languageTag
+        pendingCandidateCount = 1
+      }
+      if (pendingCandidateCount >= 2) {
+        currentTurnTag = pendingCandidateTag ?: top.languageTag
+        pendingCandidateCount = 0
+        pendingCandidatePrimary = null
+        pendingCandidateTag = null
+      }
+    } else {
+      pendingCandidateCount = 0
+    }
+    return currentTurnTag
+  }
+
+  private fun hasDistinctNonLatinScript(text: String, anchorPrimary: String): Boolean {
+    if (anchorPrimary in NON_LATIN_PRIMARIES) return false
+    return text.any { ch ->
+      val block = Character.UnicodeBlock.of(ch)
+      block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+        block == Character.UnicodeBlock.HIRAGANA ||
+        block == Character.UnicodeBlock.KATAKANA ||
+        block == Character.UnicodeBlock.HANGUL_SYLLABLES ||
+        block == Character.UnicodeBlock.ARABIC ||
+        block == Character.UnicodeBlock.CYRILLIC ||
+        block == Character.UnicodeBlock.DEVANAGARI ||
+        block == Character.UnicodeBlock.THAI ||
+        block == Character.UnicodeBlock.HEBREW
+    }
+  }
+
+  companion object {
+    private const val FIRST_TURN_SWITCH_MIN_CONFIDENCE = 0.55f
+    private const val FIRST_TURN_SWITCH_CONFIDENCE = 0.72f
+    private const val FIRST_SEGMENT_OVERRIDE_CONFIDENCE = 0.80f
+    private const val SCRIPT_SHIFT_MIN_CONFIDENCE = 0.50f
+    private const val ANCHOR_RUNNER_UP_MIN_CONFIDENCE = 0.18f
+    private const val ANCHOR_WEAK_CONFIDENCE = 0.12f
+    private const val MID_TURN_HIGH_CONFIDENCE = 0.85f
+    private const val HYSTERESIS_CANDIDATE_CONFIDENCE = 0.75f
+    private const val IMMEDIATE_SWITCH_CONFIDENCE = 0.90f
+    private const val MIN_SWITCH_CLAUSE_CHARS = 24
+    private const val SHORT_CLAUSE_MAX_WORDS = 3
+    private const val IMMEDIATE_SWITCH_MIN_CHARS = 36
+    private val NON_LATIN_PRIMARIES = setOf("zh", "ja", "ko", "ar", "ru", "uk", "hi", "th", "he")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+  }
+}
+
+/**
+ * Runs on-device ML Kit [LanguageIdentifier.identifyPossibleLanguages] on [text] and returns
+ * normalized candidate tags ranked by confidence.
+ */
+internal suspend fun LiveChatViewModel.identifyPossibleLanguagesForSegment(
+  text: String
+): List<TtsLanguageCandidate> {
+  if (text.isBlank() || !TtsTextNormalizer.hasSpeakableContent(text)) return emptyList()
+  val identifier = runCatching { languageIdentifierLazy.value }.getOrNull() ?: return emptyList()
+  val candidates =
+    withTimeoutOrNull(LANGUAGE_ID_TIMEOUT_MS) {
+      suspendCancellableCoroutine { cont ->
+        identifier
+          .identifyPossibleLanguages(text)
+          .addOnSuccessListener { identifiedList ->
+            if (cont.isActive) {
+              cont.resume(
+                identifiedList.mapNotNull { item ->
+                  val normalized =
+                    LiveChatLanguageFormatter.normalizeLanguageCode(item.languageTag)
+                      ?: return@mapNotNull null
+                  TtsLanguageCandidate(languageTag = normalized, confidence = item.confidence)
+                }
+              )
+            }
+          }
+          .addOnFailureListener { error ->
+            Log.w(TAG, "ML Kit multi-language identification failed", error)
+            if (cont.isActive) cont.resume(emptyList())
+          }
+          .addOnCanceledListener {
+            if (cont.isActive) cont.resume(emptyList())
+          }
+      }
+    }
+  return candidates.orEmpty()
 }
 
 /**
@@ -737,7 +970,14 @@ private suspend fun LiveChatViewModel.prepareSegmentServiceOrFallback(
 private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
   sentenceChannel: ReceiveChannel<LiveChatTtsSegment>,
   playbackEpoch: Long,
+  turnAsrLanguageHint: String? = null,
 ) = coroutineScope {
+  val defaultTurnLang = resolveLiveChatTtsConfig(queueMode = TtsQueueMode.FLUSH).languageCode
+  val languageSmoother =
+    LiveChatTtsLanguageSmoother(
+      asrLanguageHint = turnAsrLanguageHint,
+      fallbackLanguageTag = defaultTurnLang,
+    )
   val preparedQueue = Channel<LivePreparedTtsSegment>(capacity = Channel.UNLIMITED)
   val replyPlayedAudio = AtomicBoolean(false)
   val firstReplyFailure = AtomicReference<Exception?>(null)
@@ -847,7 +1087,11 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
             continue
           }
           val identifiedLang =
-            dequeuedSegment.languageCode ?: identifyLanguageTagForSegment(dequeuedSegment.text)
+            dequeuedSegment.languageCode
+              ?: languageSmoother.resolveNextSegmentLanguage(
+                text = dequeuedSegment.text,
+                candidates = identifyPossibleLanguagesForSegment(dequeuedSegment.text),
+              )
           val rawSegment = dequeuedSegment.copy(languageCode = identifiedLang)
           val initialConfig =
             resolveLiveChatTtsConfig(
@@ -890,7 +1134,10 @@ private suspend fun LiveChatViewModel.streamLiveChatTtsSentences(
                   segmentChannel = sentenceChannel,
                   maxChars = MAX_COALESCED_AUDIO_STREAM_CHARS,
                   resolveEffectiveLanguage = { queued ->
-                    identifyLanguageTagForSegment(queued.text)
+                    languageSmoother.resolveNextSegmentLanguage(
+                      text = queued.text,
+                      candidates = identifyPossibleLanguagesForSegment(queued.text),
+                    )
                   },
                 )
               pendingOverflowSegment = overflow
@@ -1334,15 +1581,153 @@ internal fun LiveChatViewModel.resetTtsPlaybackState() {
   ttsChannel = null
   ttsPlaybackJob?.cancel()
   ttsPlaybackJob = null
+  restoreTtsVolumeFromDuck()
   updateUiState {
     it.copy(
       isSpeakingTts = false,
+      isTtsDucked = false,
       activeSpokenText = "",
       activeSpokenWordIndex = null,
       activeSpokenWordCharRange = null,
       activeSpokenOffsetHint = 0,
+      replayingTurnId = null,
       replayingHistoryTurnId = null,
     )
+  }
+}
+
+/**
+ * Replays an active transcript turn aloud on the main Live Chat screen, preferring any recorded
+ * 24 kHz PCM clip before falling back to live TTS synthesis so users can re-hear a turn cleanly.
+ */
+internal fun LiveChatViewModel.replayActiveTurnAudioOrSpeech(turnId: String) {
+  val turn = uiState.value.turns.firstOrNull { it.id == turnId } ?: return
+  if (uiState.value.replayingTurnId == turnId) {
+    stopActiveTurnReplay()
+    return
+  }
+  val text = turn.text.trim()
+  val audioPath = turn.audioFilePath
+  val sampleRateHz = turn.audioSampleRateHz
+
+  postTtsEchoResetJob?.cancel()
+  postTtsEchoResetJob = null
+  restoreTtsVolumeFromDuck()
+  ttsPlaybackEpoch.incrementAndGet()
+  val previousJob = ttsPlaybackJob
+  val previousStopJob = ttsStopJob
+  acousticBargeInDetector.reset()
+
+  if (!audioPath.isNullOrBlank() && sampleRateHz == LIVE_TTS_SAMPLE_RATE_HZ) {
+    val replayEpoch = ttsPlaybackEpoch.get()
+    val wasLiveActive = uiState.value.isLiveSessionActive
+    if (!wasLiveActive) {
+      audioSessionController.activate()
+    }
+    pcmAudioPlayer.setAudioWrittenListener(null)
+    pcmAudioPlayer.setPlaybackSpeed(uiState.value.ttsSpeed)
+    pcmAudioPlayer.requestStopAndFlushImmediately()
+    updateUiState {
+      it.copy(
+        replayingTurnId = turnId,
+        replayingHistoryTurnId = null,
+        isSpeakingTts = true,
+        activeSpokenText = text,
+        activeSpokenWordIndex = null,
+        activeSpokenWordCharRange = null,
+        activeSpokenOffsetHint = 0,
+      )
+    }
+    ttsPlaybackJob =
+      viewModelScope.launch(ioDispatcher) {
+        previousJob?.cancelAndJoin()
+        previousStopJob?.join()
+        stopTtsEnginesAndFlushAudio()
+        val pcmBytes = loadHistoryAudio(audioPath)
+        if (pcmBytes == null || pcmBytes.size < 2) {
+          if (ttsPlaybackEpoch.get() == replayEpoch && text.isNotEmpty()) {
+            replayTurnViaTts(turnId = turnId, rawText = text, isHistoryReplay = false)
+          }
+          return@launch
+        }
+        try {
+          audioSessionController.updateAudioRoute()
+          val chunkSize = 4096
+          val pcmFlow = flow {
+            var offset = 0
+            while (offset < pcmBytes.size) {
+              val end = minOf(offset + chunkSize, pcmBytes.size)
+              emit(pcmBytes.copyOfRange(offset, end))
+              offset = end
+            }
+          }
+          val wroteAny = pcmAudioPlayer.playStream(pcmFlow = pcmFlow, shouldFlushOnEnd = { true })
+          if (wroteAny) {
+            pcmAudioPlayer.finishStream()
+          }
+        } catch (e: CancellationException) {
+          throw e
+        } finally {
+          if (ttsPlaybackEpoch.get() == replayEpoch) {
+            withContext(NonCancellable) {
+              LiveChatEchoCancellationBridge.onTtsPlaybackStopped()
+              pcmAudioPlayer.stopAndFlush()
+              lastTtsEndedAtMs = SystemClock.elapsedRealtime()
+              restoreTtsVolumeFromDuck()
+              updateUiState {
+                it.copy(
+                  isSpeakingTts = false,
+                  isTtsDucked = false,
+                  activeSpokenText = "",
+                  activeSpokenWordIndex = null,
+                  activeSpokenWordCharRange = null,
+                  activeSpokenOffsetHint = 0,
+                  replayingTurnId = null,
+                )
+              }
+              onTtsPlaybackFinished(replayEpoch)
+            }
+          }
+        }
+      }
+    return
+  }
+
+  if (text.isEmpty()) return
+  replayTurnViaTts(turnId = turnId, rawText = text, isHistoryReplay = false)
+}
+
+private fun LiveChatViewModel.replayTurnViaTts(
+  turnId: String,
+  rawText: String,
+  isHistoryReplay: Boolean,
+) {
+  val consumed =
+    LiveChatLanguageFormatter.consumeStreamingSegments(
+      unconsumedRaw = rawText,
+      maxUnpunctuatedChars = Int.MAX_VALUE,
+      isFinal = true,
+    )
+  if (consumed.segments.isEmpty()) return
+  audioSessionController.activate()
+  startStreamingTts(captureSessionId = null, captureTurnId = null)
+  updateUiState {
+    it.copy(
+      replayingTurnId = if (isHistoryReplay) null else turnId,
+      replayingHistoryTurnId = if (isHistoryReplay) turnId else null,
+    )
+  }
+  for (segment in consumed.segments) {
+    enqueueTtsSegment(segment)
+  }
+  finishStreamingTts()
+}
+
+internal fun LiveChatViewModel.stopActiveTurnReplay() {
+  if (uiState.value.replayingTurnId == null) return
+  stopTtsPlayback()
+  if (!uiState.value.isLiveSessionActive && !uiState.value.isRunningInference) {
+    audioSessionController.deactivate()
   }
 }
 
@@ -1363,20 +1748,7 @@ internal fun LiveChatViewModel.replayHistoryTurnSpeech(turnId: String, rawText: 
   } else if (state.isRunningInference || state.isSpeakingTts) {
     stopTtsPlayback()
   }
-  val consumed =
-    LiveChatLanguageFormatter.consumeStreamingSegments(
-      unconsumedRaw = text,
-      maxUnpunctuatedChars = Int.MAX_VALUE,
-      isFinal = true,
-    )
-  if (consumed.segments.isEmpty()) return
-  audioSessionController.activate()
-  startStreamingTts(captureSessionId = null, captureTurnId = null)
-  updateUiState { it.copy(replayingHistoryTurnId = turnId) }
-  for (segment in consumed.segments) {
-    enqueueTtsSegment(segment)
-  }
-  finishStreamingTts()
+  replayTurnViaTts(turnId = turnId, rawText = text, isHistoryReplay = true)
 }
 
 internal fun LiveChatViewModel.stopHistorySpeechReplay() {

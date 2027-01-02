@@ -48,6 +48,8 @@ class LiveChatPcmAudioPlayerTest {
     var rejectWritesWithZero = false
     var autoReachMarker: Boolean = false
     var onMarkerCallback: (() -> Unit)? = null
+    var lastVolumeGain: Float = 1.0f
+    var lastSpeed: Float = 1.0f
 
     override fun play() {
       isPlaying = true
@@ -80,6 +82,16 @@ class LiveChatPcmAudioPlayerTest {
       writtenChunks.add(bytes.copyOfRange(offset, offset + length))
       totalBytesWritten += length.toLong()
       return length
+    }
+
+    override fun setVolume(gain: Float) {
+      lastVolumeGain = gain
+    }
+
+    override fun setSpeed(speed: Float) {
+      if (isInitialized && isPlaying) {
+        lastSpeed = speed
+      }
     }
 
     override fun setMarkerListener(targetFrames: Long, onReached: () -> Unit): Boolean {
@@ -420,5 +432,34 @@ class LiveChatPcmAudioPlayerTest {
     job.join()
 
     assertEquals(4_800L + 19_200L, sink.totalBytesWritten)
+  }
+
+  @Test
+  fun setVolumeGainAndPlaybackSpeed_applyToActivePlayingSinkAndNewSessions() = runBlocking {
+    val sink = FakePcmAudioTrackSink()
+    val fakeClock = AtomicLong(1_000L)
+    val player =
+      LiveChatPcmAudioPlayer(
+        ioDispatcher = Dispatchers.Unconfined,
+        createSink = { sink },
+        clockMs = { fakeClock.get() },
+        pushEchoReference = { _, _, _ -> },
+        notifyPlaybackStopped = {},
+        initialPrebufferBytes = 4_800,
+      )
+
+    player.setVolumeGain(0.2f)
+    player.setPlaybackSpeed(1.8f)
+
+    assertTrue(player.playStream(flowOf(tonePcmBytes(2_400)), shouldFlushOnEnd = { true }))
+    assertTrue(sink.isPlaying)
+    assertEquals(0.2f, sink.lastVolumeGain, 0.001f)
+    assertEquals(1.8f, sink.lastSpeed, 0.001f)
+
+    // Live updates mid-playback adjust volume and speed immediately.
+    player.setVolumeGain(1.0f)
+    player.setPlaybackSpeed(2.4f)
+    assertEquals(1.0f, sink.lastVolumeGain, 0.001f)
+    assertEquals(2.4f, sink.lastSpeed, 0.001f)
   }
 }

@@ -21,6 +21,7 @@ import android.util.Log
 import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAsrEvaluation
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatBargeInEvaluator
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatLanguageFormatter
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPhase
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
@@ -43,6 +44,7 @@ import com.google.ai.edge.gallery.services.asr.AsrUnavailabilityReason
 import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
@@ -255,7 +257,7 @@ internal fun LiveChatViewModel.startContinuousAsrListening(clearTranscript: Bool
                 nowMs = nowMs,
               )
             if (acousticBargeIn) {
-              Log.i(TAG, "Acoustic barge-in detected (level=$level); interrupting TTS")
+              Log.i(TAG, "Acoustic spike detected (level=$level); ducking TTS to confirm speech")
               onAcousticBargeInDetected()
               return@collect
             }
@@ -308,42 +310,72 @@ private suspend fun LiveChatViewModel.startRecognitionSegment(epoch: Long, segme
   var latestSegmentText = ""
   var segmentFailed = false
 
-  service
-    .startRecording(
-      options = AsrRecordingOptions(showInterimResults = true, enableEchoCancellation = true)
-    )
-    .catch { e ->
-      segmentFailed = true
-      val error = e as? AsrServiceError ?: AsrServiceError.Unknown(e.message ?: "ASR error", e)
-      if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@catch
-      if (error is AsrServiceError.NoSpeechDetected && !isStoppingAsr) {
-        if (latestSegmentText.isNotBlank()) {
-          confirmedAsrTranscript = joinTranscript(segmentBase, latestSegmentText)
-        }
-        scheduleNextRecognitionSegmentIfNeeded(epoch)
-      } else {
-        Log.w(TAG, "Live Chat ASR segment error: $error")
-        val engineType = selectedAsrEngineType
-        val installsLanguagePacks =
-          engineType?.let { AsrModelRegistry.metadataFor(it).installsLanguagePacks } == true
-        val engineCause =
-          asrRecordingErrorCause(error = error, installsLanguagePacks = installsLanguagePacks)
-        if (engineCause != null) {
-          reportAsrEngineFailure(engineCause)
-        } else if (!isStoppingAsr && uiState.value.isLiveSessionActive) {
-          // Transient error (e.g. RecognizerBusy): brief yield then restart segment.
-          delay(250L)
-          scheduleNextRecognitionSegmentIfNeeded(epoch)
+  coroutineScope {
+    val snapshotObserverJob =
+      launch {
+        service.currentTranscriptSnapshot.collect { snapshot ->
+          if (asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
+            val normalizedDetected =
+              LiveChatLanguageFormatter.normalizeLanguageCode(snapshot.detectedLanguageCode)
+            if (normalizedDetected != null) {
+              latestDetectedAsrLanguageCode = normalizedDetected
+              if (uiState.value.asrDetectedLanguageCode != normalizedDetected) {
+                updateUiState { it.copy(asrDetectedLanguageCode = normalizedDetected) }
+              }
+            }
+          }
         }
       }
+    try {
+      service
+        .startRecording(
+          options = AsrRecordingOptions(showInterimResults = true, enableEchoCancellation = true)
+        )
+        .catch { e ->
+          segmentFailed = true
+          val error = e as? AsrServiceError ?: AsrServiceError.Unknown(e.message ?: "ASR error", e)
+          if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@catch
+          if (error is AsrServiceError.NoSpeechDetected && !isStoppingAsr) {
+            if (latestSegmentText.isNotBlank()) {
+              confirmedAsrTranscript = joinTranscript(segmentBase, latestSegmentText)
+            }
+            scheduleNextRecognitionSegmentIfNeeded(epoch)
+          } else {
+            Log.w(TAG, "Live Chat ASR segment error: $error")
+            val engineType = selectedAsrEngineType
+            val installsLanguagePacks =
+              engineType?.let { AsrModelRegistry.metadataFor(it).installsLanguagePacks } == true
+            val engineCause =
+              asrRecordingErrorCause(error = error, installsLanguagePacks = installsLanguagePacks)
+            if (engineCause != null) {
+              reportAsrEngineFailure(engineCause)
+            } else if (!isStoppingAsr && uiState.value.isLiveSessionActive) {
+              // Transient error (e.g. RecognizerBusy): brief yield then restart segment.
+              delay(250L)
+              scheduleNextRecognitionSegmentIfNeeded(epoch)
+            }
+          }
+        }
+        .collect { segmentText ->
+          if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@collect
+          LiveChatLanguageFormatter.normalizeLanguageCode(
+              service.currentTranscriptSnapshot.value.detectedLanguageCode
+            )
+            ?.let { detected ->
+              latestDetectedAsrLanguageCode = detected
+              if (uiState.value.asrDetectedLanguageCode != detected) {
+                updateUiState { it.copy(asrDetectedLanguageCode = detected) }
+              }
+            }
+          latestSegmentText = segmentText
+          val cumulative = joinTranscript(segmentBase, segmentText)
+          latestRawAsrTranscript = cumulative
+          handleAsrTranscriptUpdate(cumulative)
+        }
+    } finally {
+      snapshotObserverJob.cancel()
     }
-    .collect { segmentText ->
-      if (asrSessionEpoch.get() != epoch || !uiState.value.isRecordingAsr) return@collect
-      latestSegmentText = segmentText
-      val cumulative = joinTranscript(segmentBase, segmentText)
-      latestRawAsrTranscript = cumulative
-      handleAsrTranscriptUpdate(cumulative)
-    }
+  }
 
   if (!segmentFailed && asrSessionEpoch.get() == epoch && uiState.value.isRecordingAsr) {
     if (latestSegmentText.isNotBlank()) {
@@ -424,13 +456,14 @@ private fun LiveChatViewModel.handleAsrTranscriptUpdate(rawCumulativeText: Strin
       }
     }
     is LiveChatAsrEvaluation.UserSpeech -> {
-      val currentPhase = uiState.value.phase
-      if (currentPhase == LiveChatPhase.THINKING) {
+      val currentState = uiState.value
+      val currentPhase = currentState.phase
+      if (currentPhase == LiveChatPhase.THINKING || currentState.isSpeakingTts || currentState.isTtsDucked) {
         if (evaluation.userText.isNotBlank()) {
           voiceClipRecorder.markSpeechActivity()
         }
         onUserBargeInDetected(evaluation.userText)
-      } else if (currentPhase == LiveChatPhase.LISTENING || currentPhase == LiveChatPhase.SPEAKING) {
+      } else if (currentPhase == LiveChatPhase.LISTENING) {
         val nowMs = SystemClock.elapsedRealtime()
         val transcriptChanged =
           silenceEndpointDetector.onUserTranscriptUpdated(
@@ -588,6 +621,11 @@ internal fun LiveChatViewModel.stopAsrForTurnSubmission(
     confirmedAsrTranscript = ""
     latestRawAsrTranscript = ""
     ignoredEchoPrefix = ""
+    lastSubmittedAsrDetectedLanguageCode =
+      LiveChatLanguageFormatter.normalizeLanguageCode(
+        activeAsrService?.currentTranscriptSnapshot?.value?.detectedLanguageCode
+      ) ?: latestDetectedAsrLanguageCode
+    latestDetectedAsrLanguageCode = null
     silenceEndpointDetector.reset()
     updateUiState {
       it.copy(
@@ -615,6 +653,7 @@ internal fun LiveChatViewModel.cancelAsrListening() {
   confirmedAsrTranscript = ""
   latestRawAsrTranscript = ""
   ignoredEchoPrefix = ""
+  latestDetectedAsrLanguageCode = null
   silenceEndpointDetector.reset()
   updateUiState {
     it.copy(
@@ -659,6 +698,7 @@ internal fun LiveChatViewModel.resetAsrSegmentAfterEchoIfIdle() {
   confirmedAsrTranscript = ""
   latestRawAsrTranscript = ""
   ignoredEchoPrefix = ""
+  latestDetectedAsrLanguageCode = null
   updateUiState { it.copy(isRecordingAsr = false, audioLevel = 0f) }
   viewModelScope.launch {
     try {

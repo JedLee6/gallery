@@ -82,6 +82,10 @@ internal interface PcmAudioTrackSink {
 
   fun writeNonBlocking(bytes: ByteArray, offset: Int, length: Int): Int
 
+  fun setVolume(gain: Float)
+
+  fun setSpeed(speed: Float)
+
   fun setMarkerListener(targetFrames: Long, onReached: () -> Unit): Boolean
 
   fun clearMarkerListener()
@@ -109,6 +113,22 @@ private class AndroidPcmAudioTrackSink(private val track: AudioTrack) : PcmAudio
 
   override fun writeNonBlocking(bytes: ByteArray, offset: Int, length: Int): Int =
     track.write(bytes, offset, length, AudioTrack.WRITE_NON_BLOCKING)
+
+  override fun setVolume(gain: Float) {
+    if (!isInitialized) return
+    runCatching { track.setVolume(gain.coerceIn(0f, 1f)) }
+  }
+
+  override fun setSpeed(speed: Float) {
+    if (!isInitialized || !isPlaying) return
+    val clamped = speed.coerceIn(0.2f, 3.0f)
+    runCatching {
+        track.playbackParams = track.playbackParams.setSpeed(clamped)
+      }
+      .recoverCatching {
+        track.playbackParams = track.playbackParams.setSpeed(clamped.coerceIn(0.5f, 2.0f))
+      }
+  }
 
   override fun setMarkerListener(targetFrames: Long, onReached: () -> Unit): Boolean {
     val mainLooper = runCatching { Looper.getMainLooper() }.getOrNull() ?: return false
@@ -190,11 +210,35 @@ internal constructor(
   private var underrunRecoveryCount: Int = 0
   private var recoveryTargetBytes: Int = recoveryPrebufferBytes
   @Volatile private var audioWrittenListener: ((ByteArray, Int) -> Unit)? = null
+  @Volatile private var currentVolumeGain: Float = 1.0f
+  @Volatile private var currentPlaybackSpeed: Float = 1.0f
 
   /** Registers an optional observer invoked as 24 kHz mono PCM16 slices are written to hardware. */
   fun setAudioWrittenListener(listener: ((ByteArray, Int) -> Unit)?) {
     audioWrittenListener = listener
   }
+
+  /** Sets the PCM track output gain in `[0f, 1f]` immediately (used for barge-in ducking). */
+  fun setVolumeGain(gain: Float) {
+    val clamped = gain.coerceIn(0f, 1f)
+    currentVolumeGain = clamped
+    val sink = synchronized(stateLock) { activeSink }
+    sink?.setVolume(clamped)
+  }
+
+  /** Returns the current PCM volume gain in `[0f, 1f]`. */
+  fun currentVolumeGain(): Float = currentVolumeGain
+
+  /** Sets playback speed multiplier in `[0.2f, 3.0f]`, retiming active streaming playback live. */
+  fun setPlaybackSpeed(speed: Float) {
+    val clamped = speed.coerceIn(0.2f, 3.0f)
+    currentPlaybackSpeed = clamped
+    val sink = synchronized(stateLock) { activeSink }
+    sink?.setSpeed(clamped)
+  }
+
+  /** Returns the current PCM playback speed multiplier. */
+  fun currentPlaybackSpeed(): Float = currentPlaybackSpeed
 
   private fun resetPrebufferStateLocked() {
     cumulativeFramesWritten = 0L
@@ -460,6 +504,8 @@ internal constructor(
     synchronized(stateLock) {
       val existing = activeSink
       if (existing != null && existing.isInitialized) {
+        existing.setVolume(currentVolumeGain)
+        existing.setSpeed(currentPlaybackSpeed)
         return@synchronized TrackSession(
           sink = existing,
           generation = playbackGeneration,
@@ -470,6 +516,7 @@ internal constructor(
         runCatching { existing.release() }
       }
       val newSink = createSink()
+      newSink.setVolume(currentVolumeGain)
       activeSink = newSink
       playbackGeneration++
       resetPrebufferStateLocked()
@@ -604,9 +651,11 @@ internal constructor(
           sink.isInitialized
       ) {
         trackPlayStarted = true
+        sink.setVolume(currentVolumeGain)
         if (!sink.isPlaying) {
           runCatching { sink.play() }
         }
+        sink.setSpeed(currentPlaybackSpeed)
       }
     }
   }
@@ -678,6 +727,7 @@ internal constructor(
               ensureTrackPlayingIfHasFrames(sink, expectedGeneration)
             } else if (sink.isInitialized && !sink.isPlaying) {
               runCatching { sink.play() }
+              sink.setSpeed(currentPlaybackSpeed)
             }
             val head = sink.playbackHeadFrames
             val now = clockMs()

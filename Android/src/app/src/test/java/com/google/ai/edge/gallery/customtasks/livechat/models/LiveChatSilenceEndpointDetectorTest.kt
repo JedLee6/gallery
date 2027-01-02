@@ -240,4 +240,28 @@ class LiveChatSilenceEndpointDetectorTest {
     detector.reset()
     assertEquals(0L, detector.quietDurationMs(nowMs = 11_000L))
   }
+
+  @Test
+  fun setSilenceThresholdMs_updatesCutoffDynamicallyAndClampsToSupportedRange() {
+    val detector = LiveChatSilenceEndpointDetector()
+    assertEquals(1_250L, detector.currentSilenceThresholdMs())
+
+    detector.setSilenceThresholdMs(50L)
+    assertEquals(LiveChatSilenceEndpointDetector.MIN_SILENCE_SUBMIT_DELAY_MS, detector.currentSilenceThresholdMs())
+
+    detector.setSilenceThresholdMs(5_000L)
+    assertEquals(LiveChatSilenceEndpointDetector.MAX_SILENCE_SUBMIT_DELAY_MS, detector.currentSilenceThresholdMs())
+
+    detector.setSilenceThresholdMs(400L)
+    assertTrue(detector.onUserTranscriptUpdated("quick test", nowMs = 1_000L))
+    assertEquals(400L, detector.remainingDelayMs(nowMs = 1_000L))
+    assertEquals(0L, detector.remainingDelayMs(nowMs = 1_400L))
+
+    detector.setSilenceThresholdMs(1_800L)
+    assertEquals(1_400L, detector.remainingDelayMs(nowMs = 1_400L))
+    assertEquals(
+      1_800L,
+      detector.status(hasPendingTranscript = true, isFinalizingAsr = false, nowMs = 1_700L).totalMs,
+    )
+  }
 }

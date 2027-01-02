@@ -2820,4 +2820,42 @@
   <string name="skydive_visual_vision_desc_text_only" translatable="true" description="Helper note when the selected AI model is text-only and does not support image input. [CHAR_LIMIT=120]">Current AI model is text-only. Switch to a vision model (e.g. Gemma 3n / Gemma 4) to inspect screenshots visually.</string>
   <string name="skydive_screen_preview_title" translatable="true" description="Label above the latest screen capture preview in SkyDive. [CHAR_LIMIT=40]">Latest Screen Capture Preview</string>
   <string name="skydive_enable_with_screen_button" translatable="true" description="Primary CTA button to start both Floating Window and live Screen Sharing together. [CHAR_LIMIT=50]">Enable Floating Window + Share Screen</string>
+  <string name="livechat_silence_pace_chip" translatable="true" description="Compact pill label showing current silence cutoff delay in Live Chat. [CHAR_LIMIT=24]">Pause: %1$s</string>
+  <string name="livechat_silence_pace_title" translatable="true" description="Header title inside turn pause dropdown in Live Chat. [CHAR_LIMIT=35]">Turn pause cutoff</string>
+  <string name="livechat_silence_pace_subtitle" translatable="true" description="Helper text inside turn pause dropdown in Live Chat. [CHAR_LIMIT=80]">Silence wait before auto-sending your spoken turn</string>
+  <string name="livechat_silence_pace_fast" translatable="true" description="Minimum slider label for turn pause cutoff. [CHAR_LIMIT=20]">0.2s Fast</string>
+  <string name="livechat_silence_pace_patient" translatable="true" description="Maximum slider label for turn pause cutoff. [CHAR_LIMIT=20]">2.0s Patient</string>
+  <string name="livechat_barge_in_chip" translatable="true" description="Compact pill label showing current barge-in interrupt sensitivity in Live Chat. [CHAR_LIMIT=28]">Interrupt: %1$s</string>
+  <string name="livechat_barge_in_ducked_chip" translatable="true" description="Compact badge shown briefly while TTS volume is ducked confirming speech. [CHAR_LIMIT=20]">Ducked…</string>
+  <string name="livechat_barge_in_title" translatable="true" description="Header title in barge-in sensitivity dropdown in Live Chat. [CHAR_LIMIT=35]">Interrupt sensitivity</string>
+  <string name="livechat_barge_in_subtitle" translatable="true" description="Helper subtitle explaining duck-then-confirm barge-in behavior. [CHAR_LIMIT=110]">Ducks audio for ~400 ms before canceling so coughs don\'t abort replies</string>
+  <string name="livechat_barge_in_low_short" translatable="true" description="Short label for low barge-in sensitivity. [CHAR_LIMIT=12]">Low</string>
+  <string name="livechat_barge_in_medium_short" translatable="true" description="Short label for medium barge-in sensitivity. [CHAR_LIMIT=12]">Med</string>
+  <string name="livechat_barge_in_high_short" translatable="true" description="Short label for high barge-in sensitivity. [CHAR_LIMIT=12]">High</string>
+  <string name="livechat_barge_in_low_title" translatable="true" description="Menu item title for low barge-in sensitivity. [CHAR_LIMIT=30]">Low (Strict)</string>
+  <string name="livechat_barge_in_low_desc" translatable="true" description="Menu item subtitle for low barge-in sensitivity. [CHAR_LIMIT=70]">Only louder speech interrupts; ignores coughs and noise</string>
+  <string name="livechat_barge_in_medium_title" translatable="true" description="Menu item title for medium barge-in sensitivity. [CHAR_LIMIT=30]">Medium (Balanced)</string>
+  <string name="livechat_barge_in_medium_desc" translatable="true" description="Menu item subtitle for medium barge-in sensitivity. [CHAR_LIMIT=70]">Balanced default for natural conversational interruption</string>
+  <string name="livechat_barge_in_high_title" translatable="true" description="Menu item title for high barge-in sensitivity. [CHAR_LIMIT=30]">High (Sensitive)</string>
+  <string name="livechat_barge_in_high_desc" translatable="true" description="Menu item subtitle for high barge-in sensitivity. [CHAR_LIMIT=70]">Reacts quickly even to quieter speech</string>
+  <string name="livechat_tts_speed_chip" translatable="true" description="Compact pill label showing TTS playback speed in Live Chat. [CHAR_LIMIT=22]">Speed: %1$s</string>
+  <string name="livechat_tts_speed_title" translatable="true" description="Header title inside Live Chat TTS speed dropdown. [CHAR_LIMIT=30]">Voice speed</string>
+  <string name="livechat_tts_speed_unsupported_hint" translatable="true" description="Notice shown when active TTS engine does not support speed scaling. [CHAR_LIMIT=90]">Speed adjustment is not supported by this TTS engine.</string>
+  <string name="livechat_tts_voice_chip" translatable="true" description="Compact pill label showing active TTS voice in Live Chat. [CHAR_LIMIT=30]">Voice: %1$s</string>
+  <string name="livechat_tts_voice_title" translatable="true" description="Header title inside Live Chat voice selector dropdown. [CHAR_LIMIT=30]">Assistant voice</string>
+  <string name="livechat_audio_route_speaker" translatable="true" description="Audio route label for built-in speakerphone. [CHAR_LIMIT=20]">Speaker</string>
+  <string name="livechat_audio_route_bluetooth" translatable="true" description="Audio route label for Bluetooth headset. [CHAR_LIMIT=20]">Bluetooth</string>
+  <string name="livechat_audio_route_wired" translatable="true" description="Audio route label for wired or USB headset. [CHAR_LIMIT=20]">Headset</string>
+  <string name="livechat_audio_route_earpiece" translatable="true" description="Audio route label for phone earpiece. [CHAR_LIMIT=20]">Earpiece</string>
+  <string name="livechat_audio_route_auto" translatable="true" description="Audio route option for automatic headset/speaker selection. [CHAR_LIMIT=20]">Auto</string>
+  <string name="livechat_audio_route_title" translatable="true" description="Header title inside audio route dropdown in Live Chat. [CHAR_LIMIT=30]">Audio output route</string>
+  <string name="livechat_audio_route_auto_desc" translatable="true" description="Subtitle under Auto audio route option in Live Chat. [CHAR_LIMIT=80]">Prefer connected headset or Bluetooth, else speaker</string>
+  <string name="livechat_audio_route_unavailable" translatable="true" description="Status note when an audio route hardware device is not connected. [CHAR_LIMIT=30]">Not connected</string>
+  <string name="livechat_action_replay" translatable="true" description="Compact inline bubble button to replay a reply aloud in Live Chat. [CHAR_LIMIT=18]">Replay</string>
+  <string name="livechat_action_stop_replay" translatable="true" description="Compact inline bubble button to stop replaying audio in Live Chat. [CHAR_LIMIT=18]">Stop</string>
+  <string name="livechat_action_shorter" translatable="true" description="Compact inline bubble button on assistant replies to regenerate concisely. [CHAR_LIMIT=18]">Shorter</string>
+  <string name="livechat_action_edit_resend" translatable="true" description="Compact inline bubble button on user turns to edit and resend. [CHAR_LIMIT=24]">Edit &amp; resend</string>
+  <string name="livechat_edit_turn_dialog_title" translatable="true" description="Dialog title for editing a misheard Live Chat user turn. [CHAR_LIMIT=40]">Edit spoken message</string>
+  <string name="livechat_edit_turn_dialog_hint" translatable="true" description="Helper label in edit user turn dialog in Live Chat. [CHAR_LIMIT=75]">Correct misheard words and regenerate from here</string>
+  <string name="livechat_edit_turn_resend" translatable="true" description="Primary confirm button in edit user turn dialog in Live Chat. [CHAR_LIMIT=20]">Resend</string>
 </resources>

@@ -183,7 +183,8 @@ internal object LiveChatSpokenHighlightMatcher {
       val desiredTopY = viewportTopY + viewportHeight * targetTopFraction.coerceIn(0f, 0.7f)
       val roomDelta = lineTopY - desiredTopY
       val minimumToReveal = lineBottomY - visibleBottomLimit
-      return maxOf(roomDelta, minimumToReveal)
+      val maxDeltaKeepingTopVisible = (lineTopY - visibleTopLimit).coerceAtLeast(0f)
+      return maxOf(roomDelta, minimumToReveal).coerceAtMost(maxDeltaKeepingTopVisible)
     }
     if (lineTopY < visibleTopLimit) {
       return lineTopY - visibleTopLimit

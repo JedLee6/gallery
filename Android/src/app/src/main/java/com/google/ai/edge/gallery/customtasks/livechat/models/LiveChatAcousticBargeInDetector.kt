@@ -74,6 +74,7 @@ internal class LiveChatAcousticBargeInDetector(
   private var sustainedStartMs: Long = 0L
   private var consecutiveVoiceFrames: Int = 0
   private var triggeredForCurrentTtsTurn: Boolean = false
+  private var rearmReadyAtMs: Long = 0L
 
   /** Updates the active [LiveChatBargeInSensitivity] preset. */
   fun setSensitivity(newSensitivity: LiveChatBargeInSensitivity) {
@@ -83,6 +84,19 @@ internal class LiveChatAcousticBargeInDetector(
   /** Returns the currently configured [LiveChatBargeInSensitivity]. */
   fun getSensitivity(): LiveChatBargeInSensitivity = synchronized(lock) { sensitivity }
 
+  /**
+   * Rearms the detector after a transient acoustic spike (such as a cough or background clink) was
+   * ducked and not confirmed by ASR speech, applying a brief cooldown before re-triggering.
+   */
+  fun rearmAfterFalseTrigger(nowMs: Long, cooldownMs: Long = DEFAULT_REARM_COOLDOWN_MS) {
+    synchronized(lock) {
+      triggeredForCurrentTtsTurn = false
+      consecutiveVoiceFrames = 0
+      sustainedStartMs = 0L
+      rearmReadyAtMs = nowMs + cooldownMs.coerceAtLeast(0L)
+    }
+  }
+
   /** Resets turn-level tracking when a new TTS turn starts or stops. */
   fun reset() {
     synchronized(lock) {
@@ -91,6 +105,7 @@ internal class LiveChatAcousticBargeInDetector(
       sustainedStartMs = 0L
       consecutiveVoiceFrames = 0
       triggeredForCurrentTtsTurn = false
+      rearmReadyAtMs = 0L
     }
   }
 
@@ -108,11 +123,20 @@ internal class LiveChatAcousticBargeInDetector(
         sustainedStartMs = 0L
         consecutiveVoiceFrames = 0
         triggeredForCurrentTtsTurn = false
+        rearmReadyAtMs = 0L
         // Gently decay echo floor when TTS is idle.
         echoFloorEma *= IDLE_FLOOR_DECAY
         return false
       }
       if (triggeredForCurrentTtsTurn) {
+        return false
+      }
+      if (rearmReadyAtMs > 0L && nowMs < rearmReadyAtMs) {
+        consecutiveVoiceFrames = 0
+        sustainedStartMs = 0L
+        echoFloorEma =
+          echoFloorEma * ACTIVE_EMA_KEEP +
+            clamped.coerceAtMost(MAX_ECHO_FLOOR_SAMPLE) * ACTIVE_EMA_ALPHA
         return false
       }
       if (ttsStartedAtMs == 0L) {
@@ -171,6 +195,7 @@ internal class LiveChatAcousticBargeInDetector(
 
   companion object {
     const val DEFAULT_TTS_START_GRACE_MS = 350L
+    const val DEFAULT_REARM_COOLDOWN_MS = 500L
 
     private const val GRACE_EMA_KEEP = 0.70f
     private const val GRACE_EMA_ALPHA = 0.30f

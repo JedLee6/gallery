@@ -28,7 +28,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,6 +42,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,9 +58,12 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -65,24 +73,37 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.ShortText
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.ScreenShare
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SubtitlesOff
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
@@ -95,6 +116,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -113,6 +135,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -145,19 +168,27 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.google.ai.edge.gallery.R
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAudioRoute
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAudioRoutePreference
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatBargeInSensitivity
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatInitStepStatus
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatScreenShareHelper
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSilenceEndpointDetector
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatSpokenHighlightMatcher
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVisionAttachmentSource
+import com.google.ai.edge.gallery.customtasks.livechat.models.MAX_LIVE_CHAT_TTS_SPEED
+import com.google.ai.edge.gallery.customtasks.livechat.models.MIN_LIVE_CHAT_TTS_SPEED
 import com.google.ai.edge.gallery.customtasks.livechat.models.SilenceEndpointStatus
 import com.google.ai.edge.gallery.customtasks.livechat.models.liveChatInitSteps
+import com.google.ai.edge.gallery.customtasks.livechat.models.normalizeLiveChatTtsSpeed
 import com.google.ai.edge.gallery.customtasks.livechat.viewmodels.LiveChatViewModel
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.getLanguageName
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toLocale
 import com.google.ai.edge.gallery.data.Model
+import com.google.ai.edge.gallery.data.TtsVoice
 import com.google.ai.edge.gallery.services.asr.AsrDefaults
 import com.google.ai.edge.gallery.services.asr.AsrLanguageControlMode
 import com.google.ai.edge.gallery.ui.common.CameraAccessDeniedOverlay
@@ -170,18 +201,25 @@ import com.google.ai.edge.gallery.ui.common.chat.FullScreenImageViewerDialog
 import com.google.ai.edge.gallery.ui.common.chat.MessageBubbleShape
 import com.google.ai.edge.gallery.ui.common.rememberOpenAppPermissionSettings
 import com.google.ai.edge.gallery.ui.common.rememberPermissionAccessState
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.flow.receiveAsFlow
 
 private const val CAMERA_FEED_PREFERRED_SIZE = 640
-private const val HIGHLIGHT_SCROLL_ANIMATION_MS = 320
+private const val HIGHLIGHT_SCROLL_ANIMATION_MS = 240
 private const val HIGHLIGHT_TARGET_TOP_FRACTION = 0.30f
+private const val TRANSCRIBING_TARGET_TOP_FRACTION = 0.55f
 private const val MIC_SOUND_DETECTION_THRESHOLD = 0.06f
+
+private data class LiveChatRevealScrollRequest(
+  val resolveBoundsInRoot: () -> Pair<Float, Float>?,
+  val targetTopFraction: Float,
+  val scrollToIndexIfOffscreen: Int? = null,
+)
 
 /** Main full-duplex voice & optional camera screen for Live Chat. */
 @Composable
@@ -293,25 +331,36 @@ fun LiveChatScreen(
   val transcriptListState = rememberLazyListState()
   var transcriptListCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
   var autoFollowSpokenLine by remember { mutableStateOf(true) }
-  val highlightScrollRequests = remember { Channel<Pair<Float, Float>>(Channel.CONFLATED) }
+  val revealScrollRequests = remember { Channel<LiveChatRevealScrollRequest>(Channel.CONFLATED) }
   val density = LocalDensity.current
-  val highlightBottomMarginPx = remember(density) { with(density) { 16.dp.toPx() } }
+  val highlightBottomMarginPx = remember(density) { with(density) { 24.dp.toPx() } }
   val highlightTopMarginPx = remember(density) { with(density) { 8.dp.toPx() } }
+  var editingUserTurn by remember { mutableStateOf<LiveChatTurn?>(null) }
+  var editTurnDraft by remember { mutableStateOf("") }
 
-  val hasStreamingAssistant = uiState.assistantDialogue.isNotBlank() && uiState.isRunningInference
+  val hasStreamingAssistant =
+    uiState.isRunningInference &&
+      (uiState.isWaitingForFirstToken || uiState.assistantDialogue.isNotBlank())
   val activeSpokenTurnId =
     if (uiState.isSpeakingTts && uiState.activeSpokenText.isNotBlank()) {
-      if (hasStreamingAssistant) {
-        "streaming_assistant"
-      } else {
-        uiState.turns.lastOrNull()?.takeIf { !it.isUser }?.id
-      }
+      uiState.replayingTurnId
+        ?: if (hasStreamingAssistant) {
+          "streaming_assistant"
+        } else {
+          uiState.turns.lastOrNull()?.takeIf { !it.isUser }?.id
+        }
     } else {
       null
     }
 
   LaunchedEffect(activeSpokenTurnId) {
     autoFollowSpokenLine = true
+  }
+
+  LaunchedEffect(uiState.liveTranscript.isNotBlank()) {
+    if (uiState.liveTranscript.isNotBlank()) {
+      autoFollowSpokenLine = true
+    }
   }
 
   val transcriptUserScrollConnection =
@@ -327,26 +376,41 @@ fun LiveChatScreen(
     }
 
   LaunchedEffect(transcriptListState) {
-    highlightScrollRequests.receiveAsFlow().collectLatest { (lineTopInRootY, lineBottomInRootY) ->
-      if (!autoFollowSpokenLine) return@collectLatest
-      val listCoords = transcriptListCoordinates ?: return@collectLatest
-      if (!listCoords.isAttached) return@collectLatest
+    for (request in revealScrollRequests) {
+      if (!autoFollowSpokenLine) continue
+      val targetIndex = request.scrollToIndexIfOffscreen
+      if (targetIndex != null && targetIndex >= 0) {
+        val lastVisibleIndex =
+          transcriptListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+        if (targetIndex > lastVisibleIndex) {
+          transcriptListState.animateScrollToItem(targetIndex)
+        }
+      }
+      // Wait a composition/layout frame so live coordinates reflect any newly inserted item or scroll.
+      withFrameNanos {}
+      val listCoords = transcriptListCoordinates ?: continue
+      if (!listCoords.isAttached) continue
+      val bounds = request.resolveBoundsInRoot() ?: continue
       val viewportTopY = listCoords.positionInRoot().y
       val viewportBottomY = viewportTopY + listCoords.size.height.toFloat()
       val deltaPx =
         LiveChatSpokenHighlightMatcher.computeHighlightScrollDeltaPx(
-          lineTopY = lineTopInRootY,
-          lineBottomY = lineBottomInRootY,
+          lineTopY = bounds.first,
+          lineBottomY = bounds.second,
           viewportTopY = viewportTopY,
           viewportBottomY = viewportBottomY,
           bottomMarginPx = highlightBottomMarginPx,
           topMarginPx = highlightTopMarginPx,
-          targetTopFraction = HIGHLIGHT_TARGET_TOP_FRACTION,
+          targetTopFraction = request.targetTopFraction,
         )
       if (abs(deltaPx) > 1f) {
         transcriptListState.animateScrollBy(
           value = deltaPx,
-          animationSpec = tween(durationMillis = HIGHLIGHT_SCROLL_ANIMATION_MS, easing = FastOutSlowInEasing),
+          animationSpec =
+            tween(
+              durationMillis = HIGHLIGHT_SCROLL_ANIMATION_MS,
+              easing = FastOutSlowInEasing,
+            ),
         )
       }
     }
@@ -357,9 +421,36 @@ fun LiveChatScreen(
       (if (hasStreamingAssistant) 1 else 0) +
       (if (uiState.liveTranscript.isNotBlank()) 1 else 0)
 
+  var previousDisplayCount by remember { mutableIntStateOf(0) }
   LaunchedEffect(showChatBubbles, displayTranscriptItemsCount) {
-    if (showChatBubbles && displayTranscriptItemsCount > 0) {
-      transcriptListState.animateScrollToItem(displayTranscriptItemsCount - 1)
+    if (displayTranscriptItemsCount > previousDisplayCount) {
+      autoFollowSpokenLine = true
+    }
+    previousDisplayCount = displayTranscriptItemsCount
+    if (showChatBubbles && displayTranscriptItemsCount > 0 && autoFollowSpokenLine) {
+      val targetIndex = displayTranscriptItemsCount - 1
+      revealScrollRequests.trySend(
+        LiveChatRevealScrollRequest(
+          scrollToIndexIfOffscreen = targetIndex,
+          targetTopFraction = TRANSCRIBING_TARGET_TOP_FRACTION,
+          resolveBoundsInRoot = {
+            val itemInfo =
+              transcriptListState.layoutInfo.visibleItemsInfo.firstOrNull {
+                it.index == targetIndex
+              }
+            val listCoords = transcriptListCoordinates
+            if (itemInfo != null && listCoords != null && listCoords.isAttached) {
+              val listTop = listCoords.positionInRoot().y
+              val itemTop = listTop + itemInfo.offset.toFloat()
+              val itemBottom = itemTop + itemInfo.size.toFloat()
+              val approxLineTop = maxOf(itemTop, itemBottom - 48f)
+              approxLineTop to itemBottom
+            } else {
+              null
+            }
+          },
+        )
+      )
     }
   }
 
@@ -486,14 +577,16 @@ fun LiveChatScreen(
                   Modifier.fillMaxSize()
                     .nestedScroll(transcriptUserScrollConnection)
                     .onGloballyPositioned { transcriptListCoordinates = it },
-                contentPadding = PaddingValues(vertical = 8.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 56.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                items(items = uiState.turns, key = { it.id }) { turn ->
+                itemsIndexed(items = uiState.turns, key = { _, turn -> turn.id }) { turnIdx, turn ->
                   val isActiveSpokenTurn = turn.id == activeSpokenTurnId
                   LiveChatTranscriptBubble(
                     turn = turn,
                     overCamera = isCameraActive,
+                    isReplaying = uiState.replayingTurnId == turn.id,
+                    actionsEnabled = !uiState.isRunningInference,
                     activeSpokenText = if (isActiveSpokenTurn) uiState.activeSpokenText else "",
                     activeSpokenWordIndex =
                       if (isActiveSpokenTurn) uiState.activeSpokenWordIndex else null,
@@ -501,8 +594,22 @@ fun LiveChatScreen(
                       if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
                     activeSpokenOffsetHint =
                       if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
-                    onActiveHighlightLineBounds = { topY, bottomY ->
-                      highlightScrollRequests.trySend(topY to bottomY)
+                    onRevealLineBoundsProvider = { provider, preferHighlightHeadroom ->
+                      revealScrollRequests.trySend(
+                        LiveChatRevealScrollRequest(
+                          scrollToIndexIfOffscreen = turnIdx.takeIf { it >= 0 },
+                          targetTopFraction =
+                            if (preferHighlightHeadroom) HIGHLIGHT_TARGET_TOP_FRACTION
+                            else TRANSCRIBING_TARGET_TOP_FRACTION,
+                          resolveBoundsInRoot = provider,
+                        )
+                      )
+                    },
+                    onReplayClick = { viewModel.toggleTurnReplay(turn.id) },
+                    onShorterClick = { viewModel.makeAssistantTurnShorter(turn.id) },
+                    onEditResendClick = {
+                      editingUserTurn = turn
+                      editTurnDraft = turn.text
                     },
                     onAttachmentClick = { bitmap ->
                       val allTurnImages =
@@ -520,6 +627,9 @@ fun LiveChatScreen(
                 }
                 if (hasStreamingAssistant) {
                   val isActiveSpokenTurn = activeSpokenTurnId == "streaming_assistant"
+                  val isThinkingPlaceholder =
+                    uiState.isWaitingForFirstToken && uiState.assistantDialogue.isBlank()
+                  val streamingAssistantIdx = uiState.turns.size
                   item(key = "streaming_assistant") {
                     LiveChatTranscriptBubble(
                       turn =
@@ -530,6 +640,7 @@ fun LiveChatScreen(
                         ),
                       overCamera = isCameraActive,
                       isStreaming = true,
+                      isThinking = isThinkingPlaceholder,
                       activeSpokenText = if (isActiveSpokenTurn) uiState.activeSpokenText else "",
                       activeSpokenWordIndex =
                         if (isActiveSpokenTurn) uiState.activeSpokenWordIndex else null,
@@ -537,13 +648,22 @@ fun LiveChatScreen(
                         if (isActiveSpokenTurn) uiState.activeSpokenWordCharRange else null,
                       activeSpokenOffsetHint =
                         if (isActiveSpokenTurn) uiState.activeSpokenOffsetHint else 0,
-                      onActiveHighlightLineBounds = { topY, bottomY ->
-                        highlightScrollRequests.trySend(topY to bottomY)
+                      onRevealLineBoundsProvider = { provider, preferHighlightHeadroom ->
+                        revealScrollRequests.trySend(
+                          LiveChatRevealScrollRequest(
+                            scrollToIndexIfOffscreen = streamingAssistantIdx,
+                            targetTopFraction =
+                              if (preferHighlightHeadroom) HIGHLIGHT_TARGET_TOP_FRACTION
+                              else TRANSCRIBING_TARGET_TOP_FRACTION,
+                            resolveBoundsInRoot = provider,
+                          )
+                        )
                       },
                     )
                   }
                 }
                 if (uiState.liveTranscript.isNotBlank()) {
+                  val liveUserIdx = uiState.turns.size + (if (hasStreamingAssistant) 1 else 0)
                   item(key = "live_user_partial") {
                     LiveChatTranscriptBubble(
                       turn =
@@ -555,6 +675,15 @@ fun LiveChatScreen(
                       overCamera = isCameraActive,
                       isStreaming = true,
                       silenceEndpointStatus = uiState.silenceEndpointStatus,
+                      onRevealLineBoundsProvider = { provider, _ ->
+                        revealScrollRequests.trySend(
+                          LiveChatRevealScrollRequest(
+                            scrollToIndexIfOffscreen = liveUserIdx,
+                            targetTopFraction = TRANSCRIBING_TARGET_TOP_FRACTION,
+                            resolveBoundsInRoot = provider,
+                          )
+                        )
+                      },
                     )
                   }
                 }
@@ -577,11 +706,17 @@ fun LiveChatScreen(
           )
         }
 
-        // Compact ASR language / Auto-detect vs Forced Language pill.
-        LiveChatAsrLanguagePill(
+        // Quick inline control strip: ASR language, turn pause pace, barge-in sensitivity,
+        // TTS voice & speed, and communication audio output route.
+        LiveChatQuickControlsRow(
           uiState = uiState,
           overCamera = isCameraActive,
-          onClick = { showAsrLanguageSheet = true },
+          onOpenAsrLanguageSheet = { showAsrLanguageSheet = true },
+          onSilenceThresholdChange = { viewModel.setSilenceThresholdMs(it) },
+          onBargeInSensitivitySelect = { viewModel.setBargeInSensitivity(it) },
+          onTtsSpeedChange = { viewModel.setTtsSpeed(it) },
+          onTtsVoiceSelect = { viewModel.setTtsVoice(it) },
+          onAudioRouteSelect = { viewModel.setAudioRoutePreference(it) },
         )
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -664,6 +799,881 @@ fun LiveChatScreen(
         onDismissRequest = { viewerImages = emptyList() },
       )
     }
+
+    editingUserTurn?.let { turnToEdit ->
+      AlertDialog(
+        onDismissRequest = { editingUserTurn = null },
+        title = { Text(stringResource(R.string.livechat_edit_turn_dialog_title)) },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = stringResource(R.string.livechat_edit_turn_dialog_hint),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+              value = editTurnDraft,
+              onValueChange = { editTurnDraft = it },
+              singleLine = false,
+              maxLines = 5,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              val clean = editTurnDraft.trim()
+              if (clean.isNotEmpty()) {
+                viewModel.editAndResendTurn(turnToEdit.id, clean)
+              }
+              editingUserTurn = null
+            },
+            enabled = editTurnDraft.isNotBlank(),
+          ) {
+            Text(stringResource(R.string.livechat_edit_turn_resend))
+          }
+        },
+        dismissButton = {
+          TextButton(onClick = { editingUserTurn = null }) {
+            Text(stringResource(R.string.cancel))
+          }
+        },
+      )
+    }
+  }
+}
+
+@Composable
+private fun LiveChatQuickControlsRow(
+  uiState: LiveChatUiState,
+  overCamera: Boolean,
+  onOpenAsrLanguageSheet: () -> Unit,
+  onSilenceThresholdChange: (Long) -> Unit,
+  onBargeInSensitivitySelect: (LiveChatBargeInSensitivity) -> Unit,
+  onTtsSpeedChange: (Float) -> Unit,
+  onTtsVoiceSelect: (String) -> Unit,
+  onAudioRouteSelect: (LiveChatAudioRoutePreference) -> Unit,
+) {
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = 12.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    LiveChatAsrLanguagePill(
+      uiState = uiState,
+      overCamera = overCamera,
+      onClick = onOpenAsrLanguageSheet,
+    )
+    LiveChatSilencePacePill(
+      silenceThresholdMs = uiState.silenceThresholdMs,
+      overCamera = overCamera,
+      onSilenceThresholdChange = onSilenceThresholdChange,
+    )
+    LiveChatBargeInSensitivityPill(
+      sensitivity = uiState.bargeInSensitivity,
+      isDucked = uiState.isTtsDucked,
+      overCamera = overCamera,
+      onSelectSensitivity = onBargeInSensitivitySelect,
+    )
+    LiveChatTtsSpeedPill(
+      ttsSpeed = uiState.ttsSpeed,
+      supportsSpeedControl = uiState.ttsSupportsSpeedControl,
+      overCamera = overCamera,
+      onSpeedChange = onTtsSpeedChange,
+    )
+    if (uiState.availableTtsVoices.isNotEmpty()) {
+      LiveChatTtsVoicePill(
+        voices = uiState.availableTtsVoices,
+        selectedVoiceId = uiState.selectedTtsVoiceId,
+        overCamera = overCamera,
+        onVoiceSelect = onTtsVoiceSelect,
+      )
+    }
+    LiveChatAudioRoutePill(
+      routeState = uiState.audioRouteState,
+      overCamera = overCamera,
+      onRouteSelect = onAudioRouteSelect,
+    )
+  }
+}
+
+@Composable
+private fun LiveChatControlChipSurface(
+  overCamera: Boolean,
+  highlighted: Boolean,
+  onClick: () -> Unit,
+  content: @Composable () -> Unit,
+) {
+  Surface(
+    onClick = onClick,
+    shape = CircleShape,
+    color =
+      when {
+        highlighted -> MaterialTheme.colorScheme.secondaryContainer
+        overCamera -> Color.Black.copy(alpha = 0.60f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+      },
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+          else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+      ),
+    content = content,
+  )
+}
+
+@Composable
+private fun LiveChatSilencePacePill(
+  silenceThresholdMs: Long,
+  overCamera: Boolean,
+  onSilenceThresholdChange: (Long) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val secondsValue = silenceThresholdMs / 1000f
+  val formattedSeconds = formatSecondsLabel(secondsValue)
+  val isCustom = silenceThresholdMs != LiveChatSilenceEndpointDetector.DEFAULT_SILENCE_SUBMIT_DELAY_MS
+  val iconTint =
+    when {
+      isCustom -> MaterialTheme.colorScheme.primary
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+  val textColor =
+    when {
+      isCustom -> MaterialTheme.colorScheme.onSecondaryContainer
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurface
+    }
+
+  Box {
+    LiveChatControlChipSurface(
+      overCamera = overCamera,
+      highlighted = isCustom,
+      onClick = { expanded = true },
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Timer,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+        Text(
+          text = stringResource(R.string.livechat_silence_pace_chip, formattedSeconds),
+          style = MaterialTheme.typography.labelMedium,
+          color = textColor,
+          maxLines = 1,
+        )
+        Icon(
+          imageVector = Icons.Rounded.ExpandMore,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+      }
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.width(280.dp),
+    ) {
+      Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = stringResource(R.string.livechat_silence_pace_title),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+          )
+          Text(
+            text = formattedSeconds,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+        Text(
+          text = stringResource(R.string.livechat_silence_pace_subtitle),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Slider(
+          value = secondsValue.coerceIn(0.2f, 2.0f),
+          onValueChange = { rawSeconds ->
+            val steppedMs = ((rawSeconds * 20f).roundToInt() * 50L)
+            onSilenceThresholdChange(steppedMs)
+          },
+          valueRange = 0.2f..2.0f,
+          steps = 35,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = stringResource(R.string.livechat_silence_pace_fast),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = stringResource(R.string.livechat_silence_pace_patient),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          listOf(400L, 800L, 1_250L, 1_800L).forEach { presetMs ->
+            val selected = silenceThresholdMs == presetMs
+            Surface(
+              onClick = { onSilenceThresholdChange(presetMs) },
+              shape = RoundedCornerShape(10.dp),
+              color =
+                if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHighest,
+              modifier = Modifier.weight(1f),
+            ) {
+              Text(
+                text = formatSecondsLabel(presetMs / 1000f),
+                style = MaterialTheme.typography.labelSmall,
+                color =
+                  if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                  else MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(vertical = 6.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun LiveChatBargeInSensitivityPill(
+  sensitivity: LiveChatBargeInSensitivity,
+  isDucked: Boolean,
+  overCamera: Boolean,
+  onSelectSensitivity: (LiveChatBargeInSensitivity) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val shortLabel =
+    when {
+      isDucked -> stringResource(R.string.livechat_barge_in_ducked_chip)
+      sensitivity == LiveChatBargeInSensitivity.LOW ->
+        stringResource(R.string.livechat_barge_in_low_short)
+      sensitivity == LiveChatBargeInSensitivity.MEDIUM ->
+        stringResource(R.string.livechat_barge_in_medium_short)
+      else -> stringResource(R.string.livechat_barge_in_high_short)
+    }
+  val highlighted = isDucked || sensitivity != LiveChatBargeInSensitivity.MEDIUM
+  val iconTint =
+    when {
+      isDucked -> MaterialTheme.colorScheme.tertiary
+      highlighted -> MaterialTheme.colorScheme.primary
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+  val textColor =
+    when {
+      highlighted -> MaterialTheme.colorScheme.onSecondaryContainer
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurface
+    }
+
+  Box {
+    LiveChatControlChipSurface(
+      overCamera = overCamera,
+      highlighted = highlighted,
+      onClick = { expanded = true },
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.GraphicEq,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+        Text(
+          text =
+            if (isDucked) shortLabel
+            else stringResource(R.string.livechat_barge_in_chip, shortLabel),
+          style = MaterialTheme.typography.labelMedium,
+          color = textColor,
+          maxLines = 1,
+        )
+        Icon(
+          imageVector = Icons.Rounded.ExpandMore,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+      }
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.width(276.dp),
+    ) {
+      Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(
+          text = stringResource(R.string.livechat_barge_in_title),
+          style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = stringResource(R.string.livechat_barge_in_subtitle),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      HorizontalDivider()
+      val options =
+        listOf(
+          Triple(
+            LiveChatBargeInSensitivity.LOW,
+            R.string.livechat_barge_in_low_title,
+            R.string.livechat_barge_in_low_desc,
+          ),
+          Triple(
+            LiveChatBargeInSensitivity.MEDIUM,
+            R.string.livechat_barge_in_medium_title,
+            R.string.livechat_barge_in_medium_desc,
+          ),
+          Triple(
+            LiveChatBargeInSensitivity.HIGH,
+            R.string.livechat_barge_in_high_title,
+            R.string.livechat_barge_in_high_desc,
+          ),
+        )
+      options.forEach { (preset, titleRes, descRes) ->
+        val isSelected = sensitivity == preset
+        DropdownMenuItem(
+          text = {
+            Column {
+              Text(
+                text = stringResource(titleRes),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                  fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                ),
+              )
+              Text(
+                text = stringResource(descRes),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          },
+          trailingIcon = {
+            if (isSelected) {
+              Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+          },
+          onClick = {
+            onSelectSensitivity(preset)
+            expanded = false
+          },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun LiveChatTtsSpeedPill(
+  ttsSpeed: Float,
+  supportsSpeedControl: Boolean,
+  overCamera: Boolean,
+  onSpeedChange: (Float) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val formattedSpeed = formatSpeedLabel(ttsSpeed)
+  val isCustom = abs(ttsSpeed - 1.0f) >= 0.04f
+  val iconTint =
+    when {
+      isCustom -> MaterialTheme.colorScheme.primary
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+  val textColor =
+    when {
+      isCustom -> MaterialTheme.colorScheme.onSecondaryContainer
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurface
+    }
+
+  Box {
+    LiveChatControlChipSurface(
+      overCamera = overCamera,
+      highlighted = isCustom,
+      onClick = { expanded = true },
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Speed,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+        Text(
+          text = stringResource(R.string.livechat_tts_speed_chip, formattedSpeed),
+          style = MaterialTheme.typography.labelMedium,
+          color = textColor,
+          maxLines = 1,
+        )
+        Icon(
+          imageVector = Icons.Rounded.ExpandMore,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+      }
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.width(280.dp),
+    ) {
+      Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = stringResource(R.string.livechat_tts_speed_title),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+          )
+          Text(
+            text = formattedSpeed,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+        if (!supportsSpeedControl) {
+          Text(
+            text = stringResource(R.string.livechat_tts_speed_unsupported_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Slider(
+          value = ttsSpeed.coerceIn(MIN_LIVE_CHAT_TTS_SPEED, MAX_LIVE_CHAT_TTS_SPEED),
+          onValueChange = { onSpeedChange(normalizeLiveChatTtsSpeed(it)) },
+          valueRange = MIN_LIVE_CHAT_TTS_SPEED..MAX_LIVE_CHAT_TTS_SPEED,
+          enabled = supportsSpeedControl,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = "0.2x",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = "1.0x",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            text = "3.0x",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f).forEach { preset ->
+            val selected = abs(ttsSpeed - preset) < 0.04f
+            Surface(
+              onClick = { if (supportsSpeedControl) onSpeedChange(preset) },
+              shape = RoundedCornerShape(10.dp),
+              color =
+                if (selected) MaterialTheme.colorScheme.primaryContainer
+                else MaterialTheme.colorScheme.surfaceContainerHighest,
+              modifier = Modifier.weight(1f),
+            ) {
+              Text(
+                text = formatSpeedLabel(preset),
+                style = MaterialTheme.typography.labelSmall,
+                color =
+                  if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                  else MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(vertical = 6.dp),
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun LiveChatTtsVoicePill(
+  voices: List<TtsVoice>,
+  selectedVoiceId: String,
+  overCamera: Boolean,
+  onVoiceSelect: (String) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val activeVoice = voices.firstOrNull { it.id == selectedVoiceId } ?: voices.firstOrNull()
+  val activeVoiceLabel =
+    activeVoice?.displayName?.ifBlank { stringResource(R.string.tts_feature_voice_auto) }
+      ?: stringResource(R.string.tts_feature_voice_auto)
+  val isCustom = selectedVoiceId.isNotBlank()
+  val iconTint =
+    when {
+      isCustom -> MaterialTheme.colorScheme.primary
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+  val textColor =
+    when {
+      isCustom -> MaterialTheme.colorScheme.onSecondaryContainer
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurface
+    }
+
+  Box {
+    LiveChatControlChipSurface(
+      overCamera = overCamera,
+      highlighted = isCustom,
+      onClick = { expanded = true },
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.RecordVoiceOver,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+        Text(
+          text = stringResource(R.string.livechat_tts_voice_chip, activeVoiceLabel),
+          style = MaterialTheme.typography.labelMedium,
+          color = textColor,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.widthIn(max = 148.dp),
+        )
+        Icon(
+          imageVector = Icons.Rounded.ExpandMore,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+      }
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.widthIn(min = 220.dp, max = 280.dp).heightIn(max = 320.dp),
+    ) {
+      Text(
+        text = stringResource(R.string.livechat_tts_voice_title),
+        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+      )
+      HorizontalDivider()
+      voices.forEach { voice ->
+        val isSelected = voice.id == selectedVoiceId
+        DropdownMenuItem(
+          text = {
+            Column {
+              Text(
+                text = voice.displayName.ifBlank { voice.id },
+                style = MaterialTheme.typography.bodyMedium.copy(
+                  fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              if (voice.locale.isNotBlank() && voice.id.isNotBlank()) {
+                Text(
+                  text = voice.locale,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          },
+          trailingIcon = {
+            if (isSelected) {
+              Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+              )
+            }
+          },
+          onClick = {
+            onVoiceSelect(voice.id)
+            expanded = false
+          },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun LiveChatAudioRoutePill(
+  routeState: com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAudioRouteState,
+  overCamera: Boolean,
+  onRouteSelect: (LiveChatAudioRoutePreference) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  val (routeIcon, defaultLabel) =
+    when (routeState.activeRoute) {
+      LiveChatAudioRoute.BLUETOOTH ->
+        Icons.Rounded.BluetoothAudio to stringResource(R.string.livechat_audio_route_bluetooth)
+      LiveChatAudioRoute.WIRED_HEADSET ->
+        Icons.Rounded.Headset to stringResource(R.string.livechat_audio_route_wired)
+      LiveChatAudioRoute.EARPIECE ->
+        Icons.Rounded.PhoneInTalk to stringResource(R.string.livechat_audio_route_earpiece)
+      LiveChatAudioRoute.SPEAKER ->
+        Icons.AutoMirrored.Rounded.VolumeUp to stringResource(R.string.livechat_audio_route_speaker)
+    }
+  val chipLabel =
+    routeState.activeDeviceName?.takeIf {
+      routeState.activeRoute == LiveChatAudioRoute.BLUETOOTH ||
+        routeState.activeRoute == LiveChatAudioRoute.WIRED_HEADSET
+    } ?: defaultLabel
+  val highlighted = routeState.preference != LiveChatAudioRoutePreference.AUTO
+  val iconTint =
+    when {
+      highlighted -> MaterialTheme.colorScheme.primary
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+  val textColor =
+    when {
+      highlighted -> MaterialTheme.colorScheme.onSecondaryContainer
+      overCamera -> Color.White
+      else -> MaterialTheme.colorScheme.onSurface
+    }
+
+  Box {
+    LiveChatControlChipSurface(
+      overCamera = overCamera,
+      highlighted = highlighted,
+      onClick = { expanded = true },
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+      ) {
+        Icon(
+          imageVector = routeIcon,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+        Text(
+          text = chipLabel,
+          style = MaterialTheme.typography.labelMedium,
+          color = textColor,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.widthIn(max = 132.dp),
+        )
+        Icon(
+          imageVector = Icons.Rounded.ExpandMore,
+          contentDescription = null,
+          tint = iconTint,
+          modifier = Modifier.size(15.dp),
+        )
+      }
+    }
+
+    DropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      modifier = Modifier.width(264.dp),
+    ) {
+      Text(
+        text = stringResource(R.string.livechat_audio_route_title),
+        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+      )
+      HorizontalDivider()
+
+      DropdownMenuItem(
+        text = {
+          Column {
+            Text(stringResource(R.string.livechat_audio_route_auto))
+            Text(
+              text = stringResource(R.string.livechat_audio_route_auto_desc),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        },
+        trailingIcon = {
+          if (routeState.preference == LiveChatAudioRoutePreference.AUTO) {
+            Icon(
+              imageVector = Icons.Rounded.Check,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+        },
+        onClick = {
+          onRouteSelect(LiveChatAudioRoutePreference.AUTO)
+          expanded = false
+        },
+      )
+
+      DropdownMenuItem(
+        text = { Text(stringResource(R.string.livechat_audio_route_speaker)) },
+        leadingIcon = {
+          Icon(imageVector = Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null)
+        },
+        trailingIcon = {
+          if (routeState.preference == LiveChatAudioRoutePreference.SPEAKER) {
+            Icon(
+              imageVector = Icons.Rounded.Check,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+        },
+        onClick = {
+          onRouteSelect(LiveChatAudioRoutePreference.SPEAKER)
+          expanded = false
+        },
+      )
+
+      DropdownMenuItem(
+        text = {
+          Column {
+            Text(stringResource(R.string.livechat_audio_route_bluetooth))
+            if (!routeState.isBluetoothAvailable) {
+              Text(
+                text = stringResource(R.string.livechat_audio_route_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        },
+        leadingIcon = {
+          Icon(imageVector = Icons.Rounded.BluetoothAudio, contentDescription = null)
+        },
+        trailingIcon = {
+          if (routeState.preference == LiveChatAudioRoutePreference.BLUETOOTH) {
+            Icon(
+              imageVector = Icons.Rounded.Check,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+        },
+        enabled = routeState.isBluetoothAvailable,
+        onClick = {
+          onRouteSelect(LiveChatAudioRoutePreference.BLUETOOTH)
+          expanded = false
+        },
+      )
+
+      DropdownMenuItem(
+        text = {
+          Column {
+            Text(stringResource(R.string.livechat_audio_route_earpiece))
+            if (!routeState.isEarpieceAvailable) {
+              Text(
+                text = stringResource(R.string.livechat_audio_route_unavailable),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        },
+        leadingIcon = {
+          Icon(imageVector = Icons.Rounded.PhoneInTalk, contentDescription = null)
+        },
+        trailingIcon = {
+          if (routeState.preference == LiveChatAudioRoutePreference.EARPIECE) {
+            Icon(
+              imageVector = Icons.Rounded.Check,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+        },
+        enabled = routeState.isEarpieceAvailable,
+        onClick = {
+          onRouteSelect(LiveChatAudioRoutePreference.EARPIECE)
+          expanded = false
+        },
+      )
+    }
+  }
+}
+
+private fun formatSecondsLabel(seconds: Float): String {
+  val roundedHundredths = (seconds * 100f).roundToInt()
+  return if (roundedHundredths % 10 == 0) {
+    String.format(Locale.US, "%.1fs", roundedHundredths / 100f)
+  } else {
+    String.format(Locale.US, "%.2fs", roundedHundredths / 100f)
+  }
+}
+
+private fun formatSpeedLabel(speed: Float): String {
+  val roundedHundredths = (speed * 100f).roundToInt()
+  return if (roundedHundredths % 10 == 0) {
+    String.format(Locale.US, "%.1fx", roundedHundredths / 100f)
+  } else {
+    String.format(Locale.US, "%.2fx", roundedHundredths / 100f)
   }
 }
 
@@ -903,12 +1913,18 @@ private fun LiveChatTranscriptBubble(
   turn: LiveChatTurn,
   overCamera: Boolean,
   isStreaming: Boolean = false,
+  isThinking: Boolean = false,
+  isReplaying: Boolean = false,
+  actionsEnabled: Boolean = true,
   silenceEndpointStatus: SilenceEndpointStatus = SilenceEndpointStatus(),
   activeSpokenText: String = "",
   activeSpokenWordIndex: Int? = null,
   activeSpokenWordCharRange: IntRange? = null,
   activeSpokenOffsetHint: Int = 0,
-  onActiveHighlightLineBounds: (Float, Float) -> Unit = { _, _ -> },
+  onRevealLineBoundsProvider: (() -> Pair<Float, Float>?, Boolean) -> Unit = { _, _ -> },
+  onReplayClick: () -> Unit = {},
+  onShorterClick: () -> Unit = {},
+  onEditResendClick: () -> Unit = {},
   onAttachmentClick: (Bitmap) -> Unit = {},
 ) {
   val isUser = turn.isUser
@@ -982,140 +1998,362 @@ private fun LiveChatTranscriptBubble(
             }
           }
           Spacer(modifier = Modifier.height(2.dp))
-          val sentenceHighlightBg =
-            MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.24f else 0.14f)
-          val sentenceFallbackBg =
-            MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.34f else 0.24f)
-          val wordHighlightBg = MaterialTheme.colorScheme.primaryContainer
-          val wordHighlightColor = MaterialTheme.colorScheme.onPrimaryContainer
-          val highlightResult =
-            remember(
-              turn.text,
-              activeSpokenText,
-              activeSpokenWordIndex,
-              activeSpokenWordCharRange,
-              activeSpokenOffsetHint,
-              sentenceHighlightBg,
-              sentenceFallbackBg,
-              wordHighlightBg,
-              wordHighlightColor,
-            ) {
-              if (!isUser && activeSpokenText.isNotBlank()) {
-                LiveChatSpokenHighlightMatcher.buildHighlightedTextWithSpan(
-                  displayText = turn.text,
-                  activeSpokenText = activeSpokenText,
-                  activeWordIndex = activeSpokenWordIndex,
-                  activeWordCharRange = activeSpokenWordCharRange,
-                  searchStartHint = activeSpokenOffsetHint,
-                  sentenceHighlightBg = sentenceHighlightBg,
-                  sentenceFallbackBg = sentenceFallbackBg,
-                  wordHighlightBg = wordHighlightBg,
-                  wordHighlightColor = wordHighlightColor,
-                )
+          if (isThinking) {
+            LiveChatThinkingIndicatorRow(color = contentColor)
+          } else {
+            val sentenceHighlightBg =
+              MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.24f else 0.14f)
+            val sentenceFallbackBg =
+              MaterialTheme.colorScheme.primary.copy(alpha = if (overCamera) 0.34f else 0.24f)
+            val wordHighlightBg = MaterialTheme.colorScheme.primaryContainer
+            val wordHighlightColor = MaterialTheme.colorScheme.onPrimaryContainer
+            val highlightResult =
+              remember(
+                turn.text,
+                activeSpokenText,
+                activeSpokenWordIndex,
+                activeSpokenWordCharRange,
+                activeSpokenOffsetHint,
+                sentenceHighlightBg,
+                sentenceFallbackBg,
+                wordHighlightBg,
+                wordHighlightColor,
+              ) {
+                if (!isUser && activeSpokenText.isNotBlank()) {
+                  LiveChatSpokenHighlightMatcher.buildHighlightedTextWithSpan(
+                    displayText = turn.text,
+                    activeSpokenText = activeSpokenText,
+                    activeWordIndex = activeSpokenWordIndex,
+                    activeWordCharRange = activeSpokenWordCharRange,
+                    searchStartHint = activeSpokenOffsetHint,
+                    sentenceHighlightBg = sentenceHighlightBg,
+                    sentenceFallbackBg = sentenceFallbackBg,
+                    wordHighlightBg = wordHighlightBg,
+                    wordHighlightColor = wordHighlightColor,
+                  )
+                } else {
+                  null
+                }
+              }
+            val displayAnnotated = highlightResult?.annotatedText ?: AnnotatedString(turn.text)
+            var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+            var textCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+            val activeStartOffset =
+              highlightResult?.activeSpan?.let { span ->
+                span.wordRange?.last ?: span.sentenceRange.first
+              }
+            val activeEndOffset =
+              highlightResult?.activeSpan?.let { span ->
+                span.wordRange?.last ?: span.sentenceRange.last
+              }
+            val activeTargetOffset = activeStartOffset
+            val activeLine =
+              activeTargetOffset?.let { offset ->
+                textLayoutResult?.let { layout ->
+                  LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+                    textLength = layout.layoutInput.text.length,
+                    lineCount = layout.lineCount,
+                    targetOffset = offset,
+                    lineForOffset = layout::getLineForOffset,
+                  )
+                }
+              }
+            val streamingTailLine =
+              if (activeLine == null && isStreaming) {
+                textLayoutResult?.let { layout -> (layout.lineCount - 1).coerceAtLeast(0) }
               } else {
                 null
               }
-            }
-          val displayAnnotated = highlightResult?.annotatedText ?: AnnotatedString(turn.text)
-          var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-          var textCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
-          val activeTargetOffset =
-            highlightResult?.activeSpan?.let { span ->
-              span.wordRange?.last ?: span.sentenceRange.first
-            }
-          val activeLine =
-            activeTargetOffset?.let { offset ->
-              textLayoutResult?.let { layout ->
-                LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
-                  textLength = layout.layoutInput.text.length,
-                  lineCount = layout.lineCount,
-                  targetOffset = offset,
-                  lineForOffset = layout::getLineForOffset,
-                )
+            val revealedLine = activeLine ?: streamingTailLine
+            val revealedLineBottomLocalPx =
+              if (revealedLine != null && textLayoutResult != null && revealedLine < textLayoutResult!!.lineCount) {
+                textLayoutResult!!.getLineBottom(revealedLine)
+              } else {
+                0f
               }
-            }
-          val currentTargetOffset by rememberUpdatedState(activeTargetOffset)
-          val currentOnHighlightLineBounds by rememberUpdatedState(onActiveHighlightLineBounds)
+            val currentStartOffset by rememberUpdatedState(activeStartOffset)
+            val currentEndOffset by rememberUpdatedState(activeEndOffset)
+            val currentUseTailLine by rememberUpdatedState(activeLine == null && isStreaming)
+            val currentOnRevealLineBoundsProvider by rememberUpdatedState(onRevealLineBoundsProvider)
 
-          LaunchedEffect(turn.id, activeLine, activeLine != null) {
-            if (activeLine == null) return@LaunchedEffect
-            val targetOffset = currentTargetOffset ?: return@LaunchedEffect
-            val (layout, coords) =
+            LaunchedEffect(turn.id, revealedLine, revealedLineBottomLocalPx, revealedLine != null) {
+              if (revealedLine == null) return@LaunchedEffect
               snapshotFlow { textLayoutResult to textCoordinates }
-                .mapNotNull { (layout, nodeCoords) ->
-                  if (layout != null && nodeCoords != null && nodeCoords.isAttached) {
-                    layout to nodeCoords
-                  } else {
-                    null
+                .first { (layout, nodeCoords) ->
+                  layout != null && nodeCoords != null && nodeCoords.isAttached
+                }
+              val preferHighlightHeadroom = !currentUseTailLine
+              val boundsProvider: () -> Pair<Float, Float>? = {
+                val layout = textLayoutResult
+                val coords = textCoordinates
+                if (layout == null || coords == null || !coords.isAttached || layout.lineCount <= 0) {
+                  null
+                } else {
+                  val startOffset = currentStartOffset
+                  val endOffset = currentEndOffset ?: startOffset
+                  val resolvedStartLine =
+                    if (startOffset != null && !currentUseTailLine) {
+                      LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+                        textLength = layout.layoutInput.text.length,
+                        lineCount = layout.lineCount,
+                        targetOffset = startOffset,
+                        lineForOffset = layout::getLineForOffset,
+                      )
+                    } else {
+                      (layout.lineCount - 1).coerceAtLeast(0)
+                    }
+                  val resolvedEndLine =
+                    if (endOffset != null && !currentUseTailLine) {
+                      LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
+                        textLength = layout.layoutInput.text.length,
+                        lineCount = layout.lineCount,
+                        targetOffset = endOffset,
+                        lineForOffset = layout::getLineForOffset,
+                      )
+                    } else {
+                      resolvedStartLine
+                    }
+                  resolvedStartLine?.let { startIdx ->
+                    val endIdx = (resolvedEndLine ?: startIdx).coerceAtLeast(startIdx)
+                    val topY = coords.positionInRoot().y + layout.getLineTop(startIdx)
+                    val bottomY = coords.positionInRoot().y + layout.getLineBottom(endIdx)
+                    topY to bottomY
                   }
                 }
-                .first()
-            val resolvedLine =
-              LiveChatSpokenHighlightMatcher.resolveSafeLineIndex(
-                textLength = layout.layoutInput.text.length,
-                lineCount = layout.lineCount,
-                targetOffset = targetOffset,
-                lineForOffset = layout::getLineForOffset,
-              ) ?: return@LaunchedEffect
-            val lineTopInRootY = coords.positionInRoot().y + layout.getLineTop(resolvedLine)
-            val lineBottomInRootY = coords.positionInRoot().y + layout.getLineBottom(resolvedLine)
-            currentOnHighlightLineBounds(lineTopInRootY, lineBottomInRootY)
-          }
-
-          val selectionColors =
-            if (isUser && overCamera) {
-              TextSelectionColors(
-                handleColor = Color.White,
-                backgroundColor = Color.White.copy(alpha = 0.35f),
-              )
-            } else {
-              LocalTextSelectionColors.current
-            }
-          val inlineContent =
-            if (isUser && isStreaming) {
-              rememberLiveSpeechInlineContent(
-                status = silenceEndpointStatus,
-                indicatorColor = contentColor,
-                pillBackgroundColor = contentColor.copy(alpha = 0.14f),
-                pillBorderColor = contentColor.copy(alpha = 0.35f),
-              )
-            } else {
-              emptyMap()
-            }
-          val renderedAnnotatedText =
-            if (isUser && isStreaming) {
-              buildLiveRecognizingAnnotatedText(
-                text = turn.text,
-                isStreaming = true,
-                status = silenceEndpointStatus,
-              )
-            } else {
-              displayAnnotated
-            }
-          if (isUser && isStreaming) {
-            Text(
-              text = renderedAnnotatedText,
-              inlineContent = inlineContent,
-              style = MaterialTheme.typography.bodyMedium,
-              color = contentColor,
-              onTextLayout = { textLayoutResult = it },
-              modifier = Modifier.onGloballyPositioned { textCoordinates = it },
-            )
-          } else {
-            CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-              SelectionContainer {
-                Text(
-                  text = displayAnnotated,
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = contentColor,
-                  onTextLayout = { textLayoutResult = it },
-                  modifier = Modifier.onGloballyPositioned { textCoordinates = it },
-                )
               }
+              currentOnRevealLineBoundsProvider(boundsProvider, preferHighlightHeadroom)
+            }
+
+            val selectionColors =
+              if (isUser && overCamera) {
+                TextSelectionColors(
+                  handleColor = Color.White,
+                  backgroundColor = Color.White.copy(alpha = 0.35f),
+                )
+              } else {
+                LocalTextSelectionColors.current
+              }
+            val inlineContent =
+              if (isUser && isStreaming) {
+                rememberLiveSpeechInlineContent(
+                  status = silenceEndpointStatus,
+                  indicatorColor = contentColor,
+                  pillBackgroundColor = contentColor.copy(alpha = 0.14f),
+                  pillBorderColor = contentColor.copy(alpha = 0.35f),
+                )
+              } else {
+                emptyMap()
+              }
+            val renderedAnnotatedText =
+              if (isUser && isStreaming) {
+                buildLiveRecognizingAnnotatedText(
+                  text = turn.text,
+                  isStreaming = true,
+                  status = silenceEndpointStatus,
+                )
+              } else {
+                displayAnnotated
+              }
+            if (isUser && isStreaming) {
+              Text(
+                text = renderedAnnotatedText,
+                inlineContent = inlineContent,
+                style = MaterialTheme.typography.bodyMedium,
+                color = contentColor,
+                onTextLayout = { textLayoutResult = it },
+                modifier = Modifier.onGloballyPositioned { textCoordinates = it },
+              )
+            } else {
+              CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+                SelectionContainer {
+                  Text(
+                    text = displayAnnotated,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor,
+                    onTextLayout = { textLayoutResult = it },
+                    modifier = Modifier.onGloballyPositioned { textCoordinates = it },
+                  )
+                }
+              }
+            }
+
+            if (!isStreaming && turn.text.isNotBlank()) {
+              Spacer(modifier = Modifier.height(6.dp))
+              LiveChatBubbleActionsRow(
+                isUser = isUser,
+                isReplaying = isReplaying,
+                actionsEnabled = actionsEnabled,
+                overCamera = overCamera,
+                contentColor = contentColor,
+                onReplayClick = onReplayClick,
+                onShorterClick = onShorterClick,
+                onEditResendClick = onEditResendClick,
+              )
             }
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun LiveChatThinkingIndicatorRow(color: Color) {
+  val infiniteTransition = rememberInfiniteTransition(label = "livechat_thinking_dots")
+  val dotAlpha0 by
+    infiniteTransition.animateFloat(
+      initialValue = 0.25f,
+      targetValue = 1f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(durationMillis = 600, delayMillis = 0),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "thinking_dot_0",
+    )
+  val dotAlpha1 by
+    infiniteTransition.animateFloat(
+      initialValue = 0.25f,
+      targetValue = 1f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(durationMillis = 600, delayMillis = 150),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "thinking_dot_1",
+    )
+  val dotAlpha2 by
+    infiniteTransition.animateFloat(
+      initialValue = 0.25f,
+      targetValue = 1f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(durationMillis = 600, delayMillis = 300),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "thinking_dot_2",
+    )
+  Row(
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    modifier = Modifier.padding(vertical = 2.dp),
+  ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+      listOf(dotAlpha0, dotAlpha1, dotAlpha2).forEach { alpha ->
+        Box(
+          modifier =
+            Modifier.size(7.dp)
+              .clip(CircleShape)
+              .background(color.copy(alpha = alpha))
+        )
+      }
+    }
+    Text(
+      text = stringResource(R.string.livechat_status_thinking),
+      style = MaterialTheme.typography.bodyMedium,
+      color = color.copy(alpha = 0.82f),
+    )
+  }
+}
+
+@Composable
+private fun LiveChatBubbleActionsRow(
+  isUser: Boolean,
+  isReplaying: Boolean,
+  actionsEnabled: Boolean,
+  overCamera: Boolean,
+  contentColor: Color,
+  onReplayClick: () -> Unit,
+  onShorterClick: () -> Unit,
+  onEditResendClick: () -> Unit,
+) {
+  Row(
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    if (isUser) {
+      LiveChatInlineBubbleActionButton(
+        icon = Icons.Rounded.Edit,
+        label = stringResource(R.string.livechat_action_edit_resend),
+        enabled = actionsEnabled,
+        active = false,
+        overCamera = overCamera,
+        contentColor = contentColor,
+        onClick = onEditResendClick,
+      )
+    } else {
+      LiveChatInlineBubbleActionButton(
+        icon =
+          if (isReplaying) Icons.Rounded.Stop
+          else Icons.AutoMirrored.Rounded.VolumeUp,
+        label =
+          stringResource(
+            if (isReplaying) R.string.livechat_action_stop_replay
+            else R.string.livechat_action_replay
+          ),
+        enabled = true,
+        active = isReplaying,
+        overCamera = overCamera,
+        contentColor = contentColor,
+        onClick = onReplayClick,
+      )
+      LiveChatInlineBubbleActionButton(
+        icon = Icons.AutoMirrored.Rounded.ShortText,
+        label = stringResource(R.string.livechat_action_shorter),
+        enabled = actionsEnabled,
+        active = false,
+        overCamera = overCamera,
+        contentColor = contentColor,
+        onClick = onShorterClick,
+      )
+    }
+  }
+}
+
+@Composable
+private fun LiveChatInlineBubbleActionButton(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  label: String,
+  enabled: Boolean,
+  active: Boolean,
+  overCamera: Boolean,
+  contentColor: Color,
+  onClick: () -> Unit,
+) {
+  val bgColor =
+    when {
+      active -> MaterialTheme.colorScheme.primaryContainer
+      overCamera -> Color.White.copy(alpha = 0.14f)
+      else -> contentColor.copy(alpha = 0.08f)
+    }
+  val fgColor =
+    when {
+      active -> MaterialTheme.colorScheme.onPrimaryContainer
+      !enabled -> contentColor.copy(alpha = 0.38f)
+      else -> contentColor.copy(alpha = 0.85f)
+    }
+  Surface(
+    onClick = { if (enabled) onClick() },
+    enabled = enabled,
+    shape = RoundedCornerShape(999.dp),
+    color = bgColor,
+  ) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = fgColor,
+        modifier = Modifier.size(13.dp),
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        color = fgColor,
+      )
     }
   }
 }

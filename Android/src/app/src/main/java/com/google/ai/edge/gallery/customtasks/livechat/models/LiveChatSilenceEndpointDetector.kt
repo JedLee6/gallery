@@ -43,7 +43,7 @@ data class SilenceEndpointStatus(
  * an end-of-turn signal.
  */
 internal class LiveChatSilenceEndpointDetector(
-  private val silenceThresholdMs: Long = DEFAULT_SILENCE_SUBMIT_DELAY_MS,
+  silenceThresholdMs: Long = DEFAULT_SILENCE_SUBMIT_DELAY_MS,
   private val minVoiceAmplitudeThreshold: Float = DEFAULT_MIN_VOICE_AMPLITUDE_THRESHOLD,
   private val noiseFloorMargin: Float = DEFAULT_NOISE_FLOOR_MARGIN,
   private val sustainedVoiceFramesRequired: Int = DEFAULT_SUSTAINED_VOICE_FRAMES_REQUIRED,
@@ -52,6 +52,7 @@ internal class LiveChatSilenceEndpointDetector(
   private val recognizingToCountdownGraceMs: Long = DEFAULT_RECOGNIZING_TO_COUNTDOWN_GRACE_MS,
 ) {
   private val lock = Any()
+  private var silenceThresholdMs: Long = clampThresholdMs(silenceThresholdMs)
   private var lastNormalizedTranscript: String = ""
   private var lastTranscriptChangeMs: Long = 0L
   private var lastSpeechActivityMs: Long = 0L
@@ -139,6 +140,16 @@ internal class LiveChatSilenceEndpointDetector(
     }
   }
 
+  /** Updates the silence cutoff delay (clamped to `[MIN_SILENCE_SUBMIT_DELAY_MS, MAX_SILENCE_SUBMIT_DELAY_MS]`). */
+  fun setSilenceThresholdMs(newThresholdMs: Long) {
+    synchronized(lock) {
+      silenceThresholdMs = clampThresholdMs(newThresholdMs)
+    }
+  }
+
+  /** Returns the currently configured silence cutoff delay in milliseconds. */
+  fun currentSilenceThresholdMs(): Long = synchronized(lock) { silenceThresholdMs }
+
   /** Milliseconds remaining until [silenceThresholdMs] has elapsed without speech activity. */
   fun remainingDelayMs(nowMs: Long): Long {
     synchronized(lock) {
@@ -210,8 +221,13 @@ internal class LiveChatSilenceEndpointDetector(
     text.trim().replace(WHITESPACE_REGEX, " ")
 
   companion object {
+    const val MIN_SILENCE_SUBMIT_DELAY_MS = 200L
+    const val MAX_SILENCE_SUBMIT_DELAY_MS = 2_000L
     const val DEFAULT_SILENCE_SUBMIT_DELAY_MS = 1_250L
     const val DEFAULT_RECOGNIZING_TO_COUNTDOWN_GRACE_MS = 180L
+
+    fun clampThresholdMs(thresholdMs: Long): Long =
+      thresholdMs.coerceIn(MIN_SILENCE_SUBMIT_DELAY_MS, MAX_SILENCE_SUBMIT_DELAY_MS)
     const val DEFAULT_MIN_VOICE_AMPLITUDE_THRESHOLD = 0.18f
     const val DEFAULT_NOISE_FLOOR_MARGIN = 0.10f
     const val DEFAULT_SUSTAINED_VOICE_FRAMES_REQUIRED = 2

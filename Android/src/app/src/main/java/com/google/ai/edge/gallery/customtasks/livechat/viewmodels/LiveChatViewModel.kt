@@ -26,6 +26,8 @@ import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livechat.models.DEFAULT_LIVE_CHAT_SYSTEM_PROMPT
 import com.google.ai.edge.gallery.customtasks.livechat.models.LIVE_CHAT_GREETING_RES_IDS
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAcousticBargeInDetector
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAudioRoutePreference
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatBargeInSensitivity
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatGreetingPicker
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatLanguageFormatter
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatPcmClipBuffer
@@ -39,6 +41,7 @@ import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatTurn
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatUiState
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVisionAttachmentSource
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVoiceClipRecorder
+import com.google.ai.edge.gallery.customtasks.livechat.models.normalizeLiveChatTtsSpeed
 import com.google.ai.edge.gallery.customtasks.livechat.models.withMicMuted
 import com.google.ai.edge.gallery.customtasks.livechat.models.withMicUnmuted
 import com.google.ai.edge.gallery.customtasks.livechat.services.LIVE_TTS_SAMPLE_RATE_HZ
@@ -55,11 +58,13 @@ import com.google.ai.edge.gallery.customtasks.livechat.services.prepareAsrEngine
 import com.google.ai.edge.gallery.customtasks.livechat.services.prepareTtsEngine
 import com.google.ai.edge.gallery.customtasks.livechat.services.prepareTtsEngineIfEvicted
 import com.google.ai.edge.gallery.customtasks.livechat.services.releaseTtsAudioAfterStop
+import com.google.ai.edge.gallery.customtasks.livechat.services.replayActiveTurnAudioOrSpeech
 import com.google.ai.edge.gallery.customtasks.livechat.services.replayHistoryTurnSpeech
 import com.google.ai.edge.gallery.customtasks.livechat.services.resetAsrSegmentAfterEchoIfIdle
 import com.google.ai.edge.gallery.customtasks.livechat.services.scheduleSilenceAutoSubmit
 import com.google.ai.edge.gallery.customtasks.livechat.services.startContinuousAsrListening
 import com.google.ai.edge.gallery.customtasks.livechat.services.startStreamingTts
+import com.google.ai.edge.gallery.customtasks.livechat.services.stopActiveTurnReplay
 import com.google.ai.edge.gallery.customtasks.livechat.services.stopAsrForTurnSubmission
 import com.google.ai.edge.gallery.customtasks.livechat.services.stopHistorySpeechReplay
 import com.google.ai.edge.gallery.customtasks.livechat.services.stopTtsPlayback
@@ -71,6 +76,7 @@ import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.ChatSessionRepository
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.SpeechEngineKind
+import com.google.ai.edge.gallery.data.TtsVoice
 import com.google.ai.edge.gallery.data.supplementary.SpeechSelectionUseCase
 import com.google.ai.edge.gallery.di.ApplicationScope
 import com.google.ai.edge.gallery.di.DefaultDispatcher
@@ -87,6 +93,8 @@ import com.google.ai.edge.gallery.services.asr.AsrService
 import com.google.ai.edge.gallery.services.asr.AsrServiceProvider
 import com.google.ai.edge.gallery.services.asr.AsrSettingsRepository
 import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
+import com.google.ai.edge.gallery.services.tts.TtsModelIdentifier
+import com.google.ai.edge.gallery.services.tts.TtsOutput
 import com.google.ai.edge.gallery.services.tts.TtsServiceProvider
 import com.google.ai.edge.gallery.services.tts.TtsSettingsRepository
 import com.google.ai.edge.gallery.services.tts.TtsTextNormalizer
@@ -95,6 +103,7 @@ import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
 import com.google.mlkit.nl.languageid.LanguageIdentifier
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -125,6 +134,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TAG = "AGLiveChatViewModel"
+internal const val BARGE_IN_DUCK_CONFIRM_WINDOW_MS = 400L
+internal const val BARGE_IN_DUCK_VOLUME_GAIN = 0.2f
 private const val CAMERA_FRAME_WAIT_TIMEOUT_MS = 800L
 private const val MAX_RETAINED_TURN_THUMBNAILS = 12
 
@@ -151,7 +162,13 @@ constructor(
 
   internal val _uiState =
     MutableStateFlow(
-      LiveChatUiState(isHardwareAecSupported = audioSessionController.isHardwareAecSupported)
+      LiveChatUiState(
+        isHardwareAecSupported = audioSessionController.isHardwareAecSupported,
+        silenceThresholdMs = preferencesStore.getSilenceThresholdMs(),
+        bargeInSensitivity = preferencesStore.getBargeInSensitivity(),
+        ttsSpeed = preferencesStore.getTtsSpeed(),
+        audioRouteState = audioSessionController.audioRouteState.value,
+      )
     )
   val uiState: StateFlow<LiveChatUiState> = _uiState.asStateFlow()
 
@@ -204,8 +221,11 @@ constructor(
   internal var asrAmplitudeJob: Job? = null
   internal var silenceSubmitJob: Job? = null
   internal var postTtsEchoResetJob: Job? = null
-  internal val silenceEndpointDetector = LiveChatSilenceEndpointDetector()
-  internal val acousticBargeInDetector = LiveChatAcousticBargeInDetector()
+  internal var bargeInDuckJob: Job? = null
+  internal val silenceEndpointDetector =
+    LiveChatSilenceEndpointDetector(silenceThresholdMs = preferencesStore.getSilenceThresholdMs())
+  internal val acousticBargeInDetector =
+    LiveChatAcousticBargeInDetector(initialSensitivity = preferencesStore.getBargeInSensitivity())
   internal val voiceClipRecorder = LiveChatVoiceClipRecorder()
   internal val ttsPcmClipBuffer = LiveChatPcmClipBuffer()
   internal val pendingTurnAudioById = ConcurrentHashMap<String, Pair<String, Int>>()
@@ -217,6 +237,8 @@ constructor(
   @Volatile internal var confirmedAsrTranscript: String = ""
   @Volatile internal var latestRawAsrTranscript: String = ""
   @Volatile internal var ignoredEchoPrefix: String = ""
+  @Volatile internal var latestDetectedAsrLanguageCode: String? = null
+  @Volatile internal var lastSubmittedAsrDetectedLanguageCode: String? = null
 
   internal var ttsPlaybackJob: Job? = null
   internal var ttsStopJob: Job? = null
@@ -229,7 +251,7 @@ constructor(
   internal val recentSpokenTtsBuilder = StringBuilder()
   internal val languageIdentifierLazy: Lazy<LanguageIdentifier> = lazy {
     LanguageIdentification.getClient(
-      LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.5f).build()
+      LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.15f).build()
     )
   }
 
@@ -241,6 +263,8 @@ constructor(
   @Volatile private var isAppInForegroundInternal: Boolean = true
 
   init {
+    pcmAudioPlayer.setPlaybackSpeed(preferencesStore.getTtsSpeed())
+    audioSessionController.setAudioRoutePreference(preferencesStore.getAudioRoutePreference())
     screenShareController.setAppInForeground(true)
     screenShareController.registerCallbacks(
       onToggleMic = { toggleMicActive() },
@@ -321,8 +345,109 @@ constructor(
           Triple(modelId, voice, lang)
         }
         .distinctUntilChanged()
-        .collect { prepareTtsEngine() }
+        .collect {
+          syncTtsControlsMetadata()
+          prepareTtsEngine()
+        }
     }
+    viewModelScope.launch {
+      audioSessionController.audioRouteState.collect { routeState ->
+        _uiState.update { it.copy(audioRouteState = routeState) }
+      }
+    }
+    syncTtsControlsMetadata()
+  }
+
+  private fun syncTtsControlsMetadata() {
+    val rawEngineId = ttsSettingsRepository.selectedTtsModelID.value.ifEmpty { TtsModelIdentifier.ANDROID_NATIVE }
+    val effectiveEngineId =
+      if (TtsModelIdentifier.isSystemEngine(rawEngineId)) TtsModelIdentifier.ANDROID_NATIVE
+      else rawEngineId
+    val matchingModel = speechSelectionUseCase.ttsModelFor(effectiveEngineId)
+    val service = ttsServiceProvider.serviceOrNull(forModelId = effectiveEngineId)
+    val selectedLang =
+      ttsSettingsRepository.selectedLanguageCode.value.ifBlank { Locale.getDefault().toLanguageTag() }
+    val rawVoices =
+      ttsSettingsRepository
+        .getAvailableVoicesForEngine(effectiveEngineId, listOfNotNull(matchingModel))
+        .filter { it.id != TtsSettingsRepository.DEFAULT_SYSTEM_VOICE && it.id.isNotBlank() }
+    val filteredVoices = ttsSettingsRepository.filterVoicesForLanguage(rawVoices, selectedLang)
+    val orderedVoices =
+      if (filteredVoices.isNotEmpty()) {
+        filteredVoices + rawVoices.filter { v -> filteredVoices.none { it.id == v.id } }
+      } else {
+        rawVoices
+      }
+    val autoVoice =
+      TtsVoice(
+        id = "",
+        displayName = preferencesStore.getString(R.string.tts_feature_voice_auto),
+        locale = selectedLang,
+      )
+    val savedVoice = ttsSettingsRepository.selectedTtsVoice.value
+    val resolvedVoiceId =
+      if (savedVoice == TtsSettingsRepository.DEFAULT_SYSTEM_VOICE || savedVoice.isBlank()) {
+        ""
+      } else if (orderedVoices.any { it.id == savedVoice }) {
+        savedVoice
+      } else {
+        savedVoice
+      }
+    val supportsSpeed = service?.supportsSpeedControl != false
+    _uiState.update {
+      it.copy(
+        availableTtsVoices = listOf(autoVoice) + orderedVoices,
+        selectedTtsVoiceId = resolvedVoiceId,
+        ttsSupportsSpeedControl = supportsSpeed,
+      )
+    }
+  }
+
+  fun setSilenceThresholdMs(thresholdMs: Long) {
+    val clamped = LiveChatSilenceEndpointDetector.clampThresholdMs(thresholdMs)
+    preferencesStore.saveSilenceThresholdMs(clamped)
+    silenceEndpointDetector.setSilenceThresholdMs(clamped)
+    val nowMs = android.os.SystemClock.elapsedRealtime()
+    val state = _uiState.value
+    val nextStatus =
+      if (state.liveTranscript.isNotBlank()) {
+        silenceEndpointDetector.status(
+          hasPendingTranscript = true,
+          isFinalizingAsr = isStoppingAsr,
+          nowMs = nowMs,
+        )
+      } else {
+        state.silenceEndpointStatus.copy(totalMs = clamped)
+      }
+    _uiState.update {
+      it.copy(silenceThresholdMs = clamped, silenceEndpointStatus = nextStatus)
+    }
+  }
+
+  fun setBargeInSensitivity(sensitivity: LiveChatBargeInSensitivity) {
+    preferencesStore.saveBargeInSensitivity(sensitivity)
+    acousticBargeInDetector.setSensitivity(sensitivity)
+    _uiState.update { it.copy(bargeInSensitivity = sensitivity) }
+  }
+
+  fun setTtsSpeed(speed: Float) {
+    val normalized = normalizeLiveChatTtsSpeed(speed)
+    preferencesStore.saveTtsSpeed(normalized)
+    pcmAudioPlayer.setPlaybackSpeed(normalized)
+    _uiState.update { it.copy(ttsSpeed = normalized) }
+  }
+
+  fun setTtsVoice(voiceId: String) {
+    val nextPref =
+      if (voiceId.isBlank()) TtsSettingsRepository.DEFAULT_SYSTEM_VOICE else voiceId
+    ttsSettingsRepository.setSelectedTtsVoice(nextPref)
+    _uiState.update { it.copy(selectedTtsVoiceId = voiceId) }
+  }
+
+  fun setAudioRoutePreference(preference: LiveChatAudioRoutePreference) {
+    preferencesStore.saveAudioRoutePreference(preference)
+    audioSessionController.setAudioRoutePreference(preference)
+    _uiState.update { it.copy(audioRouteState = audioSessionController.audioRouteState.value) }
   }
 
   fun setAsrLanguageCode(languageCode: String) {
@@ -687,6 +812,7 @@ constructor(
 
   /** Interrupts AI generation + TTS playback and keeps ASR listening seamlessly. */
   internal fun onUserBargeInDetected(newlySpokenText: String) {
+    restoreTtsVolumeFromDuck()
     acousticBargeInDetector.reset()
     cancelActiveInferenceAndTts(markInterrupted = true)
     val nowMs = android.os.SystemClock.elapsedRealtime()
@@ -710,16 +836,42 @@ constructor(
   }
 
   /**
-   * Interrupts loud AI TTS playback on sustained post-AEC user vocal energy even before ASR emits
-   * recognized words, clearing the speaker so ASR can transcribe the user cleanly.
+   * Briefly ducks TTS volume (~400 ms) on an acoustic energy spike so genuine user speech can be
+   * confirmed by ASR, rather than letting coughs or background clinks abort long replies.
    */
   internal fun onAcousticBargeInDetected() {
-    acousticBargeInDetector.reset()
-    cancelActiveInferenceAndTts(markInterrupted = true)
-    _uiState.update {
-      it.copy(
-        phase = if (it.isLiveSessionActive) LiveChatPhase.LISTENING else LiveChatPhase.PAUSED
-      )
+    if (!_uiState.value.isSpeakingTts) {
+      acousticBargeInDetector.reset()
+      return
+    }
+    if (bargeInDuckJob?.isActive == true) return
+    val epochSnapshot = ttsPlaybackEpoch.get()
+    val asrEpochSnapshot = asrSessionEpoch.get()
+    pcmAudioPlayer.setVolumeGain(BARGE_IN_DUCK_VOLUME_GAIN)
+    _uiState.update { it.copy(isTtsDucked = true) }
+    bargeInDuckJob =
+      viewModelScope.launch {
+        delay(BARGE_IN_DUCK_CONFIRM_WINDOW_MS)
+        if (
+          ttsPlaybackEpoch.get() == epochSnapshot &&
+            _uiState.value.isSpeakingTts &&
+            asrSessionEpoch.get() == asrEpochSnapshot
+        ) {
+          pcmAudioPlayer.setVolumeGain(1.0f)
+          _uiState.update { it.copy(isTtsDucked = false) }
+          acousticBargeInDetector.rearmAfterFalseTrigger(
+            nowMs = android.os.SystemClock.elapsedRealtime()
+          )
+        }
+      }
+  }
+
+  internal fun restoreTtsVolumeFromDuck() {
+    bargeInDuckJob?.cancel()
+    bargeInDuckJob = null
+    pcmAudioPlayer.setVolumeGain(1.0f)
+    if (_uiState.value.isTtsDucked) {
+      _uiState.update { it.copy(isTtsDucked = false) }
     }
   }
 
@@ -741,6 +893,7 @@ constructor(
 
   private fun cancelActiveInferenceAndTts(markInterrupted: Boolean) {
     sessionEpoch.incrementAndGet()
+    restoreTtsVolumeFromDuck()
     val wasRunningInference = _uiState.value.isRunningInference
     activeInferenceJob?.cancel()
     activeInferenceJob = null
@@ -819,6 +972,10 @@ constructor(
     val preStopAttachment = captureVisualAttachment()
     stopAsrForTurnSubmission { spokenText, spokenAudioPcm16 ->
       val trimmed = spokenText.trim()
+      val detectedTurnLang =
+        lastSubmittedAsrDetectedLanguageCode
+          ?: _uiState.value.asrLanguageCode.takeUnless { AsrDefaults.isAutoDetectLanguageCode(it) }
+      lastSubmittedAsrDetectedLanguageCode = null
       if (trimmed.isNotEmpty()) {
         val finalAttachment =
           when {
@@ -835,6 +992,7 @@ constructor(
           visionSource = finalAttachment?.second ?: LiveChatVisionAttachmentSource.NONE,
           userAudioPcm16 = spokenAudioPcm16,
           userAudioSampleRateHz = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
+          turnAsrLanguageHint = detectedTurnLang,
         )
       } else if (_uiState.value.isLiveSessionActive) {
         _uiState.update { it.copy(phase = LiveChatPhase.LISTENING) }
@@ -855,12 +1013,113 @@ constructor(
     if (_uiState.value.isRunningInference || _uiState.value.isSpeakingTts) {
       cancelActiveInferenceAndTts(markInterrupted = true)
     }
+    val forcedOrRecentLang =
+      _uiState.value.asrLanguageCode.takeUnless { AsrDefaults.isAutoDetectLanguageCode(it) }
+        ?: _uiState.value.asrDetectedLanguageCode
     runLiveTurn(
       model = model,
       userText = text,
       capturedBitmap = capturedAttachment?.first,
       visionSource = capturedAttachment?.second ?: LiveChatVisionAttachmentSource.NONE,
+      turnAsrLanguageHint = forcedOrRecentLang,
     )
+  }
+
+  /** Replays an active assistant or user turn aloud (uses recorded PCM clip when available). */
+  fun toggleTurnReplay(turnId: String) {
+    replayActiveTurnAudioOrSpeech(turnId)
+  }
+
+  /** Stops any in-flight inline turn audio replay. */
+  fun stopTurnReplay() {
+    stopActiveTurnReplay()
+  }
+
+  /** Replaces a misheard user turn with [editedText] and regenerates from that point forward. */
+  fun editAndResendTurn(turnId: String, editedText: String) {
+    val cleanEdit = editedText.trim()
+    val model = latestKnownModel ?: return
+    if (cleanEdit.isEmpty()) return
+    val currentTurns = _uiState.value.turns
+    val editIndex = currentTurns.indexOfFirst { it.id == turnId && it.isUser }
+    if (editIndex < 0) return
+    val originalTurn = currentTurns[editIndex]
+    val preservedBitmap = originalTurn.attachedImage?.takeUnless { it.isRecycled }
+    val preservedSource =
+      if (preservedBitmap != null) originalTurn.visionSource else LiveChatVisionAttachmentSource.NONE
+
+    if (isAsrRecordingOrPending) {
+      cancelAsrListening()
+    }
+    cancelActiveInferenceAndTts(markInterrupted = false)
+    isConversationInitialized = false
+    val retainedTurns = currentTurns.take(editIndex)
+    _uiState.update { it.copy(turns = retainedTurns, assistantDialogue = "", errorMessage = null) }
+    val langHint =
+      _uiState.value.asrLanguageCode.takeUnless { AsrDefaults.isAutoDetectLanguageCode(it) }
+        ?: _uiState.value.asrDetectedLanguageCode
+    runLiveTurn(
+      model = model,
+      userText = cleanEdit,
+      capturedBitmap = preservedBitmap,
+      visionSource = preservedSource,
+      turnAsrLanguageHint = langHint,
+    )
+  }
+
+  /** Regenerates [assistantTurnId] in-place as a shorter, more concise spoken response. */
+  fun makeAssistantTurnShorter(assistantTurnId: String) {
+    val model = latestKnownModel ?: return
+    if (_uiState.value.isRunningInference) return
+    val currentTurns = _uiState.value.turns
+    val assistantIndex = currentTurns.indexOfFirst { it.id == assistantTurnId && !it.isUser }
+    if (assistantIndex < 0) return
+    val targetAssistantTurn = currentTurns[assistantIndex]
+
+    var precedingUserIndex = -1
+    for (i in assistantIndex - 1 downTo 0) {
+      if (currentTurns[i].isUser) {
+        precedingUserIndex = i
+        break
+      }
+    }
+
+    if (isAsrRecordingOrPending) {
+      cancelAsrListening()
+    }
+    cancelActiveInferenceAndTts(markInterrupted = false)
+    isConversationInitialized = false
+    val retainedTurns = currentTurns.take(assistantIndex)
+    _uiState.update { it.copy(turns = retainedTurns, assistantDialogue = "", errorMessage = null) }
+
+    val langHint =
+      _uiState.value.asrLanguageCode.takeUnless { AsrDefaults.isAutoDetectLanguageCode(it) }
+        ?: _uiState.value.asrDetectedLanguageCode
+    if (precedingUserIndex >= 0) {
+      val userTurn = currentTurns[precedingUserIndex]
+      val concisePrompt =
+        "${userTurn.text}\n\nPrevious answer: \"${targetAssistantTurn.text}\"\n\n" +
+          "(Please rewrite your response to be much shorter and more concise — 1 to 2 short spoken sentences.)"
+      runLiveTurn(
+        model = model,
+        userText = userTurn.text,
+        capturedBitmap = userTurn.attachedImage?.takeUnless { it.isRecycled },
+        visionSource = userTurn.visionSource,
+        turnAsrLanguageHint = langHint,
+        llmInputText = concisePrompt,
+        appendUserTurn = false,
+      )
+    } else {
+      val concisePrompt =
+        "Please express the following much more concisely in one short, natural spoken sentence:\n\n\"${targetAssistantTurn.text}\""
+      runLiveTurn(
+        model = model,
+        userText = targetAssistantTurn.text,
+        turnAsrLanguageHint = langHint,
+        llmInputText = concisePrompt,
+        appendUserTurn = false,
+      )
+    }
   }
 
   internal fun runLiveTurn(
@@ -870,6 +1129,9 @@ constructor(
     visionSource: LiveChatVisionAttachmentSource = LiveChatVisionAttachmentSource.NONE,
     userAudioPcm16: ByteArray? = null,
     userAudioSampleRateHz: Int = LiveChatVoiceClipRecorder.LIVE_USER_ASR_SAMPLE_RATE_HZ,
+    turnAsrLanguageHint: String? = null,
+    llmInputText: String = userText,
+    appendUserTurn: Boolean = true,
   ) {
     latestKnownModel = model
     val turnEpoch = sessionEpoch.incrementAndGet()
@@ -894,44 +1156,55 @@ constructor(
         null
       }
     val turnThumbnail =
-      initialCapturedFrame?.let { createTurnThumbnail(it) }
+      if (appendUserTurn) initialCapturedFrame?.let { createTurnThumbnail(it) } else null
     val userTurnId = UUID.randomUUID().toString()
     val assistantTurnId = UUID.randomUUID().toString()
     activeRunAssistantTurnId = assistantTurnId
     val userTurn =
-      LiveChatTurn(
-        id = userTurnId,
-        isUser = true,
-        text = userText,
-        attachedImage = turnThumbnail,
-        visionSource = if (turnThumbnail != null) initialSource else LiveChatVisionAttachmentSource.NONE,
-      )
-    val previousTurns = _uiState.value.turns
+      if (appendUserTurn) {
+        LiveChatTurn(
+          id = userTurnId,
+          isUser = true,
+          text = userText,
+          attachedImage = turnThumbnail,
+          visionSource = if (turnThumbnail != null) initialSource else LiveChatVisionAttachmentSource.NONE,
+        )
+      } else {
+        null
+      }
+    val stateTurns = _uiState.value.turns
+    val previousTurns =
+      if (!appendUserTurn && stateTurns.lastOrNull()?.isUser == true) {
+        stateTurns.dropLast(1)
+      } else {
+        stateTurns
+      }
 
     _uiState.update { state ->
-      val appendedTurns = trimOldTurnThumbnails(state.turns + userTurn)
+      val updatedTurns =
+        if (userTurn != null) trimOldTurnThumbnails(state.turns + userTurn) else state.turns
       state.copy(
         phase = LiveChatPhase.THINKING,
         isRunningInference = true,
         isWaitingForFirstToken = true,
         assistantDialogue = "",
-        turns = appendedTurns,
+        turns = updatedTurns,
         errorMessage = null,
       )
     }
     onRunningStateChangedCallback(true)
 
-    if (userAudioPcm16 != null && userAudioPcm16.size >= 2) {
+    if (appendUserTurn && userAudioPcm16 != null && userAudioPcm16.size >= 2) {
       persistTurnAudioAndSave(
         sessionId = turnSessionId,
         turnId = userTurnId,
         pcmBytes = userAudioPcm16,
         sampleRateHz = userAudioSampleRateHz,
       )
-    } else {
+    } else if (appendUserTurn) {
       saveCurrentLiveSession()
     }
-    if (turnThumbnail != null) {
+    if (appendUserTurn && turnThumbnail != null) {
       persistTurnImageAndSave(
         sessionId = turnSessionId,
         turnId = userTurnId,
@@ -940,7 +1213,11 @@ constructor(
       )
     }
 
-    startStreamingTts(captureSessionId = turnSessionId, captureTurnId = assistantTurnId)
+    startStreamingTts(
+      captureSessionId = turnSessionId,
+      captureTurnId = assistantTurnId,
+      turnAsrLanguageHint = turnAsrLanguageHint,
+    )
 
     // Restart echo-cancelled ASR listening immediately so the user can interrupt even while the AI
     // is thinking or speaking.
@@ -969,7 +1246,7 @@ constructor(
                       _uiState.update { it.copy(lastScreenCapturedAtMs = System.currentTimeMillis()) }
                       prepareScreenShareBitmap(raw)
                     }
-                if (frame != null && turnThumbnail == null) {
+                if (frame != null && appendUserTurn && turnThumbnail == null) {
                   attachTurnImageIfMissing(
                     turnId = userTurnId,
                     bitmap = frame,
@@ -981,7 +1258,7 @@ constructor(
               LiveChatVisionAttachmentSource.CAMERA -> {
                 val rawCameraFrame =
                   initialCapturedFrame?.takeUnless { it.isRecycled } ?: awaitCameraSnapshotBitmap()
-                if (rawCameraFrame != null && turnThumbnail == null) {
+                if (rawCameraFrame != null && appendUserTurn && turnThumbnail == null) {
                   attachTurnImageIfMissing(
                     turnId = userTurnId,
                     bitmap = rawCameraFrame,
@@ -1020,9 +1297,9 @@ constructor(
 
         val promptInput =
           if (needsReset && previousTurns.isNotEmpty()) {
-            buildReplayPrompt(previousTurns.takeLast(6), userText)
+            buildReplayPrompt(previousTurns.takeLast(6), llmInputText)
           } else {
-            userText
+            llmInputText
           }
 
         val fullReplyBuilder = StringBuilder()
@@ -1384,6 +1661,7 @@ constructor(
 
   override fun onCleared() {
     super.onCleared()
+    restoreTtsVolumeFromDuck()
     screenShareController.unregisterCallbacks()
     if (_uiState.value.isScreenShareEnabled) {
       screenShareController.stopScreenShare()

@@ -18,14 +18,24 @@ package com.google.ai.edge.gallery.customtasks.livechat.services
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAudioRoute
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAudioRoutePreference
+import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatAudioRouteState
 import com.google.ai.edge.gallery.services.asr.LiveChatEchoCancellationBridge
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 private const val TAG = "AGLiveChatAudioSession"
 
@@ -37,11 +47,17 @@ interface LiveChatAudioSessionController {
   /** Whether hardware [AcousticEchoCanceler] is available on this device. */
   val isHardwareAecSupported: Boolean
 
+  /** Observable snapshot of the current output route and available devices. */
+  val audioRouteState: StateFlow<LiveChatAudioRouteState>
+
   /** Enters communication audio mode, requests speech audio focus, and routes output cleanly. */
   fun activate()
 
   /** Refreshes the active communication output route (e.g. speakerphone vs connected headset). */
   fun updateAudioRoute()
+
+  /** Applies an explicit [LiveChatAudioRoutePreference] (auto, speaker, bluetooth, or earpiece). */
+  fun setAudioRoutePreference(preference: LiveChatAudioRoutePreference)
 
   /** Restores the system audio mode, clears communication routing, and abandons audio focus. */
   fun deactivate()
@@ -49,11 +65,26 @@ interface LiveChatAudioSessionController {
 
 /** No-op [LiveChatAudioSessionController] for JVM unit tests. */
 internal object NoOpLiveChatAudioSessionController : LiveChatAudioSessionController {
+  private val _audioRouteState = MutableStateFlow(LiveChatAudioRouteState())
+
   override val isHardwareAecSupported: Boolean = true
+
+  override val audioRouteState: StateFlow<LiveChatAudioRouteState> = _audioRouteState.asStateFlow()
 
   override fun activate() {}
 
   override fun updateAudioRoute() {}
+
+  override fun setAudioRoutePreference(preference: LiveChatAudioRoutePreference) {
+    val active =
+      when (preference) {
+        LiveChatAudioRoutePreference.BLUETOOTH -> LiveChatAudioRoute.BLUETOOTH
+        LiveChatAudioRoutePreference.EARPIECE -> LiveChatAudioRoute.EARPIECE
+        LiveChatAudioRoutePreference.AUTO,
+        LiveChatAudioRoutePreference.SPEAKER -> LiveChatAudioRoute.SPEAKER
+      }
+    _audioRouteState.value = _audioRouteState.value.copy(activeRoute = active, preference = preference)
+  }
 
   override fun deactivate() {}
 }
@@ -65,7 +96,7 @@ internal object NoOpLiveChatAudioSessionController : LiveChatAudioSessionControl
  */
 class AndroidLiveChatAudioSessionController
 @Inject
-constructor(@ApplicationContext context: Context) : LiveChatAudioSessionController {
+constructor(@ApplicationContext private val context: Context) : LiveChatAudioSessionController {
 
   private val audioManager: AudioManager? =
     context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -74,9 +105,19 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
   private var isActive = false
   private var previousMode: Int = AudioManager.MODE_NORMAL
   private var focusRequest: AudioFocusRequest? = null
+  private var routePreference: LiveChatAudioRoutePreference = LiveChatAudioRoutePreference.AUTO
+  private val _audioRouteState = MutableStateFlow(LiveChatAudioRouteState())
+  override val audioRouteState: StateFlow<LiveChatAudioRouteState> = _audioRouteState.asStateFlow()
+
+  private var audioDeviceCallback: AudioDeviceCallback? = null
+  private var commDeviceChangedListener: Any? = null
 
   override val isHardwareAecSupported: Boolean
     get() = runCatching { AcousticEchoCanceler.isAvailable() }.getOrDefault(false)
+
+  init {
+    audioManager?.let { publishRouteStateLocked(it) }
+  }
 
   override fun activate() {
     val manager = audioManager ?: return
@@ -84,6 +125,7 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
       if (!isActive) {
         previousMode = runCatching { manager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
         isActive = true
+        registerDeviceCallbacksLocked(manager)
       }
       requestAudioFocus(manager)
       runCatching {
@@ -93,6 +135,7 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
         }
         .onFailure { Log.w(TAG, "Failed to enter MODE_IN_COMMUNICATION", it) }
       routeCommunicationDevice(manager)
+      publishRouteStateLocked(manager)
       LiveChatEchoCancellationBridge.registerRouteProbe { readSpeakerAndVolumeState(manager) }
     }
   }
@@ -100,7 +143,10 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
   override fun updateAudioRoute() {
     val manager = audioManager ?: return
     synchronized(lock) {
-      if (!isActive) return
+      if (!isActive) {
+        publishRouteStateLocked(manager)
+        return
+      }
       runCatching {
           if (manager.mode != AudioManager.MODE_IN_COMMUNICATION) {
             manager.mode = AudioManager.MODE_IN_COMMUNICATION
@@ -108,8 +154,26 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
         }
         .onFailure { Log.w(TAG, "Failed to maintain MODE_IN_COMMUNICATION", it) }
       routeCommunicationDevice(manager)
+      publishRouteStateLocked(manager)
       val (isSpeaker, volumeRatio) = readSpeakerAndVolumeState(manager)
       LiveChatEchoCancellationBridge.updateAudioRouteState(isSpeaker, volumeRatio)
+    }
+  }
+
+  override fun setAudioRoutePreference(preference: LiveChatAudioRoutePreference) {
+    val manager = audioManager
+    synchronized(lock) {
+      routePreference = preference
+      if (manager != null) {
+        if (isActive) {
+          routeCommunicationDevice(manager)
+          val (isSpeaker, volumeRatio) = readSpeakerAndVolumeState(manager)
+          LiveChatEchoCancellationBridge.updateAudioRouteState(isSpeaker, volumeRatio)
+        }
+        publishRouteStateLocked(manager)
+      } else {
+        _audioRouteState.value = _audioRouteState.value.copy(preference = preference)
+      }
     }
   }
 
@@ -118,6 +182,7 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
     synchronized(lock) {
       if (!isActive) return
       isActive = false
+      unregisterDeviceCallbacksLocked(manager)
       LiveChatEchoCancellationBridge.registerRouteProbe(null)
       LiveChatEchoCancellationBridge.resetAll()
       runCatching { manager.clearCommunicationDevice() }
@@ -128,7 +193,56 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
         runCatching { manager.abandonAudioFocusRequest(req) }
           .onFailure { Log.w(TAG, "Failed to abandon audio focus", it) }
       }
+      publishRouteStateLocked(manager)
     }
+  }
+
+  private fun registerDeviceCallbacksLocked(manager: AudioManager) {
+    if (audioDeviceCallback == null) {
+      val callback =
+        object : AudioDeviceCallback() {
+          override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            updateAudioRoute()
+          }
+
+          override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            updateAudioRoute()
+          }
+        }
+      audioDeviceCallback = callback
+      runCatching {
+        val handler = runCatching { Handler(Looper.getMainLooper()) }.getOrNull()
+        manager.registerAudioDeviceCallback(callback, handler)
+      }
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && commDeviceChangedListener == null) {
+      val listener =
+        AudioManager.OnCommunicationDeviceChangedListener {
+          synchronized(lock) {
+            if (isActive) {
+              val (isSpeaker, volumeRatio) = readSpeakerAndVolumeState(manager)
+              LiveChatEchoCancellationBridge.updateAudioRouteState(isSpeaker, volumeRatio)
+            }
+            publishRouteStateLocked(manager)
+          }
+        }
+      commDeviceChangedListener = listener
+      runCatching { manager.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener) }
+    }
+  }
+
+  private fun unregisterDeviceCallbacksLocked(manager: AudioManager) {
+    audioDeviceCallback?.let { cb ->
+      runCatching { manager.unregisterAudioDeviceCallback(cb) }
+    }
+    audioDeviceCallback = null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      val listener = commDeviceChangedListener as? AudioManager.OnCommunicationDeviceChangedListener
+      if (listener != null) {
+        runCatching { manager.removeOnCommunicationDeviceChangedListener(listener) }
+      }
+    }
+    commDeviceChangedListener = null
   }
 
   private fun requestAudioFocus(manager: AudioManager) {
@@ -150,11 +264,17 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
   private fun routeCommunicationDevice(manager: AudioManager) {
     runCatching {
         val devices = manager.availableCommunicationDevices
-        val preferredExternal =
-          devices.firstOrNull { it.type in HEADSET_COMMUNICATION_DEVICE_TYPES }
-        val speaker =
-          devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-        val targetDevice = preferredExternal ?: speaker
+        val bluetooth = devices.firstOrNull { it.type in BLUETOOTH_COMMUNICATION_DEVICE_TYPES }
+        val wired = devices.firstOrNull { it.type in WIRED_COMMUNICATION_DEVICE_TYPES }
+        val earpiece = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+        val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        val targetDevice =
+          when (routePreference) {
+            LiveChatAudioRoutePreference.AUTO -> bluetooth ?: wired ?: speaker ?: earpiece
+            LiveChatAudioRoutePreference.BLUETOOTH -> bluetooth ?: wired ?: speaker ?: earpiece
+            LiveChatAudioRoutePreference.SPEAKER -> speaker ?: wired ?: bluetooth ?: earpiece
+            LiveChatAudioRoutePreference.EARPIECE -> earpiece ?: wired ?: speaker ?: bluetooth
+          }
         if (targetDevice != null && manager.communicationDevice?.id != targetDevice.id) {
           manager.setCommunicationDevice(targetDevice)
         }
@@ -162,16 +282,65 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
       .onFailure { Log.w(TAG, "Failed to route communication device", it) }
   }
 
+  private fun publishRouteStateLocked(manager: AudioManager) {
+    runCatching {
+      val commDevices = manager.availableCommunicationDevices
+      val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+      val isBtAvailable =
+        commDevices.any { it.type in BLUETOOTH_COMMUNICATION_DEVICE_TYPES } ||
+          outputs.any { it.type in BLUETOOTH_COMMUNICATION_DEVICE_TYPES }
+      val isWiredAvailable =
+        commDevices.any { it.type in WIRED_COMMUNICATION_DEVICE_TYPES } ||
+          outputs.any { it.type in WIRED_COMMUNICATION_DEVICE_TYPES }
+      val isEarpieceAvailable =
+        commDevices.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE } ||
+          outputs.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+      val currentDevice = manager.communicationDevice
+      val activeRoute =
+        when {
+          currentDevice != null && currentDevice.type in BLUETOOTH_COMMUNICATION_DEVICE_TYPES ->
+            LiveChatAudioRoute.BLUETOOTH
+          currentDevice != null && currentDevice.type in WIRED_COMMUNICATION_DEVICE_TYPES ->
+            LiveChatAudioRoute.WIRED_HEADSET
+          currentDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE ->
+            LiveChatAudioRoute.EARPIECE
+          currentDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ->
+            LiveChatAudioRoute.SPEAKER
+          !isActive && routePreference == LiveChatAudioRoutePreference.EARPIECE && isEarpieceAvailable ->
+            LiveChatAudioRoute.EARPIECE
+          !isActive && routePreference == LiveChatAudioRoutePreference.SPEAKER ->
+            LiveChatAudioRoute.SPEAKER
+          isBtAvailable -> LiveChatAudioRoute.BLUETOOTH
+          isWiredAvailable -> LiveChatAudioRoute.WIRED_HEADSET
+          else -> LiveChatAudioRoute.SPEAKER
+        }
+      _audioRouteState.value =
+        LiveChatAudioRouteState(
+          activeRoute = activeRoute,
+          preference = routePreference,
+          activeDeviceName = currentDevice?.productName?.toString()?.takeIf { it.isNotBlank() },
+          isBluetoothAvailable = isBtAvailable,
+          isWiredHeadsetAvailable = isWiredAvailable,
+          isEarpieceAvailable = isEarpieceAvailable,
+        )
+    }
+  }
+
   private fun readSpeakerAndVolumeState(manager: AudioManager): Pair<Boolean, Float> {
     val currentDeviceType = manager.communicationDevice?.type
-    val isExternalHeadset =
-      currentDeviceType in HEADSET_COMMUNICATION_DEVICE_TYPES ||
-        manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
-          it.type in HEADSET_COMMUNICATION_DEVICE_TYPES
-        }
+    val isSpeaker =
+      when {
+        currentDeviceType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> true
+        currentDeviceType == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> false
+        currentDeviceType in HEADSET_COMMUNICATION_DEVICE_TYPES -> false
+        else ->
+          manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none {
+            it.type in HEADSET_COMMUNICATION_DEVICE_TYPES
+          }
+      }
     val voiceRatio = streamVolumeRatio(manager, AudioManager.STREAM_VOICE_CALL)
     val musicRatio = streamVolumeRatio(manager, AudioManager.STREAM_MUSIC)
-    return (!isExternalHeadset) to maxOf(voiceRatio, musicRatio)
+    return isSpeaker to maxOf(voiceRatio, musicRatio)
   }
 
   private fun streamVolumeRatio(manager: AudioManager, streamType: Int): Float =
@@ -182,13 +351,18 @@ constructor(@ApplicationContext context: Context) : LiveChatAudioSessionControll
       .getOrDefault(0.75f)
 
   private companion object {
-    val HEADSET_COMMUNICATION_DEVICE_TYPES =
+    val BLUETOOTH_COMMUNICATION_DEVICE_TYPES =
       setOf(
         AudioDeviceInfo.TYPE_BLE_HEADSET,
         AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-        AudioDeviceInfo.TYPE_WIRED_HEADSET,
-        AudioDeviceInfo.TYPE_USB_HEADSET,
         AudioDeviceInfo.TYPE_HEARING_AID,
       )
+    val WIRED_COMMUNICATION_DEVICE_TYPES =
+      setOf(
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+      )
+    val HEADSET_COMMUNICATION_DEVICE_TYPES =
+      BLUETOOTH_COMMUNICATION_DEVICE_TYPES + WIRED_COMMUNICATION_DEVICE_TYPES
   }
 }

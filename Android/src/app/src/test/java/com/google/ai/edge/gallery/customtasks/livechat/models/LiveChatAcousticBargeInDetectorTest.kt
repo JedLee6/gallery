@@ -109,4 +109,41 @@ class LiveChatAcousticBargeInDetectorTest {
     assertTrue(high.onAudioAmplitude(level = 0.34f, isTtsSpeaking = true, nowMs = now))
     assertFalse(low.onAudioAmplitude(level = 0.34f, isTtsSpeaking = true, nowMs = now))
   }
+
+  @Test
+  fun rearmAfterFalseTrigger_respectsCooldownThenAllowsRealSpeechToTrigger() {
+    val detector = LiveChatAcousticBargeInDetector(LiveChatBargeInSensitivity.MEDIUM)
+    var now = 1_000L
+    // Grace period with 0.15f residual echo.
+    repeat(8) {
+      assertFalse(detector.onAudioAmplitude(level = 0.15f, isTtsSpeaking = true, nowMs = now))
+      now += 50L
+    }
+
+    // Transient spike triggers ducking window.
+    repeat(4) {
+      now += 65L
+      detector.onAudioAmplitude(level = 0.60f, isTtsSpeaking = true, nowMs = now)
+    }
+
+    // ASR didn't confirm speech -> duck restores and detector rearms with 500ms cooldown.
+    detector.rearmAfterFalseTrigger(nowMs = now, cooldownMs = 500L)
+
+    // Residual tail inside cooldown does not immediately re-trigger.
+    repeat(4) {
+      now += 80L
+      assertFalse(detector.onAudioAmplitude(level = 0.62f, isTtsSpeaking = true, nowMs = now))
+    }
+
+    // After cooldown expires (> 500ms), sustained real speech triggers cleanly.
+    now += 250L
+    var retriggered = false
+    repeat(5) {
+      if (detector.onAudioAmplitude(level = 0.62f, isTtsSpeaking = true, nowMs = now)) {
+        retriggered = true
+      }
+      now += 60L
+    }
+    assertTrue(retriggered)
+  }
 }
