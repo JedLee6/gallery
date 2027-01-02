@@ -454,7 +454,8 @@
         "llm_live_translate",
         "llm_live_caption",
         "llm_audio_transcribe_translation",
-        "llm_offline_lens"
+        "llm_offline_lens",
+        "llm_screen_translator"
       ],
       "learnMoreUrl": "https://huggingface.co/litert-community/Hy-MT3-1.8B"
     },
@@ -505,7 +506,8 @@
         "llm_live_translate",
         "llm_live_caption",
         "llm_audio_transcribe_translation",
-        "llm_offline_lens"
+        "llm_offline_lens",
+        "llm_screen_translator"
       ],
       "learnMoreUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int4"
     },
@@ -556,7 +558,8 @@
         "llm_live_translate",
         "llm_live_caption",
         "llm_audio_transcribe_translation",
-        "llm_offline_lens"
+        "llm_offline_lens",
+        "llm_screen_translator"
       ],
       "learnMoreUrl": "https://huggingface.co/csukuangfj/sherpa-onnx-voxnexus-mt-0.6b-int8"
     },
@@ -580,10 +583,12 @@
         "visionAccelerator": "gpu"
       },
       "taskTypes": [
-        "llm_offline_lens"
+        "llm_offline_lens",
+        "llm_screen_translator"
       ],
       "bestForTaskTypes": [
-        "llm_offline_lens"
+        "llm_offline_lens",
+        "llm_screen_translator"
       ],
       "learnMoreUrl": "https://huggingface.co/litert-community/PaddleOCR-VL-1.6"
     },
@@ -607,7 +612,8 @@
         "visionAccelerator": "gpu"
       },
       "taskTypes": [
-        "llm_offline_lens"
+        "llm_offline_lens",
+        "llm_screen_translator"
       ],
       "learnMoreUrl": "https://huggingface.co/litert-community/PaddleOCR-VL-1.6"
     },
@@ -627,7 +633,8 @@
           "downloadFileName": "det.onnx",
           "sizeInBytes": 9880512,
           "targetTaskTypes": [
-            "llm_offline_lens"
+            "llm_offline_lens",
+            "llm_screen_translator"
           ]
         },
         {
@@ -636,7 +643,8 @@
           "downloadFileName": "det.yml",
           "sizeInBytes": 885,
           "targetTaskTypes": [
-            "llm_offline_lens"
+            "llm_offline_lens",
+            "llm_screen_translator"
           ]
         },
         {
@@ -645,7 +653,8 @@
           "downloadFileName": "rec.yml",
           "sizeInBytes": 150579,
           "targetTaskTypes": [
-            "llm_offline_lens"
+            "llm_offline_lens",
+            "llm_screen_translator"
           ]
         }
       ],
@@ -653,7 +662,11 @@
         "accelerators": "cpu"
       },
       "taskTypes": [
-        "llm_offline_lens"
+        "llm_offline_lens",
+        "llm_screen_translator"
+      ],
+      "bestForTaskTypes": [
+        "llm_screen_translator"
       ],
       "learnMoreUrl": "https://huggingface.co/collections/PaddlePaddle/pp-ocrv6"
     },
@@ -673,7 +686,8 @@
           "downloadFileName": "det.onnx",
           "sizeInBytes": 1780590,
           "targetTaskTypes": [
-            "llm_offline_lens"
+            "llm_offline_lens",
+            "llm_screen_translator"
           ]
         },
         {
@@ -682,7 +696,8 @@
           "downloadFileName": "det.yml",
           "sizeInBytes": 883,
           "targetTaskTypes": [
-            "llm_offline_lens"
+            "llm_offline_lens",
+            "llm_screen_translator"
           ]
         },
         {
@@ -691,7 +706,8 @@
           "downloadFileName": "rec.yml",
           "sizeInBytes": 55571,
           "targetTaskTypes": [
-            "llm_offline_lens"
+            "llm_offline_lens",
+            "llm_screen_translator"
           ]
         }
       ],
@@ -699,7 +715,11 @@
         "accelerators": "cpu"
       },
       "taskTypes": [
-        "llm_offline_lens"
+        "llm_offline_lens",
+        "llm_screen_translator"
+      ],
+      "bestForTaskTypes": [
+        "llm_screen_translator"
       ],
       "learnMoreUrl": "https://huggingface.co/collections/PaddlePaddle/pp-ocrv6"
     },
@@ -720,7 +740,8 @@
           "downloadFileName": "det.onnx",
           "sizeInBytes": 62032837,
           "targetTaskTypes": [
-            "llm_offline_lens"
+            "llm_offline_lens",
+            "llm_screen_translator"
           ]
         },
         {
@@ -729,7 +750,8 @@
           "downloadFileName": "det.yml",
           "sizeInBytes": 886,
           "targetTaskTypes": [
-            "llm_offline_lens"
+            "llm_offline_lens",
+            "llm_screen_translator"
           ]
         },
         {
@@ -738,7 +760,8 @@
           "downloadFileName": "rec.yml",
           "sizeInBytes": 150580,
           "targetTaskTypes": [
-            "llm_offline_lens"
+            "llm_offline_lens",
+            "llm_screen_translator"
           ]
         }
       ],
@@ -746,7 +769,11 @@
         "accelerators": "cpu"
       },
       "taskTypes": [
-        "llm_offline_lens"
+        "llm_offline_lens",
+        "llm_screen_translator"
+      ],
+      "bestForTaskTypes": [
+        "llm_screen_translator"
       ],
       "learnMoreUrl": "https://huggingface.co/collections/PaddlePaddle/pp-ocrv6"
     },

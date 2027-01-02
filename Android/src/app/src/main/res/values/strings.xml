@@ -2905,4 +2905,59 @@
   <string name="livechat_edit_turn_dialog_title" translatable="true" description="Dialog title for editing a misheard Live Chat user turn. [CHAR_LIMIT=40]">Edit spoken message</string>
   <string name="livechat_edit_turn_dialog_hint" translatable="true" description="Helper label in edit user turn dialog in Live Chat. [CHAR_LIMIT=75]">Correct misheard words and regenerate from here</string>
   <string name="livechat_edit_turn_resend" translatable="true" description="Primary confirm button in edit user turn dialog in Live Chat. [CHAR_LIMIT=20]">Resend</string>
+
+  <!-- Screen Translator -->
+  <string name="screentranslator_task_title" translatable="true" description="Title for the Screen Translator custom task shown on Home screen. [CHAR_LIMIT=35]">Screen Translator</string>
+  <string name="screentranslator_task_short_description" translatable="true" description="Short subtitle shown under Screen Translator on Home screen. [CHAR_LIMIT=75]">Floating bubble OCR &amp; translation for apps, games, manga &amp; chats</string>
+  <string name="screentranslator_task_description" translatable="true" description="Detailed description shown on Screen Translator model selection screen. [CHAR_LIMIT=260]">Select your offline OCR and translation AI models, enable the floating bubble, and copy or translate text directly on top of other apps, games, manga panels, and chat input boxes via Accessibility or screen capture.</string>
+  <string name="screentranslator_model_section_ocr_title" translatable="true" description="Section heading for Screen Translator OCR model selection. [CHAR_LIMIT=35]">OCR models</string>
+  <string name="screentranslator_model_section_ocr_info" translatable="true" description="Tooltip explaining supported OCR models for Screen Translator. [CHAR_LIMIT=220]">Required. Choose an offline PP-OCRv6 ONNX tier (tiny, small, medium) or PaddleOCR-VL-1.6 to spot text across games, manga, images, and apps.</string>
+  <string name="screentranslator_model_section_ocr_empty" translatable="true" description="Empty state when no OCR model is found for Screen Translator. [CHAR_LIMIT=70]">No PP-OCRv6 or PaddleOCR models available.</string>
+  <string name="screentranslator_accessibility_service_label" translatable="true" description="Accessibility Service name for Screen Translator shown in Android settings. [CHAR_LIMIT=35]">Screen Translator</string>
+  <string name="screentranslator_accessibility_service_description" translatable="true" description="Explanation shown in Android Accessibility settings describing why Screen Translator needs Accessibility access. [CHAR_LIMIT=250]">Allows Screen Translator to read visible UI text and chat input fields across apps, capture on-screen frames for offline OCR, and inject translated replies back into chat input boxes when triggered.</string>
+  <string name="screentranslator_notification_title" translatable="true" description="Foreground notification title while Screen Translator floating bubble is active. [CHAR_LIMIT=45]">Screen Translator active</string>
+  <string name="screentranslator_notification_text" translatable="true" description="Foreground notification body describing active Screen Translator mode. [CHAR_LIMIT=85]">Tap the floating bubble over any app, game, manga, or chat to translate or copy.</string>
+  <string name="screentranslator_notification_scan" translatable="true" description="Notification action button triggering an instant full-screen translation. [CHAR_LIMIT=25]">Translate screen</string>
+  <string name="screentranslator_notification_show" translatable="true" description="Notification action button to show or recenter the floating bubble. [CHAR_LIMIT=25]">Show bubble</string>
+  <string name="screentranslator_notification_stop" translatable="true" description="Notification action button stopping the Screen Translator service and bubble. [CHAR_LIMIT=20]">Stop</string>
+  <string name="screentranslator_permissions_title" translatable="true" description="Section heading for Screen Translator permissions and capture sources. [CHAR_LIMIT=40]">Permissions &amp; Capture</string>
+  <string name="screentranslator_perm_overlay" translatable="true" description="Permission row title for floating bubble overlay permission. [CHAR_LIMIT=35]">Floating Bubble Overlay</string>
+  <string name="screentranslator_perm_overlay_desc" translatable="true" description="Description of floating overlay permission row. [CHAR_LIMIT=95]">Lets Screen Translator draw its bubble and translation cards over other apps</string>
+  <string name="screentranslator_perm_accessibility" translatable="true" description="Permission row title for Android Accessibility Service. [CHAR_LIMIT=35]">Accessibility Service</string>
+  <string name="screentranslator_perm_accessibility_desc" translatable="true" description="Description of Accessibility permission row for Screen Translator. [CHAR_LIMIT=110]">Captures screens without popups, extracts app text nodes, and translates chat input boxes</string>
+  <string name="screentranslator_perm_projection" translatable="true" description="Optional MediaProjection screen capture row title. [CHAR_LIMIT=40]">MediaProjection Capture (Optional)</string>
+  <string name="screentranslator_perm_projection_desc" translatable="true" description="Description of optional MediaProjection screen capture fallback. [CHAR_LIMIT=115]">Fallback screen capture for games or continuous auto-translate loops without Accessibility screenshots</string>
+  <string name="screentranslator_models_title" translatable="true" description="Section heading for OCR and translation models in Screen Translator. [CHAR_LIMIT=35]">OCR &amp; Translation Models</string>
+  <string name="screentranslator_ocr_model_label" translatable="true" description="Label showing the selected OCR model. [CHAR_LIMIT=25]">OCR model</string>
+  <string name="screentranslator_change_ocr" translatable="true" description="Button to switch the OCR model. [CHAR_LIMIT=20]">Switch OCR</string>
+  <string name="screentranslator_translator_model_label" translatable="true" description="Label showing the selected AI translation model. [CHAR_LIMIT=25]">Translation model</string>
+  <string name="screentranslator_translator_none" translatable="true" description="Option when no translation model is used (copy text only). [CHAR_LIMIT=35]">None (Copy only)</string>
+  <string name="screentranslator_no_translator_hint" translatable="true" description="Helper hint when no local translation model is downloaded yet. [CHAR_LIMIT=130]">Download a translation or chat AI model (such as Hy-MT3-1.8B, VoxNexus-MT-0.6B, Qwen3, or Gemma) from Home to enable translation.</string>
+  <string name="screentranslator_languages_title" translatable="true" description="Section heading for screen and chat input translation languages. [CHAR_LIMIT=40]">Languages &amp; Behavior</string>
+  <string name="screentranslator_screen_target_label" translatable="true" description="Label for target language when translating apps, games, and manga. [CHAR_LIMIT=35]">Translate screen to</string>
+  <string name="screentranslator_input_target_label" translatable="true" description="Label for target language when translating text in chat input boxes. [CHAR_LIMIT=35]">Translate chat input to</string>
+  <string name="screentranslator_swap_langs_cd" translatable="true" description="Content description for button swapping screen and chat input languages. [CHAR_LIMIT=35]">Swap target languages</string>
+  <string name="screentranslator_mode_label" translatable="true" description="Label for default bubble capture mode selector. [CHAR_LIMIT=30]">Default bubble mode</string>
+  <string name="screentranslator_mode_full" translatable="true" description="Mode translating full screen text in-place. [CHAR_LIMIT=20]">Full Screen</string>
+  <string name="screentranslator_mode_region" translatable="true" description="Mode selecting a custom drag rectangle to translate or copy. [CHAR_LIMIT=20]">Area</string>
+  <string name="screentranslator_mode_copy" translatable="true" description="Universal Copy mode selecting and copying screen blocks. [CHAR_LIMIT=20]">Copy</string>
+  <string name="screentranslator_mode_manga" translatable="true" description="Comic and manga mode supporting angled and vertical bubbles. [CHAR_LIMIT=20]">Manga</string>
+  <string name="screentranslator_mode_input" translatable="true" description="Mode translating text inside chat input boxes. [CHAR_LIMIT=20]">Chat Input</string>
+  <string name="screentranslator_backdrop_label" translatable="true" description="Section heading for translation overlay backdrop style. [CHAR_LIMIT=30]">Overlay style</string>
+  <string name="screentranslator_backdrop_auto" translatable="true" description="Option sampling original screen background colors behind overlay cards. [CHAR_LIMIT=25]">Auto-match</string>
+  <string name="screentranslator_backdrop_dark" translatable="true" description="Translucent dark pill overlay style. [CHAR_LIMIT=25]">Dark pill</string>
+  <string name="screentranslator_backdrop_comic" translatable="true" description="High-contrast light comic bubble style for manga. [CHAR_LIMIT=25]">Comic bubble</string>
+  <string name="screentranslator_backdrop_outline" translatable="true" description="Transparent outline text overlay style. [CHAR_LIMIT=25]">Outline only</string>
+  <string name="screentranslator_drag_spot_toggle" translatable="true" description="Switch enabling spot translation when dropping the floating bubble directly over text. [CHAR_LIMIT=55]">Drag bubble onto text for instant spot translate</string>
+  <string name="screentranslator_auto_replace_input_toggle" translatable="true" description="Switch enabling one-tap automatic replacement when translating chat input boxes. [CHAR_LIMIT=55]">Auto-replace chat input after translation</string>
+  <string name="screentranslator_prefer_a11y_toggle" translatable="true" description="Switch enabling Accessibility node text merging alongside OCR. [CHAR_LIMIT=55]">Merge Accessibility UI text with OCR</string>
+  <string name="screentranslator_enable_bubble_button" translatable="true" description="Primary CTA button to start the floating Screen Translator bubble. [CHAR_LIMIT=45]">Enable Floating Bubble</string>
+  <string name="screentranslator_disable_bubble_button" translatable="true" description="Button stopping the floating Screen Translator bubble service. [CHAR_LIMIT=45]">Disable Floating Bubble</string>
+  <string name="screentranslator_show_bubble_button" translatable="true" description="Secondary button bringing the floating bubble back to screen center. [CHAR_LIMIT=30]">Show Bubble</string>
+  <string name="screentranslator_preview_capture_button" translatable="true" description="Button to inspect last captured blocks or test translation in-app. [CHAR_LIMIT=35]">Start Screen Capture Fallback</string>
+  <string name="screentranslator_stop_capture_button" translatable="true" description="Button stopping optional MediaProjection screen capture. [CHAR_LIMIT=35]">Stop Screen Capture</string>
+  <string name="screentranslator_last_capture_title" translatable="true" description="Section heading showing the latest captured text blocks inside the app. [CHAR_LIMIT=40]">Latest Screen Capture &amp; Blocks</string>
+  <string name="screentranslator_last_capture_empty" translatable="true" description="Empty placeholder before any screen scan has been run. [CHAR_LIMIT=120]">Enable the floating bubble, switch to any app, game, manga, or chat, and tap the bubble to scan or copy text.</string>
+  <string name="screentranslator_copy_all" translatable="true" description="Button copying all extracted or translated text to clipboard. [CHAR_LIMIT=25]">Copy all</string>
+  <string name="screentranslator_copied_toast" translatable="true" description="Toast confirmation after copying text from Screen Translator. [CHAR_LIMIT=40]">Copied %1$d characters</string>
 </resources>

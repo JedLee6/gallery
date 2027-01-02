@@ -204,6 +204,7 @@ data class AllowedModel(
           BuiltInTaskId.LLM_LIVE_CAPTION in safeTaskTypes ||
           BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION in safeTaskTypes ||
           BuiltInTaskId.LLM_OFFLINE_LENS in safeTaskTypes ||
+          BuiltInTaskId.LLM_SCREEN_TRANSLATOR in safeTaskTypes ||
           BuiltInTaskId.LLM_SKYDIVE in safeTaskTypes)
     var configs: MutableList<Config> = mutableListOf()
     var llmMaxToken = DEFAULT_MAX_TOKEN

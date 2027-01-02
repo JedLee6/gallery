@@ -43,6 +43,7 @@ fun Model.getTargetTaskIdsForImportedModel(): Set<String> {
     add(BuiltInTaskId.LLM_LIVE_TRANSLATE)
     add(BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION)
     add(BuiltInTaskId.LLM_LIVE_CAPTION)
+    add(BuiltInTaskId.LLM_SCREEN_TRANSLATOR)
     add(BuiltInTaskId.LLM_SKYDIVE)
     add(BuiltInTaskId.LLM_PROMPT_LAB)
     add(BuiltInTaskId.LLM_AGENT_CHAT)
@@ -50,6 +51,7 @@ fun Model.getTargetTaskIdsForImportedModel(): Set<String> {
       add(BuiltInTaskId.LLM_ASK_IMAGE)
       if (name.contains("paddleocr", ignoreCase = true)) {
         add(BuiltInTaskId.LLM_OFFLINE_LENS)
+        add(BuiltInTaskId.LLM_SCREEN_TRANSLATOR)
       }
     }
     if (supportAudio) {
@@ -185,6 +187,7 @@ object ModelUtils {
               BuiltInTaskId.LLM_LIVE_TRANSLATE,
               BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION,
               BuiltInTaskId.LLM_LIVE_CAPTION,
+              BuiltInTaskId.LLM_SCREEN_TRANSLATOR,
               BuiltInTaskId.LLM_SKYDIVE,
               BuiltInTaskId.LLM_ASK_IMAGE,
               BuiltInTaskId.LLM_ASK_AUDIO,
@@ -204,6 +207,7 @@ object ModelUtils {
               BuiltInTaskId.LLM_LIVE_TRANSLATE,
               BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION,
               BuiltInTaskId.LLM_LIVE_CAPTION,
+              BuiltInTaskId.LLM_SCREEN_TRANSLATOR,
               BuiltInTaskId.LLM_SKYDIVE,
               BuiltInTaskId.LLM_ASK_IMAGE,
               BuiltInTaskId.LLM_ASK_AUDIO,

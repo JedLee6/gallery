@@ -226,6 +226,7 @@ object BuiltInTaskId {
   const val LLM_TEXT_TO_SPEECH = "llm_text_to_speech"
   const val LLM_LIVE_CAPTION = "llm_live_caption"
   const val LLM_OFFLINE_LENS = "llm_offline_lens"
+  const val LLM_SCREEN_TRANSLATOR = "llm_screen_translator"
   const val LLM_SKYDIVE = "llm_skydive"
 }
 

@@ -158,6 +158,7 @@ class ModelAllowlistBundledModelsTest {
       val ocrModel = ocrEntry.toModel(soc = "")!!
       assertTrue(ocrModel.supportImage)
       assertTrue(BuiltInTaskId.LLM_OFFLINE_LENS in ocrEntry.taskTypes.orEmpty())
+      assertTrue(BuiltInTaskId.LLM_SCREEN_TRANSLATOR in ocrEntry.taskTypes.orEmpty())
     }
     val embeddingGemma2 = byName["EmbeddingGemma-2"]!!.toModel(soc = "")!!
     assertTrue(BuiltInTaskId.DECISION_LAB in embeddingGemma2.bestForTaskIds)
@@ -257,6 +258,7 @@ class ModelAllowlistBundledModelsTest {
         BuiltInTaskId.LLM_LIVE_CAPTION,
         BuiltInTaskId.LLM_AUDIO_TRANSCRIBE_TRANSLATION,
         BuiltInTaskId.LLM_OFFLINE_LENS,
+        BuiltInTaskId.LLM_SCREEN_TRANSLATOR,
       ),
       hyMt3.taskTypes,
     )
