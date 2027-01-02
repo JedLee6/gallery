@@ -28,4 +28,7 @@
     <cache-path
         name="srt_exports"
         path="srt_exports/" />
+    <cache-path
+        name="lens_exports"
+        path="lens_exports/" />
 </paths>

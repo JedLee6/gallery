@@ -32,9 +32,14 @@ import com.google.ai.edge.gallery.common.rotateBitmap
 import com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatPcmAudioPlayer
 import com.google.ai.edge.gallery.customtasks.livechat.services.resolveSegmentLanguageAndVoice
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateLanguageHelper
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.LensSpatialMerger
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.LensTextSelection
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.LensTileRegion
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.NormalizedRect
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensHistoryRecord
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensImageExporter
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensImageTiler
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensInpaintHelper
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensOrientationMode
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensScanMode
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OfflineLensSelectionHelper
@@ -44,7 +49,9 @@ import com.google.ai.edge.gallery.customtasks.offlinelens.models.PaddleOcrSpotti
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.ParsedSpottingOutput
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.SpottedTextBlock
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.isPpOcrV6OnnxModel
+import com.google.ai.edge.gallery.customtasks.offlinelens.services.OfflineLensHistoryMediaStore
 import com.google.ai.edge.gallery.customtasks.offlinelens.services.PpOcrV6OnnxEngine
+import com.google.ai.edge.gallery.data.ChatSessionRepository
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.ALL_SUPPORTED_LANGUAGES
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.SpeechEngineReadiness
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toIsoLanguageCode
@@ -75,8 +82,11 @@ import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
 import com.google.mlkit.nl.languageid.LanguageIdentifier
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import java.util.Locale
+import java.util.UUID
 import javax.inject.Inject
+import kotlinx.coroutines.sync.Mutex
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -111,19 +121,21 @@ private const val MAX_OVERLAY_BLOCKS_TO_TRANSLATE = 24
 class OfflineLensViewModel
 @Inject
 constructor(
-  @param:ApplicationContext private val context: Context,
+  @param:ApplicationContext internal val context: Context,
   private val ttsServiceProvider: TtsServiceProvider,
   private val ttsSettingsRepository: TtsSettingsRepository,
   private val speechSelectionUseCase: SpeechSelectionUseCase,
   private val pcmAudioPlayer: LiveChatPcmAudioPlayer,
+  internal val chatSessionRepository: ChatSessionRepository,
+  internal val historyMediaStore: OfflineLensHistoryMediaStore,
   @param:DefaultDispatcher private val inferenceDispatcher: CoroutineDispatcher,
-  @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+  @param:IoDispatcher internal val ioDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
 
-  private val _uiState = MutableStateFlow(OfflineLensUiState())
+  internal val _uiState = MutableStateFlow(OfflineLensUiState())
   val uiState: StateFlow<OfflineLensUiState> = _uiState.asStateFlow()
 
-  private val _currentBitmap = MutableStateFlow<Bitmap?>(null)
+  internal val _currentBitmap = MutableStateFlow<Bitmap?>(null)
   val currentBitmap: StateFlow<Bitmap?> = _currentBitmap.asStateFlow()
 
   private val languageIdentifierLazy: Lazy<LanguageIdentifier> = lazy {
@@ -139,12 +151,26 @@ constructor(
   private var scanJob: Job? = null
   private var speakJob: Job? = null
   private var translateJob: Job? = null
+  private var askAiJob: Job? = null
   private var imageLoadJob: Job? = null
+  internal var historyObserverJob: Job? = null
+
+  internal var currentScanId: String = UUID.randomUUID().toString()
+  internal var currentScanTimestampMs: Long = 0L
+  internal var currentImageFilePath: String? = null
+  internal val translatedParagraphsById = linkedMapOf<String, String>()
+  internal val deletedScanIds = mutableSetOf<String>()
+  internal val scanSaveMutex = Mutex()
+  private var currentViewportNormRect: NormalizedRect? = null
 
   private var lastListenText: String = ""
   private var lastListenBlockId: String? = null
   private var lastPreparedTtsKey: String? = null
   private var activeTtsService: TtsService? = null
+
+  init {
+    observeHistoryRecords()
+  }
 
   fun setRunningStateCallback(callback: (Boolean) -> Unit) {
     onRunningStateChangedCallback = callback
@@ -154,6 +180,7 @@ constructor(
     ocrModel: Model,
     isOcrReady: Boolean,
     availableTranslatorModels: List<Model>,
+    availableAiModels: List<Model> = emptyList(),
     onInitializeModel: (Model) -> Unit,
     onCleanupModel: (Model) -> Unit,
   ) {
@@ -164,20 +191,35 @@ constructor(
         current.selectedTranslatorModel?.let { chosen ->
           availableTranslatorModels.firstOrNull { it.name == chosen.name }
         } ?: availableTranslatorModels.firstOrNull()
+      val retainedAi =
+        current.selectedAiModel?.let { chosen ->
+          availableAiModels.firstOrNull { it.name == chosen.name }
+        } ?: availableAiModels.firstOrNull()
       current.copy(
         ocrModel = ocrModel,
         isOcrModelReady = isOcrReady || ocrModel.instance != null,
         availableTranslatorModels = availableTranslatorModels,
         selectedTranslatorModel = retainedTranslator,
+        availableAiModels = availableAiModels,
+        selectedAiModel = retainedAi,
       )
     }
   }
 
   fun syncTranslatorModelStatus() {
-    val translator = _uiState.value.selectedTranslatorModel ?: return
-    val initStatus = translator.initStatusFlow.value
-    val isInProgress = initStatus is Model.InitializationStatus.Initializing
-    _uiState.update { it.copy(isTranslatorInitializing = isInProgress) }
+    val state = _uiState.value
+    val txInit = state.selectedTranslatorModel?.initStatusFlow?.value
+    val aiInit = state.selectedAiModel?.initStatusFlow?.value
+    _uiState.update {
+      it.copy(
+        isTranslatorInitializing = txInit is Model.InitializationStatus.Initializing,
+        isAiModelInitializing = aiInit is Model.InitializationStatus.Initializing,
+      )
+    }
+  }
+
+  fun onViewportChanged(viewportNormRect: NormalizedRect) {
+    currentViewportNormRect = viewportNormRect
   }
 
   fun returnToCameraViewfinder() {
@@ -199,21 +241,40 @@ constructor(
     _uiState.update { it.copy(useFrontCamera = !it.useFrontCamera) }
   }
 
+  private fun resetScanSessionState(rotateOnly: Boolean) {
+    if (!rotateOnly) {
+      currentScanId = UUID.randomUUID().toString()
+      currentScanTimestampMs = System.currentTimeMillis()
+    }
+    currentImageFilePath = null
+    translatedParagraphsById.clear()
+    currentViewportNormRect = null
+  }
+
   fun onCapturedPhoto(bitmap: Bitmap) {
     if (bitmap.isRecycled) return
     val immutableCopy =
       bitmap.copy(bitmap.config ?: Bitmap.Config.ARGB_8888, false) ?: return
     stopAllWork()
+    resetScanSessionState(rotateOnly = false)
     _currentBitmap.value = immutableCopy
     _uiState.update {
       it.copy(
         isCameraMode = false,
         isLoadingImage = false,
         spottedBlocks = emptyList(),
+        overlayParagraphs = emptyList(),
+        translatedParagraphsCount = 0,
+        totalParagraphsCount = 0,
         rawFallbackText = "",
         selection = null,
         translatedText = "",
         showTranslatedOverlay = false,
+        aiPromptText = "",
+        aiAnswerText = "",
+        isRegionToolActive = false,
+        activeRegionNorm = null,
+        regionCropPreviewBitmap = null,
         scanDurationMs = null,
         errorMessage = null,
       )
@@ -224,15 +285,24 @@ constructor(
   fun loadGalleryUri(uri: Uri) {
     stopAllWork()
     imageLoadJob?.cancel()
+    resetScanSessionState(rotateOnly = false)
     _uiState.update {
       it.copy(
         isCameraMode = false,
         isLoadingImage = true,
         spottedBlocks = emptyList(),
+        overlayParagraphs = emptyList(),
+        translatedParagraphsCount = 0,
+        totalParagraphsCount = 0,
         rawFallbackText = "",
         selection = null,
         translatedText = "",
         showTranslatedOverlay = false,
+        aiPromptText = "",
+        aiAnswerText = "",
+        isRegionToolActive = false,
+        activeRegionNorm = null,
+        regionCropPreviewBitmap = null,
         scanDurationMs = null,
         errorMessage = null,
       )
@@ -300,6 +370,7 @@ constructor(
   fun rotateCurrentPhoto90() {
     val src = _currentBitmap.value ?: return
     stopAllWork()
+    resetScanSessionState(rotateOnly = true)
     val matrix = Matrix().apply { postRotate(90f) }
     val rotated =
       runCatching { Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true) }
@@ -309,10 +380,15 @@ constructor(
       it.copy(
         isCameraMode = false,
         spottedBlocks = emptyList(),
+        overlayParagraphs = emptyList(),
+        translatedParagraphsCount = 0,
+        totalParagraphsCount = 0,
         rawFallbackText = "",
         selection = null,
         translatedText = "",
         showTranslatedOverlay = false,
+        activeRegionNorm = null,
+        regionCropPreviewBitmap = null,
         scanDurationMs = null,
         errorMessage = null,
       )
@@ -461,10 +537,15 @@ constructor(
             PaddleOcrSpottingParser.mergeTileDetections(allDetections, aspectRatio = aspectRatio)
           val finalFallback =
             if (finalBlocks.isEmpty()) fallbackParts.joinToString("\n").trim() else ""
+          val totalParaCount = finalBlocks.map { it.paragraphId }.toSet().size
+          translatedParagraphsById.clear()
           _uiState.update { current ->
             current.copy(
               isScanning = false,
               spottedBlocks = finalBlocks,
+              overlayParagraphs = emptyList(),
+              translatedParagraphsCount = 0,
+              totalParagraphsCount = totalParaCount,
               rawFallbackText = finalFallback,
               scanDurationMs = elapsedMs,
               errorMessage =
@@ -477,6 +558,9 @@ constructor(
             )
           }
           updateHostBusyState()
+          if (finalBlocks.isNotEmpty() || finalFallback.isNotEmpty()) {
+            viewModelScope.launch { autoSaveCurrentScan() }
+          }
         }
       }
   }
@@ -820,7 +904,17 @@ constructor(
   }
 
   fun setTargetLanguage(language: Language) {
-    _uiState.update { it.copy(targetLanguage = language) }
+    val changed = _uiState.value.targetLanguage != language
+    if (changed) {
+      translatedParagraphsById.clear()
+    }
+    _uiState.update {
+      it.copy(
+        targetLanguage = language,
+        overlayParagraphs = if (changed) emptyList() else it.overlayParagraphs,
+        translatedParagraphsCount = if (changed) 0 else it.translatedParagraphsCount,
+      )
+    }
     if (_uiState.value.translatedText.isNotBlank() || _uiState.value.showTranslatedOverlay) {
       translateSelectionAndOverlay(enableOverlayAfter = _uiState.value.showTranslatedOverlay)
     }
@@ -830,9 +924,203 @@ constructor(
     _uiState.update { it.copy(selectedTranslatorModel = model, errorMessage = null) }
   }
 
+  fun selectAiModel(model: Model) {
+    _uiState.update { it.copy(selectedAiModel = model, errorMessage = null) }
+  }
+
+  fun setRegionToolActive(enabled: Boolean) {
+    _uiState.update {
+      it.copy(
+        isRegionToolActive = enabled,
+        selection = if (enabled) null else it.selection,
+      )
+    }
+  }
+
+  fun setActiveRegion(regionNorm: NormalizedRect?) {
+    val clean =
+      regionNorm?.let { r ->
+        NormalizedRect(
+          left = r.left.coerceIn(0f, 0.96f),
+          top = r.top.coerceIn(0f, 0.96f),
+          right = r.right.coerceIn((r.left + 0.04f).coerceAtMost(1f), 1f),
+          bottom = r.bottom.coerceIn((r.top + 0.04f).coerceAtMost(1f), 1f),
+        )
+      }
+    _uiState.update {
+      it.copy(
+        activeRegionNorm = clean,
+        selection = null,
+        regionCropPreviewBitmap = if (clean == null) null else it.regionCropPreviewBitmap,
+      )
+    }
+    if (clean == null) return
+    val src = _currentBitmap.value ?: return
+    viewModelScope.launch {
+      val thumb =
+        withContext(ioDispatcher) {
+          OfflineLensInpaintHelper.cropRegionToBitmap(src, clean, maxLongestDim = 360)
+        }
+      _uiState.update { cur ->
+        if (cur.activeRegionNorm == clean) cur.copy(regionCropPreviewBitmap = thumb) else cur
+      }
+    }
+  }
+
+  fun clearActiveRegion() {
+    _uiState.update {
+      it.copy(
+        isRegionToolActive = false,
+        activeRegionNorm = null,
+        regionCropPreviewBitmap = null,
+      )
+    }
+  }
+
+  /** Runs focused high-res tiled OCR ONLY on [activeRegionNorm] and merges crisp results back. */
+  fun scanActiveRegionWithDetailedTiles() {
+    val region = _uiState.value.activeRegionNorm ?: return
+    val sourceBitmap = _currentBitmap.value ?: return
+    val ocrModel = _uiState.value.ocrModel ?: return
+    stopScan()
+    translateJob?.cancel()
+
+    scanJob =
+      viewModelScope.launch {
+        val ready = ensureModelInitialized(ocrModel)
+        if (!ready) {
+          _uiState.update {
+            it.copy(
+              isScanning = false,
+              errorMessage =
+                context.getString(R.string.offline_lens_preparing_ocr_named, ocrModel.name),
+            )
+          }
+          updateHostBusyState()
+          return@launch
+        }
+
+        val regionBitmap =
+          withContext(ioDispatcher) {
+            OfflineLensInpaintHelper.cropRegionToBitmap(
+              sourceBitmap,
+              region,
+              maxLongestDim = 1600,
+            )
+          } ?: return@launch
+
+        val isOnnx = isPpOcrV6OnnxModel(ocrModel)
+        val orientationMode = _uiState.value.orientationMode
+        val tiles =
+          if (isOnnx) {
+            OfflineLensImageTiler.planOnnxTiles(
+              imageWidth = regionBitmap.width,
+              imageHeight = regionBitmap.height,
+              scanMode = OfflineLensScanMode.AUTO_TILED,
+              orientationMode = orientationMode,
+            )
+          } else {
+            OfflineLensImageTiler.planTiles(
+              imageWidth = regionBitmap.width,
+              imageHeight = regionBitmap.height,
+              scanMode = OfflineLensScanMode.AUTO_TILED,
+              orientationMode = orientationMode,
+            )
+          }
+
+        val startedMs = SystemClock.elapsedRealtime()
+        _uiState.update {
+          it.copy(
+            isScanning = true,
+            isRegionToolActive = false,
+            scanProgressCurrent = 0,
+            scanProgressTotal = tiles.size,
+            errorMessage = null,
+          )
+        }
+        updateHostBusyState()
+
+        val cropDetections = mutableListOf<SpottedTextBlock>()
+        try {
+          val cropAspect =
+            regionBitmap.width.toFloat() / regionBitmap.height.coerceAtLeast(1).toFloat()
+          for ((index, tile) in tiles.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            _uiState.update { it.copy(scanProgressCurrent = index + 1) }
+            val parsed =
+              inferSingleTile(
+                ocrModel = ocrModel,
+                isOnnx = isOnnx,
+                scanMode = OfflineLensScanMode.AUTO_TILED,
+                sourceBitmap = regionBitmap,
+                tile = tile,
+                idPrefix = "r${index}_",
+              )
+            if (parsed.blocks.isNotEmpty()) {
+              cropDetections.addAll(parsed.blocks)
+            }
+          }
+
+          val mergedCrop =
+            PaddleOcrSpottingParser.mergeTileDetections(cropDetections, aspectRatio = cropAspect)
+          val mappedToFull =
+            OfflineLensTextFormatter.projectRegionBlocksToFullImage(
+              cropBlocks = mergedCrop,
+              region = region,
+              paragraphPrefix = "reg_${SystemClock.elapsedRealtime()}_",
+            )
+          val fullAspect =
+            sourceBitmap.width.toFloat() / sourceBitmap.height.coerceAtLeast(1).toFloat()
+          val outsideBlocks =
+            _uiState.value.spottedBlocks.filterNot { it.boundingBox.intersects(region) }
+          val combined =
+            LensSpatialMerger.sortOrientedReadingOrder(outsideBlocks + mappedToFull, fullAspect)
+          val overlays =
+            withContext(ioDispatcher) {
+              OfflineLensInpaintHelper.buildInpaintedParagraphOverlays(
+                bitmap = sourceBitmap,
+                blocks = combined,
+                translatedParagraphsById = translatedParagraphsById.toMap(),
+                aspectRatio = fullAspect,
+              )
+            }
+
+          _uiState.update { current ->
+            current.copy(
+              isScanning = false,
+              spottedBlocks = combined,
+              overlayParagraphs = overlays,
+              translatedParagraphsCount = overlays.size,
+              totalParagraphsCount = combined.map { it.paragraphId }.toSet().size,
+              isResultSheetExpanded = true,
+              scanDurationMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(1L),
+              errorMessage =
+                if (mappedToFull.isEmpty()) context.getString(R.string.offline_lens_no_text_found)
+                else null,
+            )
+          }
+          if (mappedToFull.isNotEmpty()) {
+            autoSaveCurrentScan()
+          }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          Log.w(TAG, "Offline Lens region scan failed", e)
+          _uiState.update {
+            it.copy(isScanning = false, errorMessage = e.message ?: "Region scan failed")
+          }
+        } finally {
+          if (regionBitmap !== sourceBitmap && !regionBitmap.isRecycled) {
+            regionBitmap.recycle()
+          }
+          updateHostBusyState()
+        }
+      }
+  }
+
   fun toggleTranslatedOverlay(enabled: Boolean) {
     val state = _uiState.value
-    if (enabled && state.spottedBlocks.none { !it.translatedText.isNullOrBlank() }) {
+    if (enabled && state.overlayParagraphs.isEmpty() && state.spottedBlocks.none { !it.translatedText.isNullOrBlank() }) {
       translateSelectionAndOverlay(enableOverlayAfter = true)
     } else {
       _uiState.update { it.copy(showTranslatedOverlay = enabled) }
@@ -886,7 +1174,7 @@ constructor(
             ALL_SUPPORTED_LANGUAGES.firstOrNull { it.toIsoLanguageCode() == detectedIso }
               ?: Language.LANGUAGE_ENGLISH
 
-          // 1. Translate the active selection or full spotted text cleanly for the sheet.
+          // 1. Translate the active selection / region / full spotted text for the sheet.
           val fullPrompt =
             LiveTranslateLanguageHelper.buildTranslationPrompt(
               sourceText = activeText,
@@ -913,14 +1201,13 @@ constructor(
             )
           }
 
-          // 2. Also batch-translate merged paragraphs and distribute back across constituent lines
-          // so rotated overlay cards render localized text seamlessly in place.
+          // 2. Batch-translate merged paragraphs prioritizing blocks in the current viewport first
+          // so zoomed-in documents translate visible regions immediately without dropping context.
+          val srcBitmap = _currentBitmap.value
           val bitmapAspect =
-            _currentBitmap.value?.let {
-              it.width.toFloat() / it.height.coerceAtLeast(1).toFloat()
-            } ?: 1f
+            srcBitmap?.let { it.width.toFloat() / it.height.coerceAtLeast(1).toFloat() } ?: 1f
           val targetBlocks = _uiState.value.selectedBlocksForTranslation
-          val paragraphs =
+          val allParagraphs =
             linkedMapOf<String, MutableList<SpottedTextBlock>>()
               .apply {
                 for (block in targetBlocks) {
@@ -928,21 +1215,32 @@ constructor(
                 }
               }
               .entries
-              .take(MAX_OVERLAY_BLOCKS_TO_TRANSLATE)
               .map { it.key to it.value.toList() }
 
+          val candidateParagraphs =
+            allParagraphs.filter { (id, _) -> id !in translatedParagraphsById }.ifEmpty { allParagraphs }
+          val paragraphs =
+            OfflineLensInpaintHelper.prioritizeParagraphsForTranslation(
+              paragraphs = candidateParagraphs,
+              viewportNormRect = currentViewportNormRect,
+              maxCount = MAX_OVERLAY_BLOCKS_TO_TRANSLATE,
+            )
+
           if (paragraphs.size == 1) {
+            val (onlyParaId, onlyLines) = paragraphs.first()
+            translatedParagraphsById[onlyParaId] = cleanTranslation
             val lineTranslations =
               OfflineLensTextFormatter.distributeParagraphTranslationAcrossLines(
                 translatedParagraph = cleanTranslation,
-                linesInParagraph = paragraphs.first().second,
+                linesInParagraph = onlyLines,
                 aspectRatio = bitmapAspect,
               )
             _uiState.update { current ->
               current.copy(
                 spottedBlocks =
                   current.spottedBlocks.map { block ->
-                    block.copy(translatedText = lineTranslations[block.id])
+                    val tx = lineTranslations[block.id] ?: block.translatedText
+                    block.copy(translatedText = tx)
                   },
                 showTranslatedOverlay = enableOverlayAfter,
               )
@@ -950,7 +1248,7 @@ constructor(
           } else if (paragraphs.size > 1) {
             val translatedById = mutableMapOf<String, String>()
             if (isVoxNexusMtModel(translator)) {
-              for ((_, linesInPara) in paragraphs) {
+              for ((paraId, linesInPara) in paragraphs) {
                 currentCoroutineContext().ensureActive()
                 val joinedPara =
                   linesInPara
@@ -970,6 +1268,7 @@ constructor(
                       ),
                   ).trim()
                 if (txParagraph.isNotEmpty()) {
+                  translatedParagraphsById[paraId] = txParagraph
                   val distributed =
                     OfflineLensTextFormatter.distributeParagraphTranslationAcrossLines(
                       translatedParagraph = txParagraph,
@@ -994,10 +1293,12 @@ constructor(
                     expectedCount = chunk.size,
                   )
                 parsed.forEach { (idx, txParagraph) ->
+                  val (paraId, linesInPara) = chunk[idx]
+                  translatedParagraphsById[paraId] = txParagraph
                   val distributed =
                     OfflineLensTextFormatter.distributeParagraphTranslationAcrossLines(
                       translatedParagraph = txParagraph,
-                      linesInParagraph = chunk[idx].second,
+                      linesInParagraph = linesInPara,
                       aspectRatio = bitmapAspect,
                     )
                   translatedById.putAll(distributed)
@@ -1009,13 +1310,35 @@ constructor(
                 current.copy(
                   spottedBlocks =
                     current.spottedBlocks.map { block ->
-                      block.copy(translatedText = translatedById[block.id])
+                      val tx = translatedById[block.id] ?: block.translatedText
+                      block.copy(translatedText = tx)
                     },
                   showTranslatedOverlay = enableOverlayAfter,
                 )
               }
             }
           }
+
+          val finalBlocks = _uiState.value.spottedBlocks
+          val overlays =
+            withContext(ioDispatcher) {
+              OfflineLensInpaintHelper.buildInpaintedParagraphOverlays(
+                bitmap = srcBitmap,
+                blocks = finalBlocks,
+                translatedParagraphsById = translatedParagraphsById.toMap(),
+                aspectRatio = bitmapAspect,
+              )
+            }
+          val totalParaCount = finalBlocks.map { it.paragraphId }.toSet().size
+          _uiState.update {
+            it.copy(
+              overlayParagraphs = overlays,
+              translatedParagraphsCount = overlays.size,
+              totalParagraphsCount = totalParaCount,
+              showTranslatedOverlay = enableOverlayAfter && overlays.isNotEmpty(),
+            )
+          }
+          autoSaveCurrentScan()
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
@@ -1031,6 +1354,233 @@ constructor(
         }
       }
   }
+
+  /** Queries local multimodal VLM (or text LLM + OCR text) about the photo or cropped selection. */
+  fun askAiAboutImageOrSelection(question: String) {
+    val cleanQ = question.trim()
+    if (cleanQ.isEmpty()) return
+    val state = _uiState.value
+    val aiModel = state.selectedAiModel ?: state.availableAiModels.firstOrNull()
+    if (aiModel == null) {
+      _uiState.update {
+        it.copy(
+          isResultSheetExpanded = true,
+          errorMessage = context.getString(R.string.offline_lens_ask_ai_no_model_hint),
+        )
+      }
+      return
+    }
+
+    askAiJob?.cancel()
+    askAiJob =
+      viewModelScope.launch {
+        _uiState.update {
+          it.copy(
+            isAskingAi = true,
+            aiPromptText = cleanQ,
+            aiAnswerText = "",
+            isResultSheetExpanded = true,
+            errorMessage = null,
+          )
+        }
+        updateHostBusyState()
+
+        var visualBitmap: Bitmap? = null
+        try {
+          val ready = ensureTranslatorReadyWithRamFallback(aiModel)
+          if (!ready) {
+            _uiState.update {
+              it.copy(
+                isAskingAi = false,
+                errorMessage = context.getString(R.string.offline_lens_initializing_translator),
+              )
+            }
+            updateHostBusyState()
+            return@launch
+          }
+
+          val src = _currentBitmap.value
+          val activeRegion = _uiState.value.activeRegionNorm
+          if (aiModel.supportImage && src != null && !src.isRecycled) {
+            val cropRect = activeRegion ?: NormalizedRect(0f, 0f, 1f, 1f)
+            visualBitmap =
+              withContext(ioDispatcher) {
+                OfflineLensInpaintHelper.cropRegionToBitmap(src, cropRect, maxLongestDim = 1024)
+              }
+          }
+
+          val ocrContext = _uiState.value.activeTextForActions
+          val promptWithContext =
+            OfflineLensTextFormatter.buildAskAiPrompt(
+              userQuestion = cleanQ,
+              ocrContextText = ocrContext,
+              hasImageAttached = visualBitmap != null,
+              isRegionCrop = activeRegion != null,
+            )
+
+          val answer =
+            try {
+              runStreamingAskAiInference(
+                model = aiModel,
+                prompt = promptWithContext,
+                image = visualBitmap,
+              )
+            } catch (imageErr: Exception) {
+              if (imageErr is CancellationException) throw imageErr
+              if (visualBitmap != null) {
+                Log.w(TAG, "VLM image inference failed; retrying with OCR context", imageErr)
+                runStreamingAskAiInference(
+                  model = aiModel,
+                  prompt =
+                    OfflineLensTextFormatter.buildAskAiPrompt(
+                      userQuestion = cleanQ,
+                      ocrContextText = ocrContext,
+                      hasImageAttached = false,
+                      isRegionCrop = false,
+                    ),
+                  image = null,
+                )
+              } else {
+                throw imageErr
+              }
+            }
+
+          _uiState.update { it.copy(aiAnswerText = answer.trim()) }
+          if (answer.isNotBlank()) {
+            autoSaveCurrentScan()
+          }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          Log.w(TAG, "Offline Lens Ask AI failed", e)
+          _uiState.update {
+            it.copy(errorMessage = e.message?.takeIf { m -> m.isNotBlank() } ?: "AI query failed")
+          }
+        } finally {
+          if (visualBitmap != null && visualBitmap !== _currentBitmap.value && !visualBitmap.isRecycled) {
+            visualBitmap.recycle()
+          }
+          _uiState.update { it.copy(isAskingAi = false) }
+          updateHostBusyState()
+        }
+      }
+  }
+
+  fun stopAskAi() {
+    askAiJob?.cancel()
+    askAiJob = null
+    _uiState.value.selectedAiModel?.let { model ->
+      if (model.instance != null) runCatching { model.runtimeHelper.stopResponse(model) }
+    }
+    _uiState.update { it.copy(isAskingAi = false) }
+    updateHostBusyState()
+  }
+
+  private suspend fun runStreamingAskAiInference(
+    model: Model,
+    prompt: String,
+    image: Bitmap?,
+  ): String =
+    withContext(inferenceDispatcher) {
+      currentCoroutineContext().ensureActive()
+      val completion = CompletableDeferred<String>()
+      val builder = StringBuilder()
+
+      model.runtimeHelper.runInference(
+        model = model,
+        input = prompt,
+        images = if (image != null) listOf(image) else emptyList(),
+        extraContext = mapOf(EXTRA_CONTEXT_EPHEMERAL_INFERENCE to "true"),
+        resultListener = { partial, done, _ ->
+          if (partial.isNotEmpty()) {
+            builder.append(partial)
+            val snapshot = builder.toString()
+            _uiState.update { it.copy(aiAnswerText = snapshot) }
+          }
+          if (done && !completion.isCompleted) {
+            completion.complete(builder.toString())
+          }
+        },
+        cleanUpListener = {
+          if (!completion.isCompleted) completion.complete(builder.toString())
+        },
+        onError = { msg ->
+          if (!completion.isCompleted) {
+            completion.completeExceptionally(IllegalStateException(msg.ifBlank { "AI query failed" }))
+          }
+        },
+        coroutineScope = this,
+      )
+
+      try {
+        completion.await()
+      } catch (e: CancellationException) {
+        runCatching { model.runtimeHelper.stopResponse(model) }
+        throw e
+      }
+    }
+
+  suspend fun exportTranslatedBitmapForShare(): File? {
+    val src = _currentBitmap.value ?: return null
+    val overlays = ensureBuiltOverlaysForExport(src) ?: return null
+    _uiState.update { it.copy(isExportingImage = true) }
+    return try {
+      withContext(ioDispatcher) {
+        val baked = OfflineLensImageExporter.renderTranslatedBitmapForExport(src, overlays)
+        try {
+          OfflineLensImageExporter.saveExportedBitmapForShare(context, baked)
+        } finally {
+          if (baked !== src && !baked.isRecycled) baked.recycle()
+        }
+      }
+    } finally {
+      _uiState.update { it.copy(isExportingImage = false) }
+    }
+  }
+
+  suspend fun saveTranslatedBitmapToGallery(): Boolean {
+    val src = _currentBitmap.value ?: return false
+    val overlays = ensureBuiltOverlaysForExport(src) ?: return false
+    _uiState.update { it.copy(isExportingImage = true) }
+    return try {
+      withContext(ioDispatcher) {
+        val baked = OfflineLensImageExporter.renderTranslatedBitmapForExport(src, overlays)
+        try {
+          OfflineLensImageExporter.saveExportedBitmapToGallery(context, baked) != null
+        } finally {
+          if (baked !== src && !baked.isRecycled) baked.recycle()
+        }
+      }
+    } finally {
+      _uiState.update { it.copy(isExportingImage = false) }
+    }
+  }
+
+  private suspend fun ensureBuiltOverlaysForExport(
+    src: Bitmap,
+  ): List<com.google.ai.edge.gallery.customtasks.offlinelens.models.InpaintedParagraphOverlay>? {
+    val existing = _uiState.value.overlayParagraphs
+    if (existing.isNotEmpty()) return existing
+    val blocks = _uiState.value.spottedBlocks
+    if (blocks.isEmpty()) return null
+    val aspect = src.width.toFloat() / src.height.coerceAtLeast(1).toFloat()
+    val rebuilt =
+      withContext(ioDispatcher) {
+        OfflineLensInpaintHelper.buildInpaintedParagraphOverlays(
+          bitmap = src,
+          blocks = blocks,
+          translatedParagraphsById = translatedParagraphsById.toMap(),
+          aspectRatio = aspect,
+        )
+      }
+    return rebuilt.takeIf { it.isNotEmpty() }
+  }
+
+  fun openHistoryRecord(record: OfflineLensHistoryRecord) = openHistoryRecordInternal(record)
+
+  fun deleteHistoryRecord(scanId: String) = deleteHistoryRecordInternal(scanId)
+
+  fun clearAllHistory() = clearAllHistoryInternal()
 
   private suspend fun ensureTranslatorReadyWithRamFallback(translator: Model): Boolean {
     if (translator.instance != null) return true
@@ -1113,15 +1663,16 @@ constructor(
     stopScan()
     translateJob?.cancel()
     translateJob = null
+    stopAskAi()
     imageLoadJob?.cancel()
     imageLoadJob = null
-    _uiState.update { it.copy(isTranslating = false, isScanning = false) }
+    _uiState.update { it.copy(isTranslating = false, isScanning = false, isAskingAi = false) }
     updateHostBusyState()
   }
 
   private fun updateHostBusyState() {
     val state = _uiState.value
-    onRunningStateChangedCallback(state.isScanning || state.isTranslating)
+    onRunningStateChangedCallback(state.isScanning || state.isTranslating || state.isAskingAi)
   }
 
   override fun onCleared() {

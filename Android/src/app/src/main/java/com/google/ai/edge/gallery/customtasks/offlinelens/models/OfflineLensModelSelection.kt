@@ -48,6 +48,27 @@ internal fun isOfflineLensOcrModel(model: Model): Boolean =
 /** Accepts selectable TTS engines for Offline Lens "Listen" playback. */
 internal fun isOfflineLensTtsModel(model: Model): Boolean = model.modelType == ModelType.TTS
 
+/** Returns `true` when [model] is a multimodal VLM usable for "Ask AI about this image/crop". */
+internal fun isOfflineLensVisionAiModel(model: Model): Boolean =
+  model.modelType == ModelType.TASK && model.supportImage && !isOfflineLensOcrModel(model)
+
+/**
+ * Returns `true` when [model] can answer free-form "Ask AI" queries in Offline Lens (either
+ * multimodal VLMs with direct vision input or general LLMs grounded by extracted OCR text).
+ */
+internal fun isOfflineLensAskAiModel(model: Model): Boolean =
+  model.modelType == ModelType.TASK && !isOfflineLensOcrModel(model) && !isVoxNexusMtModel(model)
+
+/** Returns `true` when [model] can translate recognized text offline in Offline Lens. */
+internal fun isOfflineLensTranslatorModel(model: Model): Boolean =
+  model.modelType == ModelType.TASK && !isOfflineLensOcrModel(model)
+
+/** Sorts multimodal vision VLMs before text-only LLMs so Ask AI picks VLMs by default. */
+internal fun rankOfflineLensAiModels(models: List<Model>): List<Model> =
+  models.filter(::isOfflineLensAskAiModel).sortedWith(
+    compareByDescending<Model> { isOfflineLensVisionAiModel(it) }.thenBy { it.name.lowercase() }
+  )
+
 /**
  * Model selection configuration for Offline Lens:
  * - Requires a PaddleOCR-VL-1.6 model (`requiredCount = 1`) for pure offline `Spotting:` OCR.

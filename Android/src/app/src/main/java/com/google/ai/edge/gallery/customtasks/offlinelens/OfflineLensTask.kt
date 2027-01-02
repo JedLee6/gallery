@@ -24,6 +24,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.google.ai.edge.gallery.R
@@ -31,16 +34,18 @@ import com.google.ai.edge.gallery.customtasks.common.CustomTask
 import com.google.ai.edge.gallery.customtasks.common.CustomTaskData
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.OFFLINE_LENS_MODEL_SELECTION_CONFIG
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.isOfflineLensOcrModel
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.isOfflineLensTranslatorModel
 import com.google.ai.edge.gallery.customtasks.offlinelens.models.isPpOcrV6OnnxModel
+import com.google.ai.edge.gallery.customtasks.offlinelens.models.rankOfflineLensAiModels
 import com.google.ai.edge.gallery.customtasks.offlinelens.services.PpOcrV6OnnxEngine
 import com.google.ai.edge.gallery.customtasks.offlinelens.viewmodels.OfflineLensViewModel
+import com.google.ai.edge.gallery.customtasks.offlinelens.views.OfflineLensHistorySheet
 import com.google.ai.edge.gallery.customtasks.offlinelens.views.OfflineLensScreen
 import com.google.ai.edge.gallery.data.BuiltInTaskId
 import com.google.ai.edge.gallery.data.Category
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelSelectionConfig
 import com.google.ai.edge.gallery.data.ModelSelectionTarget
-import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.Task
 import com.google.ai.edge.gallery.runtime.runtimeHelper
 import com.google.ai.edge.gallery.ui.common.SpeechEngineErrorDialog
@@ -91,7 +96,7 @@ class OfflineLensTask @Inject constructor(@ApplicationContext private val contex
       context = context,
       model = model,
       taskId = task.id,
-      supportImage = isOcr && task.isVisionEnabled(model),
+      supportImage = task.isVisionEnabled(model),
       supportAudio = false,
       onDone = onDone,
       // PaddleOCR-VL-1.6 uses task prompts (`Spotting:`) directly without a system prompt wrapper.
@@ -126,12 +131,19 @@ class OfflineLensTask @Inject constructor(@ApplicationContext private val contex
     val translatorInitStatus by
       (uiState.selectedTranslatorModel?.initStatusFlow ?: selectedModel.initStatusFlow)
         .collectAsState()
+    val aiInitStatus by
+      (uiState.selectedAiModel?.initStatusFlow ?: selectedModel.initStatusFlow).collectAsState()
+    var showHistorySheet by remember { mutableStateOf(false) }
 
     DisposableEffect(customTaskData, viewModel) {
+      customTaskData.setHistoryClickHandler { showHistorySheet = true }
       viewModel.setRunningStateCallback { isBusy ->
         customTaskData.setAppBarControlsDisabled(isBusy)
       }
-      onDispose { customTaskData.setAppBarControlsDisabled(false) }
+      onDispose {
+        customTaskData.setHistoryClickHandler(null)
+        customTaskData.setAppBarControlsDisabled(false)
+      }
     }
 
     LaunchedEffect(
@@ -139,16 +151,14 @@ class OfflineLensTask @Inject constructor(@ApplicationContext private val contex
       ocrInitStatus,
       modelManagerUiState.modelDownloadStatus,
     ) {
-      val downloadedTranslators =
-        customTaskData.modelManagerViewModel
-          .getAllDownloadedModels()
-          .filter { candidate ->
-            candidate.modelType == ModelType.TASK && !isOfflineLensOcrModel(candidate)
-          }
+      val allDownloaded = customTaskData.modelManagerViewModel.getAllDownloadedModels()
+      val downloadedTranslators = allDownloaded.filter(::isOfflineLensTranslatorModel)
+      val downloadedAiModels = rankOfflineLensAiModels(allDownloaded)
       viewModel.registerHostContext(
         ocrModel = selectedModel,
         isOcrReady = ocrInitStatus is Model.InitializationStatus.Initialized,
         availableTranslatorModels = downloadedTranslators,
+        availableAiModels = downloadedAiModels,
         onInitializeModel = { targetModel ->
           customTaskData.modelManagerViewModel.initializeModel(
             context = appContext,
@@ -166,7 +176,12 @@ class OfflineLensTask @Inject constructor(@ApplicationContext private val contex
       )
     }
 
-    LaunchedEffect(translatorInitStatus, uiState.selectedTranslatorModel?.name) {
+    LaunchedEffect(
+      translatorInitStatus,
+      uiState.selectedTranslatorModel?.name,
+      aiInitStatus,
+      uiState.selectedAiModel?.name,
+    ) {
       viewModel.syncTranslatorModelStatus()
     }
 
@@ -174,6 +189,7 @@ class OfflineLensTask @Inject constructor(@ApplicationContext private val contex
       bottomPadding = customTaskData.bottomPadding,
       uiState = uiState,
       viewModel = viewModel,
+      onOpenHistory = { showHistorySheet = true },
       onChooseTtsModel = {
         viewModel.stopSpeaking()
         customTaskData.navigateToModelSelection(ModelSelectionTarget.TTS_MODEL)
@@ -183,6 +199,16 @@ class OfflineLensTask @Inject constructor(@ApplicationContext private val contex
         customTaskData.navigateToModelSelection(ModelSelectionTarget.MAIN_MODEL)
       },
     )
+
+    if (showHistorySheet) {
+      OfflineLensHistorySheet(
+        records = uiState.historyRecords,
+        onOpenRecord = { record -> viewModel.openHistoryRecord(record) },
+        onDeleteRecord = { scanId -> viewModel.deleteHistoryRecord(scanId) },
+        onClearAll = { viewModel.clearAllHistory() },
+        onDismiss = { showHistorySheet = false },
+      )
+    }
 
     uiState.speechEngineError?.let { engineError ->
       val openSpeechServicesStorePage = rememberOpenSpeechServicesStorePage()

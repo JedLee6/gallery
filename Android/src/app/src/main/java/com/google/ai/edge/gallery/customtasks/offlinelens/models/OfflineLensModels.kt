@@ -134,6 +134,9 @@ data class OfflineLensUiState(
   val scanMode: OfflineLensScanMode = OfflineLensScanMode.AUTO_TILED,
   val orientationMode: OfflineLensOrientationMode = OfflineLensOrientationMode.AUTO,
   val spottedBlocks: List<SpottedTextBlock> = emptyList(),
+  val overlayParagraphs: List<InpaintedParagraphOverlay> = emptyList(),
+  val translatedParagraphsCount: Int = 0,
+  val totalParagraphsCount: Int = 0,
   val rawFallbackText: String = "",
   val selection: LensTextSelection? = null,
   val speakingBlockId: String? = null,
@@ -147,6 +150,17 @@ data class OfflineLensUiState(
   val isTranslating: Boolean = false,
   val translatedText: String = "",
   val showTranslatedOverlay: Boolean = false,
+  val availableAiModels: List<Model> = emptyList(),
+  val selectedAiModel: Model? = null,
+  val isAiModelInitializing: Boolean = false,
+  val isAskingAi: Boolean = false,
+  val aiPromptText: String = "",
+  val aiAnswerText: String = "",
+  val isRegionToolActive: Boolean = false,
+  val activeRegionNorm: NormalizedRect? = null,
+  val regionCropPreviewBitmap: android.graphics.Bitmap? = null,
+  val isExportingImage: Boolean = false,
+  val historyRecords: List<OfflineLensHistoryRecord> = emptyList(),
   val isResultSheetExpanded: Boolean = true,
   val scanDurationMs: Long? = null,
   val errorMessage: String? = null,
@@ -172,9 +186,16 @@ data class OfflineLensUiState(
   val selectedCharCount: Int
     get() = OfflineLensSelectionHelper.extractSelectedText(spottedBlocks, selection).length
 
+  val regionBlocks: List<SpottedTextBlock>
+    get() {
+      val region = activeRegionNorm ?: return spottedBlocks
+      val inside = spottedBlocks.filter { it.boundingBox.intersects(region) }
+      return inside.ifEmpty { spottedBlocks }
+    }
+
   val selectedBlocksForTranslation: List<SpottedTextBlock>
     get() {
-      val range = selectedLineIndices ?: return spottedBlocks
+      val range = selectedLineIndices ?: return regionBlocks
       val paraIds = range.map { spottedBlocks[it].paragraphId }.toSet()
       return spottedBlocks.filter { it.paragraphId in paraIds }
     }
@@ -184,8 +205,8 @@ data class OfflineLensUiState(
       when {
         spottedBlocks.isNotEmpty() && selection != null ->
           OfflineLensSelectionHelper.extractSelectedText(spottedBlocks, selection)
-            .ifBlank { OfflineLensTextFormatter.formatParagraphs(spottedBlocks) }
-        spottedBlocks.isNotEmpty() -> OfflineLensTextFormatter.formatParagraphs(spottedBlocks)
+            .ifBlank { OfflineLensTextFormatter.formatParagraphs(regionBlocks) }
+        spottedBlocks.isNotEmpty() -> OfflineLensTextFormatter.formatParagraphs(regionBlocks)
         else -> rawFallbackText.trim()
       }
 }
@@ -480,5 +501,67 @@ object OfflineLensTextFormatter {
       }
     }
     return out
+  }
+
+  /** Maps OCR blocks detected inside a normalized [region] crop back into full image `[0..1]` space. */
+  fun projectRegionBlocksToFullImage(
+    cropBlocks: List<SpottedTextBlock>,
+    region: NormalizedRect,
+    paragraphPrefix: String = "reg_",
+  ): List<SpottedTextBlock> {
+    val rW = region.width.coerceAtLeast(1e-4f)
+    val rH = region.height.coerceAtLeast(1e-4f)
+    fun mapPt(pt: NormalizedPoint) =
+      NormalizedPoint(
+        x = (region.left + pt.x.coerceIn(0f, 1f) * rW).coerceIn(0f, 1f),
+        y = (region.top + pt.y.coerceIn(0f, 1f) * rH).coerceIn(0f, 1f),
+      )
+    return cropBlocks.map { blk ->
+      val mappedQuad = blk.quad.map(::mapPt)
+      val mappedBox =
+        NormalizedRect(
+          left = (region.left + blk.boundingBox.left.coerceIn(0f, 1f) * rW).coerceIn(0f, 1f),
+          top = (region.top + blk.boundingBox.top.coerceIn(0f, 1f) * rH).coerceIn(0f, 1f),
+          right = (region.left + blk.boundingBox.right.coerceIn(0f, 1f) * rW).coerceIn(0f, 1f),
+          bottom = (region.top + blk.boundingBox.bottom.coerceIn(0f, 1f) * rH).coerceIn(0f, 1f),
+        )
+      blk.copy(
+        id = "$paragraphPrefix${blk.id}",
+        quad = mappedQuad,
+        boundingBox = mappedBox,
+        paragraphId = "$paragraphPrefix${blk.paragraphId}",
+      )
+    }
+  }
+
+  /** Builds a prompt for Ask AI combining user question and recognized OCR context. */
+  fun buildAskAiPrompt(
+    userQuestion: String,
+    ocrContextText: String,
+    hasImageAttached: Boolean,
+    isRegionCrop: Boolean,
+  ): String {
+    val cleanQ = userQuestion.trim()
+    val cleanOcr = ocrContextText.trim().take(3600)
+    return buildString {
+      if (hasImageAttached) {
+        appendLine(
+          if (isRegionCrop) {
+            "Answer the user's question about the cropped region image provided."
+          } else {
+            "Answer the user's question about the photo provided."
+          }
+        )
+      } else {
+        appendLine("Answer the user's question accurately using the OCR text extracted from the photo.")
+      }
+      if (cleanOcr.isNotEmpty()) {
+        appendLine()
+        appendLine("Recognized OCR text:")
+        appendLine(cleanOcr)
+      }
+      appendLine()
+      append("Question: ").append(cleanQ)
+    }.trim()
   }
 }

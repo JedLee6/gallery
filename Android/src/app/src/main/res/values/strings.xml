@@ -2960,4 +2960,41 @@
   <string name="screentranslator_last_capture_empty" translatable="true" description="Empty placeholder before any screen scan has been run. [CHAR_LIMIT=120]">Enable the floating bubble, switch to any app, game, manga, or chat, and tap the bubble to scan or copy text.</string>
   <string name="screentranslator_copy_all" translatable="true" description="Button copying all extracted or translated text to clipboard. [CHAR_LIMIT=25]">Copy all</string>
   <string name="screentranslator_copied_toast" translatable="true" description="Toast confirmation after copying text from Screen Translator. [CHAR_LIMIT=40]">Copied %1$d characters</string>
+  <string name="offline_lens_region_lasso" translatable="true" description="Button toggling region crop or lasso selection mode in Offline Lens. [CHAR_LIMIT=20]">Region</string>
+  <string name="offline_lens_region_hint" translatable="true" description="Hint overlay shown while region/lasso selection mode is active. [CHAR_LIMIT=45]">Drag or circle an area on the photo</string>
+  <string name="offline_lens_region_scan_ocr" translatable="true" description="Action pill running high-res OCR on the selected region. [CHAR_LIMIT=20]">OCR region</string>
+  <string name="offline_lens_region_ask_ai" translatable="true" description="Action pill querying local AI about the selected region. [CHAR_LIMIT=20]">Ask AI</string>
+  <string name="offline_lens_region_clear" translatable="true" description="Action pill clearing active region crop. [CHAR_LIMIT=20]">Clear</string>
+  <string name="offline_lens_peek_hold" translatable="true" description="Hold pill revealing the original untouched photo while pressed. [CHAR_LIMIT=25]">Hold to peek</string>
+  <string name="offline_lens_peek_active" translatable="true" description="Status badge shown while user holds to view the original image. [CHAR_LIMIT=25]">Showing original</string>
+  <string name="offline_lens_split_compare" translatable="true" description="Toggle pill enabling interactive before/after split wipe comparison. [CHAR_LIMIT=20]">Split</string>
+  <string name="offline_lens_share_translated" translatable="true" description="Button exporting and sharing the image with inpainted translations. [CHAR_LIMIT=25]">Share photo</string>
+  <string name="offline_lens_save_translated" translatable="true" description="Button saving the image with inpainted translations to Pictures. [CHAR_LIMIT=25]">Save photo</string>
+  <string name="offline_lens_saved_gallery_snackbar" translatable="true" description="Snackbar shown after saving translated image to device gallery. [CHAR_LIMIT=60]">Saved translated photo to Pictures/EdgeGallery</string>
+  <string name="offline_lens_save_failed_snackbar" translatable="true" description="Error snackbar shown when exporting translated photo fails. [CHAR_LIMIT=45]">Could not export translated photo</string>
+  <string name="offline_lens_share_chooser_title" translatable="true" description="System share sheet chooser title for exported translated photo. [CHAR_LIMIT=35]">Share translated photo</string>
+  <string name="offline_lens_paragraphs_progress" translatable="true" description="Progress note when dense document has more paragraphs than batch cap. [CHAR_LIMIT=65]">%1$d/%2$d paragraphs translated (pan &amp; tap Translate for more)</string>
+  <string name="offline_lens_ask_ai_title" translatable="true" description="Section heading for asking local VLM/LLM about photo or region. [CHAR_LIMIT=35]">Ask about this image</string>
+  <string name="offline_lens_ask_ai_vision_badge" translatable="true" description="Badge indicating a multimodal VLM supports image input. [CHAR_LIMIT=15]">Vision</string>
+  <string name="offline_lens_ask_ai_text_badge" translatable="true" description="Badge indicating a text-only LLM uses OCR text context. [CHAR_LIMIT=15]">Text</string>
+  <string name="offline_lens_ask_ai_region_scope" translatable="true" description="Scope badge when an active region crop is attached to Ask AI. [CHAR_LIMIT=25]">Selected crop</string>
+  <string name="offline_lens_ask_ai_full_scope" translatable="true" description="Scope badge when full photo is used for Ask AI. [CHAR_LIMIT=25]">Full photo</string>
+  <string name="offline_lens_ask_ai_hint" translatable="true" description="Placeholder in the Ask AI inline prompt field. [CHAR_LIMIT=55]">Ask about this image or selection…</string>
+  <string name="offline_lens_ask_ai_send" translatable="true" description="Send prompt button for Ask AI. [CHAR_LIMIT=15]">Ask</string>
+  <string name="offline_lens_ask_ai_stop" translatable="true" description="Stop button while Ask AI is generating. [CHAR_LIMIT=15]">Stop</string>
+  <string name="offline_lens_ask_ai_no_model_hint" translatable="true" description="Hint when no VLM or LLM is downloaded for Ask AI. [CHAR_LIMIT=120]">Download a multimodal VLM (e.g., Gemma or Qwen-VL in Ask Image) or LLM to ask questions about photos.</string>
+  <string name="offline_lens_chip_explain" translatable="true" description="Quick prompt chip in Offline Lens Ask AI bar. [CHAR_LIMIT=25]">Explain this</string>
+  <string name="offline_lens_chip_summarize" translatable="true" description="Quick prompt chip to summarize extracted text. [CHAR_LIMIT=25]">Summarize</string>
+  <string name="offline_lens_chip_solve_math" translatable="true" description="Quick prompt chip to solve math problems in selection. [CHAR_LIMIT=25]">Solve math</string>
+  <string name="offline_lens_chip_extract_table" translatable="true" description="Quick prompt chip to extract tables as Markdown. [CHAR_LIMIT=35]">Extract table as Markdown</string>
+  <string name="offline_lens_ai_answer_title" translatable="true" description="Header label for local AI answer card. [CHAR_LIMIT=25]">AI Answer</string>
+  <string name="offline_lens_history_cd" translatable="true" description="Content description for Offline Lens recent scans history button. [CHAR_LIMIT=25]">Recent scans</string>
+  <string name="offline_lens_history_title" translatable="true" description="Heading of the Offline Lens recent scans history side sheet. [CHAR_LIMIT=30]">Recent Scans</string>
+  <string name="offline_lens_history_search_hint" translatable="true" description="Search box placeholder in Offline Lens scan history. [CHAR_LIMIT=55]">Search scans, translations, or AI answers…</string>
+  <string name="offline_lens_history_empty" translatable="true" description="Empty state message when no Offline Lens scans are stored yet. [CHAR_LIMIT=120]">No scans saved yet. Capture a photo or pick an image to revisit it anytime offline.</string>
+  <string name="offline_lens_history_clear_all" translatable="true" description="Button clearing all saved Offline Lens scan history entries. [CHAR_LIMIT=25]">Clear all</string>
+  <string name="offline_lens_history_clear_confirm_title" translatable="true" description="Confirmation dialog title before clearing Offline Lens history. [CHAR_LIMIT=40]">Clear scan history?</string>
+  <string name="offline_lens_history_clear_confirm_body" translatable="true" description="Confirmation dialog body before deleting saved Offline Lens scans. [CHAR_LIMIT=110]">Delete all saved Offline Lens scan records and cached image copies?</string>
+  <string name="offline_lens_history_blocks_count" translatable="true" description="Metadata badge showing how many OCR blocks were found in a saved scan. [CHAR_LIMIT=30]">%1$d text blocks</string>
+  <string name="offline_lens_history_untitled" translatable="true" description="Fallback title for a saved Offline Lens scan without extracted text. [CHAR_LIMIT=30]">Scanned image</string>
 </resources>
