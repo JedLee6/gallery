@@ -16,6 +16,8 @@
 
 package com.google.ai.edge.gallery.customtasks.livechat.models
 
+import kotlin.math.roundToLong
+
 /** Visual phase of the live ASR utterance endpointing indicator shown at the end of draft text. */
 enum class LiveSpeechEndpointUiPhase {
   /** No live recognizing text / indicator hidden. */
@@ -196,12 +198,13 @@ internal class LiveChatSilenceEndpointDetector(
       }
       val elapsedSinceSpeech = (nowMs - lastSpeechActivityMs).coerceAtLeast(0L)
       val remaining = (silenceThresholdMs - elapsedSinceSpeech).coerceAtLeast(0L)
+      val effectiveGraceMs = minOf(recognizingToCountdownGraceMs, silenceThresholdMs / 2)
       val recentVoiceOrTranscript =
         consecutiveVoiceFrames > 0 ||
-          (lastVoiceFrameMs > 0L && (nowMs - lastVoiceFrameMs) < recognizingToCountdownGraceMs) ||
+          (lastVoiceFrameMs > 0L && (nowMs - lastVoiceFrameMs) < effectiveGraceMs) ||
           (lastTranscriptChangeMs > 0L &&
-            (nowMs - lastTranscriptChangeMs) < recognizingToCountdownGraceMs)
-      return if (recentVoiceOrTranscript || elapsedSinceSpeech < recognizingToCountdownGraceMs) {
+            (nowMs - lastTranscriptChangeMs) < effectiveGraceMs)
+      return if (recentVoiceOrTranscript || elapsedSinceSpeech < effectiveGraceMs) {
         SilenceEndpointStatus(
           phase = LiveSpeechEndpointUiPhase.RECOGNIZING,
           remainingMs = remaining,
@@ -221,13 +224,22 @@ internal class LiveChatSilenceEndpointDetector(
     text.trim().replace(WHITESPACE_REGEX, " ")
 
   companion object {
-    const val MIN_SILENCE_SUBMIT_DELAY_MS = 200L
+    const val MIN_SILENCE_SUBMIT_DELAY_MS = 0L
     const val MAX_SILENCE_SUBMIT_DELAY_MS = 2_000L
     const val DEFAULT_SILENCE_SUBMIT_DELAY_MS = 1_250L
     const val DEFAULT_RECOGNIZING_TO_COUNTDOWN_GRACE_MS = 180L
+    const val MIN_SILENCE_SUBMIT_DELAY_SECONDS = MIN_SILENCE_SUBMIT_DELAY_MS / 1000f
+    const val MAX_SILENCE_SUBMIT_DELAY_SECONDS = MAX_SILENCE_SUBMIT_DELAY_MS / 1000f
 
     fun clampThresholdMs(thresholdMs: Long): Long =
       thresholdMs.coerceIn(MIN_SILENCE_SUBMIT_DELAY_MS, MAX_SILENCE_SUBMIT_DELAY_MS)
+
+    /** Snaps slider seconds in `[0.0s, 2.0s]` cleanly to 50 ms increments. */
+    fun snapSecondsToMs(rawSeconds: Float): Long {
+      if (!rawSeconds.isFinite()) return DEFAULT_SILENCE_SUBMIT_DELAY_MS
+      val stepped = (rawSeconds * 20f).roundToLong() * 50L
+      return clampThresholdMs(stepped)
+    }
     const val DEFAULT_MIN_VOICE_AMPLITUDE_THRESHOLD = 0.18f
     const val DEFAULT_NOISE_FLOOR_MARGIN = 0.10f
     const val DEFAULT_SUSTAINED_VOICE_FRAMES_REQUIRED = 2

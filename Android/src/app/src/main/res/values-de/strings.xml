@@ -1980,7 +1980,7 @@
   <string name="livechat_silence_pace_chip">Pause: %1$s</string>
   <string name="livechat_silence_pace_title">Sprechpause-Limit</string>
   <string name="livechat_silence_pace_subtitle">Wartezeit nach Stille vor dem automatischen Senden</string>
-  <string name="livechat_silence_pace_fast">0,2s Schnell</string>
+  <string name="livechat_silence_pace_fast">0,0s Schnell</string>
   <string name="livechat_silence_pace_patient">2,0s Geduldig</string>
   <string name="livechat_barge_in_chip">Unterbrechen: %1$s</string>
   <string name="livechat_barge_in_ducked_chip">Leiser…</string>

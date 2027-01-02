@@ -246,11 +246,34 @@ class LiveChatSilenceEndpointDetectorTest {
     val detector = LiveChatSilenceEndpointDetector()
     assertEquals(1_250L, detector.currentSilenceThresholdMs())
 
-    detector.setSilenceThresholdMs(50L)
+    detector.setSilenceThresholdMs(-50L)
+    assertEquals(0L, detector.currentSilenceThresholdMs())
     assertEquals(LiveChatSilenceEndpointDetector.MIN_SILENCE_SUBMIT_DELAY_MS, detector.currentSilenceThresholdMs())
 
+    detector.setSilenceThresholdMs(0L)
+    assertEquals(0L, detector.currentSilenceThresholdMs())
+    assertEquals(0L, LiveChatSilenceEndpointDetector.snapSecondsToMs(0.0f))
+    assertTrue(detector.onUserTranscriptUpdated("instant test", nowMs = 200L))
+    assertEquals(0L, detector.remainingDelayMs(nowMs = 200L))
+
+    detector.setSilenceThresholdMs(100L)
+    assertEquals(100L, detector.currentSilenceThresholdMs())
+    assertEquals(100L, LiveChatSilenceEndpointDetector.snapSecondsToMs(0.1f))
+    assertEquals(1_250L, LiveChatSilenceEndpointDetector.snapSecondsToMs(1.25f))
+    assertEquals(2_000L, LiveChatSilenceEndpointDetector.snapSecondsToMs(2.0f))
+
     detector.setSilenceThresholdMs(5_000L)
+    assertEquals(2_000L, detector.currentSilenceThresholdMs())
     assertEquals(LiveChatSilenceEndpointDetector.MAX_SILENCE_SUBMIT_DELAY_MS, detector.currentSilenceThresholdMs())
+
+    assertTrue(detector.onUserTranscriptUpdated("ultra fast test", nowMs = 500L))
+    detector.setSilenceThresholdMs(100L)
+    // With effectiveGraceMs capped at half of threshold (50ms), 100ms cutoff still enters QUIET_COUNTDOWN before firing.
+    assertEquals(
+      LiveSpeechEndpointUiPhase.QUIET_COUNTDOWN,
+      detector.status(hasPendingTranscript = true, isFinalizingAsr = false, nowMs = 560L).phase,
+    )
+    assertEquals(0L, detector.remainingDelayMs(nowMs = 600L))
 
     detector.setSilenceThresholdMs(400L)
     assertTrue(detector.onUserTranscriptUpdated("quick test", nowMs = 1_000L))

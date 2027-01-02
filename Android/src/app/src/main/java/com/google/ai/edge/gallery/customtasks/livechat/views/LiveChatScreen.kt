@@ -128,6 +128,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -929,24 +930,46 @@ private fun LiveChatControlChipSurface(
 }
 
 @Composable
-private fun LiveChatSilencePacePill(
-  silenceThresholdMs: Long,
+private fun LiveChatQuickRangePill(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  chipLabel: String,
+  title: String,
+  subtitle: String? = null,
+  value: Float,
+  valueRange: ClosedFloatingPointRange<Float>,
+  enabled: Boolean = true,
+  highlighted: Boolean,
   overCamera: Boolean,
-  onSilenceThresholdChange: (Long) -> Unit,
+  minLabel: String,
+  midLabel: String? = null,
+  maxLabel: String,
+  presets: List<Float>,
+  snapValue: (Float) -> Float,
+  formatValue: (Float) -> String,
+  isSelectedPreset: (current: Float, preset: Float) -> Boolean,
+  onCommitValue: (Float) -> Unit,
 ) {
   var expanded by remember { mutableStateOf(false) }
-  val secondsValue = silenceThresholdMs / 1000f
-  val formattedSeconds = formatSecondsLabel(secondsValue)
-  val isCustom = silenceThresholdMs != LiveChatSilenceEndpointDetector.DEFAULT_SILENCE_SUBMIT_DELAY_MS
+  var sliderValue by remember { mutableFloatStateOf(value.coerceIn(valueRange)) }
+  var isDragging by remember { mutableStateOf(false) }
+
+  LaunchedEffect(value, isDragging) {
+    if (!isDragging) {
+      sliderValue = value.coerceIn(valueRange)
+    }
+  }
+
+  val displayValue = snapValue(if (isDragging) sliderValue else value)
+  val formattedValue = formatValue(displayValue)
   val iconTint =
     when {
-      isCustom -> MaterialTheme.colorScheme.primary
+      highlighted -> MaterialTheme.colorScheme.primary
       overCamera -> Color.White
       else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
   val textColor =
     when {
-      isCustom -> MaterialTheme.colorScheme.onSecondaryContainer
+      highlighted -> MaterialTheme.colorScheme.onSecondaryContainer
       overCamera -> Color.White
       else -> MaterialTheme.colorScheme.onSurface
     }
@@ -954,7 +977,7 @@ private fun LiveChatSilencePacePill(
   Box {
     LiveChatControlChipSurface(
       overCamera = overCamera,
-      highlighted = isCustom,
+      highlighted = highlighted,
       onClick = { expanded = true },
     ) {
       Row(
@@ -963,13 +986,13 @@ private fun LiveChatSilencePacePill(
         modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
       ) {
         Icon(
-          imageVector = Icons.Rounded.Timer,
+          imageVector = icon,
           contentDescription = null,
           tint = iconTint,
           modifier = Modifier.size(15.dp),
         )
         Text(
-          text = stringResource(R.string.livechat_silence_pace_chip, formattedSeconds),
+          text = chipLabel,
           style = MaterialTheme.typography.labelMedium,
           color = textColor,
           maxLines = 1,
@@ -985,7 +1008,10 @@ private fun LiveChatSilencePacePill(
 
     DropdownMenu(
       expanded = expanded,
-      onDismissRequest = { expanded = false },
+      onDismissRequest = {
+        isDragging = false
+        expanded = false
+      },
       modifier = Modifier.width(280.dp),
     ) {
       Column(
@@ -998,28 +1024,40 @@ private fun LiveChatSilencePacePill(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
-            text = stringResource(R.string.livechat_silence_pace_title),
+            text = title,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
           )
           Text(
-            text = formattedSeconds,
+            text = formattedValue,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
             color = MaterialTheme.colorScheme.primary,
           )
         }
-        Text(
-          text = stringResource(R.string.livechat_silence_pace_subtitle),
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (!subtitle.isNullOrBlank()) {
+          Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
         Slider(
-          value = secondsValue.coerceIn(0.2f, 2.0f),
-          onValueChange = { rawSeconds ->
-            val steppedMs = ((rawSeconds * 20f).roundToInt() * 50L)
-            onSilenceThresholdChange(steppedMs)
+          value = sliderValue.coerceIn(valueRange),
+          onValueChange = { raw ->
+            isDragging = true
+            sliderValue = raw
+            val snapped = snapValue(raw)
+            if (abs(snapped - value) >= 0.001f) {
+              onCommitValue(snapped)
+            }
           },
-          valueRange = 0.2f..2.0f,
-          steps = 35,
+          onValueChangeFinished = {
+            val committed = snapValue(sliderValue)
+            isDragging = false
+            sliderValue = committed
+            onCommitValue(committed)
+          },
+          valueRange = valueRange,
+          enabled = enabled,
           modifier = Modifier.fillMaxWidth(),
         )
         Row(
@@ -1027,24 +1065,37 @@ private fun LiveChatSilencePacePill(
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Text(
-            text = stringResource(R.string.livechat_silence_pace_fast),
+            text = minLabel,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+          if (!midLabel.isNullOrBlank()) {
+            Text(
+              text = midLabel,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
           Text(
-            text = stringResource(R.string.livechat_silence_pace_patient),
+            text = maxLabel,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-          listOf(400L, 800L, 1_250L, 1_800L).forEach { presetMs ->
-            val selected = silenceThresholdMs == presetMs
+          presets.forEach { preset ->
+            val selected = isSelectedPreset(displayValue, preset)
             Surface(
-              onClick = { onSilenceThresholdChange(presetMs) },
+              onClick = {
+                if (enabled) {
+                  isDragging = false
+                  sliderValue = preset
+                  onCommitValue(preset)
+                }
+              },
               shape = RoundedCornerShape(10.dp),
               color =
                 if (selected) MaterialTheme.colorScheme.primaryContainer
@@ -1052,7 +1103,7 @@ private fun LiveChatSilencePacePill(
               modifier = Modifier.weight(1f),
             ) {
               Text(
-                text = formatSecondsLabel(presetMs / 1000f),
+                text = formatValue(preset),
                 style = MaterialTheme.typography.labelSmall,
                 color =
                   if (selected) MaterialTheme.colorScheme.onPrimaryContainer
@@ -1066,6 +1117,43 @@ private fun LiveChatSilencePacePill(
       }
     }
   }
+}
+
+@Composable
+private fun LiveChatSilencePacePill(
+  silenceThresholdMs: Long,
+  overCamera: Boolean,
+  onSilenceThresholdChange: (Long) -> Unit,
+) {
+  val clampedMs = LiveChatSilenceEndpointDetector.clampThresholdMs(silenceThresholdMs)
+  val secondsValue = clampedMs / 1000f
+  val formattedSeconds = formatSecondsLabel(secondsValue)
+  val isCustom = clampedMs != LiveChatSilenceEndpointDetector.DEFAULT_SILENCE_SUBMIT_DELAY_MS
+  LiveChatQuickRangePill(
+    icon = Icons.Rounded.Timer,
+    chipLabel = stringResource(R.string.livechat_silence_pace_chip, formattedSeconds),
+    title = stringResource(R.string.livechat_silence_pace_title),
+    subtitle = stringResource(R.string.livechat_silence_pace_subtitle),
+    value = secondsValue,
+    valueRange =
+      LiveChatSilenceEndpointDetector.MIN_SILENCE_SUBMIT_DELAY_SECONDS..
+        LiveChatSilenceEndpointDetector.MAX_SILENCE_SUBMIT_DELAY_SECONDS,
+    highlighted = isCustom,
+    overCamera = overCamera,
+    minLabel = stringResource(R.string.livechat_silence_pace_fast),
+    midLabel = formatSecondsLabel(1.0f),
+    maxLabel = stringResource(R.string.livechat_silence_pace_patient),
+    presets = listOf(0.0f, 0.5f, 1.0f, 1.25f, 2.0f),
+    snapValue = { raw -> LiveChatSilenceEndpointDetector.snapSecondsToMs(raw) / 1000f },
+    formatValue = ::formatSecondsLabel,
+    isSelectedPreset = { current, preset ->
+      LiveChatSilenceEndpointDetector.snapSecondsToMs(current) ==
+        LiveChatSilenceEndpointDetector.snapSecondsToMs(preset)
+    },
+    onCommitValue = { snappedSeconds ->
+      onSilenceThresholdChange(LiveChatSilenceEndpointDetector.snapSecondsToMs(snappedSeconds))
+    },
+  )
 }
 
 @Composable
@@ -1214,141 +1302,29 @@ private fun LiveChatTtsSpeedPill(
   overCamera: Boolean,
   onSpeedChange: (Float) -> Unit,
 ) {
-  var expanded by remember { mutableStateOf(false) }
   val formattedSpeed = formatSpeedLabel(ttsSpeed)
   val isCustom = abs(ttsSpeed - 1.0f) >= 0.04f
-  val iconTint =
-    when {
-      isCustom -> MaterialTheme.colorScheme.primary
-      overCamera -> Color.White
-      else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-  val textColor =
-    when {
-      isCustom -> MaterialTheme.colorScheme.onSecondaryContainer
-      overCamera -> Color.White
-      else -> MaterialTheme.colorScheme.onSurface
-    }
-
-  Box {
-    LiveChatControlChipSurface(
-      overCamera = overCamera,
-      highlighted = isCustom,
-      onClick = { expanded = true },
-    ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-      ) {
-        Icon(
-          imageVector = Icons.Rounded.Speed,
-          contentDescription = null,
-          tint = iconTint,
-          modifier = Modifier.size(15.dp),
-        )
-        Text(
-          text = stringResource(R.string.livechat_tts_speed_chip, formattedSpeed),
-          style = MaterialTheme.typography.labelMedium,
-          color = textColor,
-          maxLines = 1,
-        )
-        Icon(
-          imageVector = Icons.Rounded.ExpandMore,
-          contentDescription = null,
-          tint = iconTint,
-          modifier = Modifier.size(15.dp),
-        )
-      }
-    }
-
-    DropdownMenu(
-      expanded = expanded,
-      onDismissRequest = { expanded = false },
-      modifier = Modifier.width(280.dp),
-    ) {
-      Column(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = stringResource(R.string.livechat_tts_speed_title),
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-          )
-          Text(
-            text = formattedSpeed,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.primary,
-          )
-        }
-        if (!supportsSpeedControl) {
-          Text(
-            text = stringResource(R.string.livechat_tts_speed_unsupported_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        Slider(
-          value = ttsSpeed.coerceIn(MIN_LIVE_CHAT_TTS_SPEED, MAX_LIVE_CHAT_TTS_SPEED),
-          onValueChange = { onSpeedChange(normalizeLiveChatTtsSpeed(it)) },
-          valueRange = MIN_LIVE_CHAT_TTS_SPEED..MAX_LIVE_CHAT_TTS_SPEED,
-          enabled = supportsSpeedControl,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Text(
-            text = "0.2x",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Text(
-            text = "1.0x",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Text(
-            text = "3.0x",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-        }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-          listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f).forEach { preset ->
-            val selected = abs(ttsSpeed - preset) < 0.04f
-            Surface(
-              onClick = { if (supportsSpeedControl) onSpeedChange(preset) },
-              shape = RoundedCornerShape(10.dp),
-              color =
-                if (selected) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceContainerHighest,
-              modifier = Modifier.weight(1f),
-            ) {
-              Text(
-                text = formatSpeedLabel(preset),
-                style = MaterialTheme.typography.labelSmall,
-                color =
-                  if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                  else MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(vertical = 6.dp),
-              )
-            }
-          }
-        }
-      }
-    }
-  }
+  LiveChatQuickRangePill(
+    icon = Icons.Rounded.Speed,
+    chipLabel = stringResource(R.string.livechat_tts_speed_chip, formattedSpeed),
+    title = stringResource(R.string.livechat_tts_speed_title),
+    subtitle =
+      if (!supportsSpeedControl) stringResource(R.string.livechat_tts_speed_unsupported_hint)
+      else null,
+    value = ttsSpeed.coerceIn(MIN_LIVE_CHAT_TTS_SPEED, MAX_LIVE_CHAT_TTS_SPEED),
+    valueRange = MIN_LIVE_CHAT_TTS_SPEED..MAX_LIVE_CHAT_TTS_SPEED,
+    enabled = supportsSpeedControl,
+    highlighted = isCustom,
+    overCamera = overCamera,
+    minLabel = "0.2x",
+    midLabel = "1.0x",
+    maxLabel = "3.0x",
+    presets = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f),
+    snapValue = ::normalizeLiveChatTtsSpeed,
+    formatValue = ::formatSpeedLabel,
+    isSelectedPreset = { current, preset -> abs(current - preset) < 0.04f },
+    onCommitValue = onSpeedChange,
+  )
 }
 
 @Composable
