@@ -25,6 +25,7 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -39,11 +40,13 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -52,6 +55,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleBackdropStyle
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleSettings
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleVisibility
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
@@ -68,6 +72,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -126,6 +131,12 @@ constructor(
     val exportDir = File(context.cacheDir, "subtitled_video_exports").apply { mkdirs() }
     val tempFile = File(exportDir, "tmp_${System.currentTimeMillis()}.mp4")
 
+    val targetShortEdgePx =
+      settings.exportResolution.maxShortEdgePx?.let { targetLimit ->
+        val srcShortEdge = withContext(ioDispatcher) { readSourceShortEdgePx(sourceUri) }
+        if (srcShortEdge != null && srcShortEdge > targetLimit) targetLimit else null
+      }
+
     fun newOverlay(): SubtitleBitmapOverlay =
       SubtitleBitmapOverlay(
         segments = snapshotSegments,
@@ -140,6 +151,7 @@ constructor(
         runTransformerOnce(
           sourceUri = sourceUri,
           overlay = newOverlay(),
+          targetShortEdgePx = targetShortEdgePx,
           tempOutputFile = tempFile,
           hdrMode = Composition.HDR_MODE_KEEP_HDR,
           onProgress = { encodeProgress -> onProgress((encodeProgress * 0.94f).coerceIn(0f, 0.94f)) },
@@ -154,6 +166,7 @@ constructor(
         runTransformerOnce(
           sourceUri = sourceUri,
           overlay = newOverlay(),
+          targetShortEdgePx = targetShortEdgePx,
           tempOutputFile = tempFile,
           hdrMode = Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL,
           onProgress = { encodeProgress ->
@@ -176,19 +189,40 @@ constructor(
     }
   }
 
+  private fun readSourceShortEdgePx(sourceUri: Uri): Int? =
+    runCatching {
+      val retriever = MediaMetadataRetriever()
+      try {
+        retriever.setDataSource(context, sourceUri)
+        val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+        val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+        if (w != null && h != null && w > 0 && h > 0) min(w, h) else null
+      } finally {
+        runCatching { retriever.release() }
+      }
+    }.getOrNull()
+
   @OptIn(UnstableApi::class)
   private suspend fun runTransformerOnce(
     sourceUri: Uri,
     overlay: SubtitleBitmapOverlay,
+    targetShortEdgePx: Int?,
     tempOutputFile: File,
     hdrMode: Int,
     onProgress: (Float) -> Unit,
   ): ExportResult =
     withContext(Dispatchers.Main.immediate) {
       val completion = CompletableDeferred<ExportResult>()
+      val videoEffects =
+        buildList<Effect> {
+          if (targetShortEdgePx != null) {
+            add(Presentation.createForShortSide(targetShortEdgePx))
+          }
+          add(OverlayEffect(listOf(overlay)))
+        }
       val editedMediaItem =
         EditedMediaItem.Builder(MediaItem.fromUri(sourceUri))
-          .setEffects(Effects(emptyList(), listOf(OverlayEffect(listOf(overlay)))))
+          .setEffects(Effects(emptyList(), videoEffects))
           .build()
       val sequence = EditedMediaItemSequence.Builder(listOf(editedMediaItem)).build()
       val composition = Composition.Builder(listOf(sequence)).setHdrMode(hdrMode).build()
@@ -304,10 +338,15 @@ private class SubtitleBitmapOverlay(
 
   private val pillPaint =
     Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.argb((0.65f * 255).roundToInt(), 0, 0, 0)
       style = Paint.Style.FILL
     }
+  private val boxBorderPaint =
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = Color.argb(72, 255, 255, 255)
+      style = Paint.Style.STROKE
+    }
   private val pillRect = RectF()
+  private val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
   private val originalPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
   private val translatedPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
@@ -412,18 +451,22 @@ private class SubtitleBitmapOverlay(
       )
     val metrics = computeSubtitleRenderMetrics(frame, settings)
     val textArgb = settings.textColor.argb.toInt()
-    val shadowArgb = Color.argb((0.9f * 255).roundToInt(), 0, 0, 0)
+    val isBackdropNone = settings.backdropStyle == FullscreenSubtitleBackdropStyle.NONE
+    val shadowArgb = Color.argb(if (isBackdropNone) 250 else 230, 0, 0, 0)
+    val shadowBlur = if (isBackdropNone) metrics.shadowBlurPx * 1.45f else metrics.shadowBlurPx
+    val shadowOffset = if (isBackdropNone) metrics.shadowOffsetPx * 1.25f else metrics.shadowOffsetPx
 
+    val origTypeface =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        Typeface.create(Typeface.DEFAULT, 500, false)
+      } else {
+        Typeface.DEFAULT
+      }
     originalPaint.apply {
       textSize = metrics.originalFontPx
       color = textArgb
-      typeface =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-          Typeface.create(Typeface.DEFAULT, 500, false)
-        } else {
-          Typeface.DEFAULT
-        }
-      setShadowLayer(metrics.shadowBlurPx, metrics.shadowOffsetPx, metrics.shadowOffsetPx, shadowArgb)
+      typeface = origTypeface
+      setShadowLayer(shadowBlur, shadowOffset, shadowOffset, shadowArgb)
     }
 
     val transAlphaRgb =
@@ -437,11 +480,27 @@ private class SubtitleBitmapOverlay(
       textSize = metrics.translatedFontPx
       color = transAlphaRgb
       typeface = Typeface.DEFAULT
-      setShadowLayer(metrics.shadowBlurPx, metrics.shadowOffsetPx, metrics.shadowOffsetPx, shadowArgb)
+      setShadowLayer(shadowBlur, shadowOffset, shadowOffset, shadowArgb)
     }
 
     val innerMaxTextWidth =
       (metrics.boxWidthPx - metrics.horizontalPaddingPx * 2f).roundToInt().coerceAtLeast(16)
+
+    val originalStrokeLayout =
+      if (isBackdropNone && originalLine.isNotEmpty()) {
+        strokePaint.apply {
+          set(originalPaint)
+          style = Paint.Style.STROKE
+          strokeJoin = Paint.Join.ROUND
+          strokeCap = Paint.Cap.ROUND
+          strokeWidth = max(2.2f, metrics.originalFontPx * 0.14f)
+          color = Color.argb(235, 0, 0, 0)
+          clearShadowLayer()
+        }
+        buildStaticLayout(originalLine, strokePaint, innerMaxTextWidth)
+      } else {
+        null
+      }
 
     val originalLayout =
       if (originalLine.isNotEmpty()) {
@@ -471,6 +530,22 @@ private class SubtitleBitmapOverlay(
             originalLine
           }
         buildStaticLayout(styledOriginal, originalPaint, innerMaxTextWidth)
+      } else {
+        null
+      }
+
+    val translatedStrokeLayout =
+      if (isBackdropNone && translatedLine.isNotEmpty()) {
+        strokePaint.apply {
+          set(translatedPaint)
+          style = Paint.Style.STROKE
+          strokeJoin = Paint.Join.ROUND
+          strokeCap = Paint.Cap.ROUND
+          strokeWidth = max(2.0f, metrics.translatedFontPx * 0.14f)
+          color = Color.argb(235, 0, 0, 0)
+          clearShadowLayer()
+        }
+        buildStaticLayout(translatedLine, strokePaint, innerMaxTextWidth)
       } else {
         null
       }
@@ -512,13 +587,27 @@ private class SubtitleBitmapOverlay(
       boxCenterX + pillWidth * 0.5f,
       boxPos.topPx + boxHeightPx,
     )
-    canvas.drawRoundRect(pillRect, metrics.cornerRadiusPx, metrics.cornerRadiusPx, pillPaint)
+    when (settings.backdropStyle) {
+      FullscreenSubtitleBackdropStyle.DARK_PILL -> {
+        pillPaint.color = Color.argb((0.65f * 255).roundToInt(), 0, 0, 0)
+        canvas.drawRoundRect(pillRect, metrics.cornerRadiusPx, metrics.cornerRadiusPx, pillPaint)
+      }
+      FullscreenSubtitleBackdropStyle.HIGH_CONTRAST_BOX -> {
+        val boxCorner = metrics.cornerRadiusPx * 0.45f
+        pillPaint.color = Color.argb(242, 10, 12, 18)
+        canvas.drawRoundRect(pillRect, boxCorner, boxCorner, pillPaint)
+        boxBorderPaint.strokeWidth = max(1f, metrics.unitScale)
+        canvas.drawRoundRect(pillRect, boxCorner, boxCorner, boxBorderPaint)
+      }
+      FullscreenSubtitleBackdropStyle.NONE -> Unit
+    }
 
     val textDrawLeft = boxCenterX - innerMaxTextWidth * 0.5f
     var drawY = boxPos.topPx + metrics.verticalPaddingPx
     if (originalLayout != null) {
       canvas.save()
       canvas.translate(textDrawLeft, drawY)
+      originalStrokeLayout?.draw(canvas)
       originalLayout.draw(canvas)
       canvas.restore()
       drawY += originalLayout.height + gapPx
@@ -526,6 +615,7 @@ private class SubtitleBitmapOverlay(
     if (translatedLayout != null) {
       canvas.save()
       canvas.translate(textDrawLeft, drawY)
+      translatedStrokeLayout?.draw(canvas)
       translatedLayout.draw(canvas)
       canvas.restore()
     }

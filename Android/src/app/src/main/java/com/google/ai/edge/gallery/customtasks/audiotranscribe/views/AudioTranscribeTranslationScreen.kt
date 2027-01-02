@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.customtasks.audiotranscribe.views
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -23,8 +24,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -50,6 +53,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -143,6 +148,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -169,6 +176,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -181,6 +189,7 @@ import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AUDIO_PLAYBACK_SPEED_PRESETS
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribePhase
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleBackdropStyle
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleColor
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleSettings
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleTextSize
@@ -190,6 +199,7 @@ import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.MIN_AUDIO_P
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtExportMode
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SubtitleRenderMetrics
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SubtitledVideoExportResolution
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptViewMode
@@ -241,6 +251,20 @@ fun AudioTranscribeTranslationScreen(
   }
   var showTargetLanguageSheet by remember { mutableStateOf(false) }
   var showAutoDetectInfoDialog by remember { mutableStateOf(false) }
+  var hasRequestedNotificationPermission by remember { mutableStateOf(false) }
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+  fun requestNotificationsForBackgroundJobIfNeeded() {
+    if (
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        !hasRequestedNotificationPermission &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+          PackageManager.PERMISSION_GRANTED
+    ) {
+      hasRequestedNotificationPermission = true
+      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+  }
   var editingSegmentEntry by remember(uiState.selectedAudioUri, uiState.activeSessionId) {
     mutableStateOf<Pair<Int, TranscriptSegment>?>(null)
   }
@@ -440,11 +464,18 @@ fun AudioTranscribeTranslationScreen(
         onSwitchToForcingAsrModel = { viewModel.switchToForcingAsrModel(it) },
         onSwitchToSystemDefaultAsr = { viewModel.switchToSystemDefaultAsr() },
         onTranslationToggle = { viewModel.onTranslationEnabledChanged(it) },
+        onStreamingTranslationToggle = { viewModel.onStreamingTranslationChanged(it) },
         onSelectAiModel = { viewModel.onSelectAiModel(it) },
         onChooseAiModelFromManager = onChooseAiModel,
         onOpenTargetLanguageSheet = { showTargetLanguageSheet = true },
-        onStartTranscription = { viewModel.startTranscription() },
-        onTranslateBlocks = { viewModel.translateExistingSegments(forceAll = true) },
+        onStartTranscription = {
+          requestNotificationsForBackgroundJobIfNeeded()
+          viewModel.startTranscription()
+        },
+        onTranslateBlocks = {
+          requestNotificationsForBackgroundJobIfNeeded()
+          viewModel.translateExistingSegments(forceAll = true)
+        },
         onCancel = { viewModel.cancelProcessing() },
       )
     }
@@ -563,8 +594,12 @@ fun AudioTranscribeTranslationScreen(
                   segment.isTranslating ||
                   segment.translationError != null,
               isEditEnabled = !uiState.isBusy,
+              isRetranslateEnabled =
+                !uiState.isBusy &&
+                  (uiState.selectedAiModel != null || uiState.availableAiModels.isNotEmpty()),
               onClick = { viewModel.onSegmentClicked(segment) },
               onEditClick = { editingSegmentEntry = (idx + 1) to segment },
+              onRetranslateClick = { viewModel.retranslateSegment(segment.id) },
             )
           }
         }
@@ -599,9 +634,12 @@ fun AudioTranscribeTranslationScreen(
       onUpdateSubtitleVisibility = { viewModel.updateFullscreenSubtitleVisibility(it) },
       onUpdateSubtitleTextSize = { viewModel.updateFullscreenSubtitleTextSize(it) },
       onUpdateSubtitleColor = { viewModel.updateFullscreenSubtitleColor(it) },
+      onUpdateSubtitleBackdropStyle = { viewModel.updateFullscreenSubtitleBackdropStyle(it) },
+      onUpdateExportResolution = { viewModel.updateSubtitledVideoExportResolution(it) },
       onUpdateSubtitleSettings = { viewModel.updateFullscreenSubtitleSettings(it) },
       onResetSubtitleLayout = { viewModel.resetFullscreenSubtitleLayout() },
       onExportSubtitledVideo = { bgArgb, fgArgb ->
+        requestNotificationsForBackgroundJobIfNeeded()
         viewModel.exportSubtitledVideo(wordHighlightBgArgb = bgArgb, wordHighlightFgArgb = fgArgb)
       },
       onCancelSubtitledVideoExport = { viewModel.cancelSubtitledVideoExport() },
@@ -684,12 +722,27 @@ fun AudioTranscribeTranslationScreen(
     EditTranscriptSegmentDialog(
       blockNumber = blockNumber,
       segment = targetSegment,
+      canAiTranslate = uiState.selectedAiModel != null || uiState.availableAiModels.isNotEmpty(),
+      onRetranslateDraft = { draftOriginal ->
+        viewModel.translateDraftForEditDialog(targetSegment.id, draftOriginal)
+      },
       onSave = { editedOriginal, editedTranslated, updatedTimings ->
         viewModel.saveEditedSegment(
           segmentId = targetSegment.id,
           editedOriginalText = editedOriginal,
           editedTranslatedText = editedTranslated,
           updatedWordTimings = updatedTimings,
+          retranslateAfterSave = false,
+        )
+        editingSegmentEntry = null
+      },
+      onSaveAndRetranslate = { editedOriginal, editedTranslated, updatedTimings ->
+        viewModel.saveEditedSegment(
+          segmentId = targetSegment.id,
+          editedOriginalText = editedOriginal,
+          editedTranslatedText = editedTranslated,
+          updatedWordTimings = updatedTimings,
+          retranslateAfterSave = true,
         )
         editingSegmentEntry = null
       },
@@ -853,6 +906,8 @@ private fun FullscreenVideoPlayerDialog(
   onUpdateSubtitleVisibility: (FullscreenSubtitleVisibility) -> Unit,
   onUpdateSubtitleTextSize: (FullscreenSubtitleTextSize) -> Unit,
   onUpdateSubtitleColor: (FullscreenSubtitleColor) -> Unit,
+  onUpdateSubtitleBackdropStyle: (FullscreenSubtitleBackdropStyle) -> Unit,
+  onUpdateExportResolution: (SubtitledVideoExportResolution) -> Unit,
   onUpdateSubtitleSettings: ((FullscreenSubtitleSettings) -> FullscreenSubtitleSettings) -> Unit,
   onResetSubtitleLayout: () -> Unit,
   onExportSubtitledVideo: (Int, Int) -> Unit,
@@ -1338,6 +1393,8 @@ private fun FullscreenVideoPlayerDialog(
           onSelectVisibility = onUpdateSubtitleVisibility,
           onSelectTextSize = onUpdateSubtitleTextSize,
           onSelectColor = onUpdateSubtitleColor,
+          onSelectBackdropStyle = onUpdateSubtitleBackdropStyle,
+          onSelectExportResolution = onUpdateExportResolution,
           onResetLayout = onResetSubtitleLayout,
           onExportVideo = {
             val highlightBg = wordHighlightPrimaryArgb
@@ -1399,12 +1456,38 @@ private fun FullscreenSubtitleOverlay(
   val transFontSp = with(density) { metrics.translatedFontPx.toSp() }
   val transLineHeightSp = with(density) { (metrics.translatedFontPx * 1.28f).toSp() }
 
+  val isBackdropNone = settings.backdropStyle == FullscreenSubtitleBackdropStyle.NONE
   val textShadow =
     Shadow(
-      color = Color.Black.copy(alpha = 0.9f),
-      offset = Offset(metrics.shadowOffsetPx, metrics.shadowOffsetPx),
-      blurRadius = metrics.shadowBlurPx,
+      color = Color.Black.copy(alpha = if (isBackdropNone) 0.98f else 0.9f),
+      offset =
+        Offset(
+          metrics.shadowOffsetPx * if (isBackdropNone) 1.25f else 1f,
+          metrics.shadowOffsetPx * if (isBackdropNone) 1.25f else 1f,
+        ),
+      blurRadius = metrics.shadowBlurPx * if (isBackdropNone) 1.45f else 1f,
     )
+  val backdropColor =
+    when (settings.backdropStyle) {
+      FullscreenSubtitleBackdropStyle.DARK_PILL -> Color.Black.copy(alpha = 0.65f)
+      FullscreenSubtitleBackdropStyle.HIGH_CONTRAST_BOX -> Color(0xF20A0C12)
+      FullscreenSubtitleBackdropStyle.NONE -> Color.Transparent
+    }
+  val backdropCornerDp =
+    when (settings.backdropStyle) {
+      FullscreenSubtitleBackdropStyle.HIGH_CONTRAST_BOX -> cornerRadiusDp * 0.45f
+      FullscreenSubtitleBackdropStyle.DARK_PILL,
+      FullscreenSubtitleBackdropStyle.NONE -> cornerRadiusDp
+    }
+  val backdropBorder =
+    when (settings.backdropStyle) {
+      FullscreenSubtitleBackdropStyle.HIGH_CONTRAST_BOX ->
+        BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+      FullscreenSubtitleBackdropStyle.DARK_PILL,
+      FullscreenSubtitleBackdropStyle.NONE -> null
+    }
+  val origOutlinePx = (metrics.originalFontPx * 0.14f).coerceAtLeast(2.2f)
+  val transOutlinePx = (metrics.translatedFontPx * 0.14f).coerceAtLeast(2.0f)
 
   Box(
     modifier =
@@ -1498,8 +1581,9 @@ private fun FullscreenSubtitleOverlay(
         },
   ) {
     Surface(
-      color = Color.Black.copy(alpha = 0.65f),
-      shape = RoundedCornerShape(cornerRadiusDp),
+      color = backdropColor,
+      shape = RoundedCornerShape(backdropCornerDp),
+      border = backdropBorder,
       modifier = Modifier.align(Alignment.Center),
     ) {
       Column(
@@ -1520,32 +1604,74 @@ private fun FullscreenSubtitleOverlay(
                 wordHighlightFg = wordHighlightFg,
               )
             }
-          Text(
-            text = annotatedOriginal,
-            style =
-              MaterialTheme.typography.bodyLarge.copy(
-                fontSize = origFontSp,
-                lineHeight = origLineHeightSp,
-                fontWeight = FontWeight.Medium,
-                shadow = textShadow,
-              ),
-            color = textColor,
-            textAlign = TextAlign.Center,
-          )
+          Box(contentAlignment = Alignment.Center) {
+            if (isBackdropNone) {
+              Text(
+                text = originalLine,
+                style =
+                  MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = origFontSp,
+                    lineHeight = origLineHeightSp,
+                    fontWeight = FontWeight.Medium,
+                    drawStyle =
+                      Stroke(
+                        width = origOutlinePx,
+                        join = StrokeJoin.Round,
+                        cap = StrokeCap.Round,
+                      ),
+                  ),
+                color = Color.Black.copy(alpha = 0.92f),
+                textAlign = TextAlign.Center,
+              )
+            }
+            Text(
+              text = annotatedOriginal,
+              style =
+                MaterialTheme.typography.bodyLarge.copy(
+                  fontSize = origFontSp,
+                  lineHeight = origLineHeightSp,
+                  fontWeight = FontWeight.Medium,
+                  shadow = textShadow,
+                ),
+              color = textColor,
+              textAlign = TextAlign.Center,
+            )
+          }
         }
         if (translatedLine.isNotEmpty()) {
-          Text(
-            text = translatedLine,
-            style =
-              MaterialTheme.typography.bodyMedium.copy(
-                fontSize = transFontSp,
-                lineHeight = transLineHeightSp,
-                fontWeight = FontWeight.Normal,
-                shadow = textShadow,
-              ),
-            color = textColor.copy(alpha = 0.94f),
-            textAlign = TextAlign.Center,
-          )
+          Box(contentAlignment = Alignment.Center) {
+            if (isBackdropNone) {
+              Text(
+                text = translatedLine,
+                style =
+                  MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = transFontSp,
+                    lineHeight = transLineHeightSp,
+                    fontWeight = FontWeight.Normal,
+                    drawStyle =
+                      Stroke(
+                        width = transOutlinePx,
+                        join = StrokeJoin.Round,
+                        cap = StrokeCap.Round,
+                      ),
+                  ),
+                color = Color.Black.copy(alpha = 0.92f),
+                textAlign = TextAlign.Center,
+              )
+            }
+            Text(
+              text = translatedLine,
+              style =
+                MaterialTheme.typography.bodyMedium.copy(
+                  fontSize = transFontSp,
+                  lineHeight = transLineHeightSp,
+                  fontWeight = FontWeight.Normal,
+                  shadow = textShadow,
+                ),
+              color = textColor.copy(alpha = 0.94f),
+              textAlign = TextAlign.Center,
+            )
+          }
         }
       }
     }
@@ -1765,6 +1891,8 @@ private fun FullscreenSubtitleSettingsPopup(
   onSelectVisibility: (FullscreenSubtitleVisibility) -> Unit,
   onSelectTextSize: (FullscreenSubtitleTextSize) -> Unit,
   onSelectColor: (FullscreenSubtitleColor) -> Unit,
+  onSelectBackdropStyle: (FullscreenSubtitleBackdropStyle) -> Unit,
+  onSelectExportResolution: (SubtitledVideoExportResolution) -> Unit,
   onResetLayout: () -> Unit,
   onExportVideo: () -> Unit,
   onCancelExport: () -> Unit,
@@ -1779,7 +1907,7 @@ private fun FullscreenSubtitleSettingsPopup(
     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
     modifier =
       Modifier.widthIn(max = 360.dp)
-        .heightIn(max = 460.dp)
+        .heightIn(max = 540.dp)
         .clickable(
           indication = null,
           interactionSource = remember { MutableInteractionSource() },
@@ -1927,6 +2055,42 @@ private fun FullscreenSubtitleSettingsPopup(
 
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
+          text = stringResource(R.string.audiotranscribe_subtitle_backdrop_label),
+          style = MaterialTheme.typography.labelMedium,
+          color = Color.White.copy(alpha = 0.78f),
+        )
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        ) {
+          val backdropOptions =
+            listOf(
+              FullscreenSubtitleBackdropStyle.NONE to
+                R.string.audiotranscribe_subtitle_backdrop_none,
+              FullscreenSubtitleBackdropStyle.DARK_PILL to
+                R.string.audiotranscribe_subtitle_backdrop_dark_pill,
+              FullscreenSubtitleBackdropStyle.HIGH_CONTRAST_BOX to
+                R.string.audiotranscribe_subtitle_backdrop_high_contrast,
+            )
+          backdropOptions.forEach { (option, labelRes) ->
+            FilterChip(
+              selected = settings.backdropStyle == option,
+              onClick = { onSelectBackdropStyle(option) },
+              label = { Text(text = stringResource(labelRes), maxLines = 1) },
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  containerColor = Color.White.copy(alpha = 0.08f),
+                  labelColor = Color.White,
+                  selectedContainerColor = MaterialTheme.colorScheme.primary,
+                  selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+          }
+        }
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
           text = stringResource(R.string.audiotranscribe_subtitle_drag_hint),
           style = MaterialTheme.typography.labelSmall,
           color = Color.White.copy(alpha = 0.70f),
@@ -1955,6 +2119,41 @@ private fun FullscreenSubtitleSettingsPopup(
           style = MaterialTheme.typography.labelMedium,
           color = Color.White.copy(alpha = 0.78f),
         )
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = stringResource(R.string.audiotranscribe_export_resolution_label),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.68f),
+          )
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          ) {
+            val resOptions =
+              listOf(
+                SubtitledVideoExportResolution.ORIGINAL to
+                  R.string.audiotranscribe_export_resolution_original,
+                SubtitledVideoExportResolution.FAST_720P to
+                  R.string.audiotranscribe_export_resolution_720p_fast,
+              )
+            resOptions.forEach { (option, labelRes) ->
+              FilterChip(
+                selected = settings.exportResolution == option,
+                onClick = { onSelectExportResolution(option) },
+                enabled = !isExportingVideo,
+                label = { Text(text = stringResource(labelRes), maxLines = 1) },
+                colors =
+                  FilterChipDefaults.filterChipColors(
+                    containerColor = Color.White.copy(alpha = 0.08f),
+                    labelColor = Color.White,
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                  ),
+              )
+            }
+          }
+        }
 
         if (isExportingVideo) {
           val pct = (exportProgress * 100f).roundToInt().coerceIn(0, 100)
@@ -2145,6 +2344,7 @@ private fun SetupAndControlsCard(
   onSwitchToForcingAsrModel: (com.google.ai.edge.gallery.data.Model) -> Unit,
   onSwitchToSystemDefaultAsr: () -> Unit,
   onTranslationToggle: (Boolean) -> Unit,
+  onStreamingTranslationToggle: (Boolean) -> Unit,
   onSelectAiModel: (com.google.ai.edge.gallery.data.Model?) -> Unit,
   onChooseAiModelFromManager: () -> Unit,
   onOpenTargetLanguageSheet: () -> Unit,
@@ -2521,22 +2721,94 @@ private fun SetupAndControlsCard(
           }
 
           AnimatedVisibility(visible = uiState.translationEnabled) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Box(modifier = Modifier.weight(1.2f)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Box(modifier = Modifier.weight(1.2f)) {
+                  Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier =
+                      Modifier.fillMaxWidth().clickable(enabled = !uiState.isBusy) {
+                        if (uiState.availableAiModels.isEmpty()) {
+                          onChooseAiModelFromManager()
+                        } else {
+                          showAiModelMenu = true
+                        }
+                      },
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.SpaceBetween,
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                          text = stringResource(R.string.audiotranscribe_ai_model_label),
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                          text =
+                            uiState.selectedAiModel?.let { it.displayName.ifEmpty { it.name } }
+                              ?: stringResource(R.string.audiotranscribe_ai_model_none),
+                          style = MaterialTheme.typography.bodySmall,
+                          fontWeight = FontWeight.Medium,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      }
+                      if (uiState.isInitializingAiModel) {
+                        CircularProgressIndicator(
+                          strokeWidth = 2.dp,
+                          modifier = Modifier.size(16.dp),
+                        )
+                      } else {
+                        Icon(
+                          Icons.Rounded.ExpandMore,
+                          contentDescription = null,
+                          modifier = Modifier.size(18.dp),
+                        )
+                      }
+                    }
+                  }
+                  DropdownMenu(
+                    expanded = showAiModelMenu,
+                    onDismissRequest = { showAiModelMenu = false },
+                  ) {
+                    DropdownMenuItem(
+                      text = { Text(stringResource(R.string.audiotranscribe_ai_model_none)) },
+                      onClick = {
+                        showAiModelMenu = false
+                        onSelectAiModel(null)
+                      },
+                    )
+                    uiState.availableAiModels.forEach { aiModel ->
+                      DropdownMenuItem(
+                        text = { Text(aiModel.displayName.ifEmpty { aiModel.name }) },
+                        trailingIcon = {
+                          if (aiModel.name == uiState.selectedAiModel?.name) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                          }
+                        },
+                        onClick = {
+                          showAiModelMenu = false
+                          onSelectAiModel(aiModel)
+                        },
+                      )
+                    }
+                  }
+                }
+
                 Surface(
                   shape = RoundedCornerShape(12.dp),
                   color = MaterialTheme.colorScheme.surfaceContainer,
                   modifier =
-                    Modifier.fillMaxWidth().clickable(enabled = !uiState.isBusy) {
-                      if (uiState.availableAiModels.isEmpty()) {
-                        onChooseAiModelFromManager()
-                      } else {
-                        showAiModelMenu = true
-                      }
+                    Modifier.weight(1f).clickable(enabled = !uiState.isBusy) {
+                      onOpenTargetLanguageSheet()
                     },
                 ) {
                   Row(
@@ -2546,95 +2818,49 @@ private fun SetupAndControlsCard(
                   ) {
                     Column(modifier = Modifier.weight(1f)) {
                       Text(
-                        text = stringResource(R.string.audiotranscribe_ai_model_label),
+                        text = stringResource(R.string.audiotranscribe_target_language_label),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                       )
                       Text(
-                        text =
-                          uiState.selectedAiModel?.let { it.displayName.ifEmpty { it.name } }
-                            ?: stringResource(R.string.audiotranscribe_ai_model_none),
+                        text = getLanguageName(uiState.targetLanguage),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                       )
                     }
-                    if (uiState.isInitializingAiModel) {
-                      CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                      )
-                    } else {
-                      Icon(
-                        Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                      )
-                    }
-                  }
-                }
-                DropdownMenu(
-                  expanded = showAiModelMenu,
-                  onDismissRequest = { showAiModelMenu = false },
-                ) {
-                  DropdownMenuItem(
-                    text = { Text(stringResource(R.string.audiotranscribe_ai_model_none)) },
-                    onClick = {
-                      showAiModelMenu = false
-                      onSelectAiModel(null)
-                    },
-                  )
-                  uiState.availableAiModels.forEach { aiModel ->
-                    DropdownMenuItem(
-                      text = { Text(aiModel.displayName.ifEmpty { aiModel.name }) },
-                      trailingIcon = {
-                        if (aiModel.name == uiState.selectedAiModel?.name) {
-                          Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                      },
-                      onClick = {
-                        showAiModelMenu = false
-                        onSelectAiModel(aiModel)
-                      },
+                    Icon(
+                      Icons.Rounded.ExpandMore,
+                      contentDescription = null,
+                      modifier = Modifier.size(18.dp),
                     )
                   }
                 }
               }
 
-              Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier =
-                  Modifier.weight(1f).clickable(enabled = !uiState.isBusy) {
-                    onOpenTargetLanguageSheet()
-                  },
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
               ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                ) {
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = stringResource(R.string.audiotranscribe_target_language_label),
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                      text = getLanguageName(uiState.targetLanguage),
-                      style = MaterialTheme.typography.bodySmall,
-                      fontWeight = FontWeight.Medium,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                  Icon(
-                    Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                  Text(
+                    text = stringResource(R.string.audiotranscribe_streaming_translation_toggle),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                  )
+                  Text(
+                    text = stringResource(R.string.audiotranscribe_streaming_translation_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
                 }
+                Switch(
+                  checked = uiState.streamingTranslationEnabled,
+                  onCheckedChange = onStreamingTranslationToggle,
+                  enabled = !uiState.isBusy,
+                )
               }
             }
           }
@@ -2735,12 +2961,26 @@ private fun ProgressStatusBanner(
                 )
               }
             else ->
-              stringResource(
-                R.string.audiotranscribe_status_transcribing,
-                SrtFormatter.formatUiTimestamp(uiState.processedDurationMs),
-                SrtFormatter.formatUiTimestamp(uiState.fileDurationMs),
-                uiState.segments.size,
-              )
+              if (
+                uiState.translationEnabled &&
+                  uiState.streamingTranslationEnabled &&
+                  uiState.translatedSegmentCount > 0
+              ) {
+                stringResource(
+                  R.string.audiotranscribe_status_transcribing_streaming,
+                  SrtFormatter.formatUiTimestamp(uiState.processedDurationMs),
+                  SrtFormatter.formatUiTimestamp(uiState.fileDurationMs),
+                  uiState.segments.size,
+                  uiState.translatedSegmentCount,
+                )
+              } else {
+                stringResource(
+                  R.string.audiotranscribe_status_transcribing,
+                  SrtFormatter.formatUiTimestamp(uiState.processedDurationMs),
+                  SrtFormatter.formatUiTimestamp(uiState.fileDurationMs),
+                  uiState.segments.size,
+                )
+              }
           }
         Text(
           text = statusLabel,
@@ -2940,8 +3180,10 @@ private fun OtterTranscriptBlockCard(
   viewMode: TranscriptViewMode,
   showTranslationSection: Boolean,
   isEditEnabled: Boolean,
+  isRetranslateEnabled: Boolean,
   onClick: () -> Unit,
   onEditClick: () -> Unit,
+  onRetranslateClick: () -> Unit,
 ) {
   val containerColor by
     animateColorAsState(
@@ -3010,6 +3252,28 @@ private fun OtterTranscriptBlockCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           IconButton(
+            onClick = onRetranslateClick,
+            enabled =
+              isRetranslateEnabled && !segment.isTranslating && segment.originalText.isNotBlank(),
+            modifier = Modifier.size(30.dp),
+          ) {
+            if (segment.isTranslating) {
+              CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+            } else {
+              Icon(
+                imageVector = Icons.Rounded.Translate,
+                contentDescription = stringResource(R.string.audiotranscribe_retranslate_card_cd),
+                tint =
+                  if (isRetranslateEnabled && segment.originalText.isNotBlank()) {
+                    MaterialTheme.colorScheme.primary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                  },
+                modifier = Modifier.size(16.dp),
+              )
+            }
+          }
+          IconButton(
             onClick = onEditClick,
             enabled = isEditEnabled,
             modifier = Modifier.size(30.dp),
@@ -3055,13 +3319,25 @@ private fun OtterTranscriptBlockCard(
           Spacer(Modifier.width(8.dp))
           when {
             segment.translatedText.isNotBlank() ->
-              SelectionContainer {
-                HighlightedTranscriptText(
-                  text = segment.translatedText,
-                  query = searchQuery,
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.primary,
-                )
+              Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f),
+              ) {
+                SelectionContainer {
+                  HighlightedTranscriptText(
+                    text = segment.translatedText,
+                    query = searchQuery,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                }
+                if (segment.isTranslationStale && !segment.isTranslating) {
+                  Text(
+                    text = stringResource(R.string.audiotranscribe_translation_stale_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                  )
+                }
               }
             segment.isTranslating ->
               Row(
@@ -3416,13 +3692,18 @@ private fun PlaybackSpeedDropdownControl(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EditTranscriptSegmentDialog(
   blockNumber: Int,
   segment: TranscriptSegment,
+  canAiTranslate: Boolean,
+  onRetranslateDraft: suspend (String) -> Result<String>,
   onSave: (String, String, List<TranscriptWordTiming>?) -> Unit,
+  onSaveAndRetranslate: (String, String, List<TranscriptWordTiming>?) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val dialogScope = rememberCoroutineScope()
   val initialDraft =
     remember(segment.id, segment.originalText, segment.safeWordTimings) {
       TranscriptWordEditorHelper.extractDraft(segment)
@@ -3433,6 +3714,8 @@ private fun EditTranscriptSegmentDialog(
   var trailingText by remember(segment.id) { mutableStateOf(initialDraft.trailingText) }
   var freeTextOriginal by remember(segment.id) { mutableStateOf(segment.originalText) }
   var editedTranslated by remember(segment.id) { mutableStateOf(segment.translatedText) }
+  var isRetranslatingDraft by remember(segment.id) { mutableStateOf(false) }
+  var retranslateError by remember(segment.id) { mutableStateOf<String?>(null) }
 
   val currentOriginalPreview =
     if (isWordByWordMode && wordSlots.isNotEmpty()) {
@@ -3595,10 +3878,67 @@ private fun EditTranscriptSegmentDialog(
 
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Text(
+              text = stringResource(R.string.audiotranscribe_edit_translated_label),
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (canAiTranslate) {
+              TextButton(
+                enabled = !isRetranslatingDraft && currentOriginalPreview.isNotBlank(),
+                onClick = {
+                  retranslateError = null
+                  isRetranslatingDraft = true
+                  dialogScope.launch {
+                    val result = onRetranslateDraft(currentOriginalPreview)
+                    isRetranslatingDraft = false
+                    result
+                      .onSuccess { translated -> editedTranslated = translated }
+                      .onFailure { err ->
+                        retranslateError = err.message ?: "Translation failed"
+                      }
+                  }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+              ) {
+                if (isRetranslatingDraft) {
+                  CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                } else {
+                  Icon(
+                    imageVector = Icons.Rounded.Translate,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                }
+                Spacer(Modifier.width(4.dp))
+                Text(
+                  text =
+                    if (isRetranslatingDraft) {
+                      stringResource(R.string.audiotranscribe_retranslating_button)
+                    } else {
+                      stringResource(R.string.audiotranscribe_retranslate_button)
+                    }
+                )
+              }
+            }
+          }
+
+          retranslateError?.let { msg ->
+            Text(
+              text = msg,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.error,
+            )
+          }
+
           OutlinedTextField(
             value = editedTranslated,
             onValueChange = { editedTranslated = it },
-            label = { Text(stringResource(R.string.audiotranscribe_edit_translated_label)) },
             placeholder = {
               Text(stringResource(R.string.audiotranscribe_edit_translated_placeholder))
             },
@@ -3609,17 +3949,37 @@ private fun EditTranscriptSegmentDialog(
           )
         }
 
-        Row(
-          horizontalArrangement = Arrangement.End,
-          verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
           modifier = Modifier.fillMaxWidth(),
         ) {
           TextButton(onClick = onDismiss) {
             Text(stringResource(android.R.string.cancel))
           }
-          Spacer(Modifier.width(8.dp))
+          if (canAiTranslate) {
+            FilledTonalButton(
+              enabled = currentOriginalPreview.isNotBlank() && !isRetranslatingDraft,
+              onClick = {
+                if (isWordByWordMode && wordSlots.isNotEmpty()) {
+                  val rebuilt = TranscriptWordEditorHelper.rebuildFromSlots(wordSlots, trailingText)
+                  onSaveAndRetranslate(rebuilt.originalText, editedTranslated, rebuilt.wordTimings)
+                } else {
+                  onSaveAndRetranslate(freeTextOriginal, editedTranslated, null)
+                }
+              },
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Translate,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+              )
+              Spacer(Modifier.width(6.dp))
+              Text(stringResource(R.string.audiotranscribe_save_and_retranslate))
+            }
+          }
           Button(
-            enabled = currentOriginalPreview.isNotBlank(),
+            enabled = currentOriginalPreview.isNotBlank() && !isRetranslatingDraft,
             onClick = {
               if (isWordByWordMode && wordSlots.isNotEmpty()) {
                 val rebuilt = TranscriptWordEditorHelper.rebuildFromSlots(wordSlots, trailingText)

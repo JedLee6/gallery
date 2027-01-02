@@ -151,6 +151,11 @@
             android:exported="false" />
 
         <service
+            android:name="com.google.ai.edge.gallery.customtasks.audiotranscribe.services.AudioTranscribeForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <service
             android:name="com.google.ai.edge.gallery.customtasks.livechat.services.LiveChatScreenShareService"
             android:foregroundServiceType="mediaProjection|microphone"
             android:exported="false" />

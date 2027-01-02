@@ -18,7 +18,11 @@ package com.google.ai.edge.gallery.customtasks.audiotranscribe
 
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeHistorySession
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranscribeTranslationUiState
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.AudioTranslationPromptHelper
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleBackdropStyle
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.FullscreenSubtitleSettings
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SrtFormatter
+import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.SubtitledVideoExportResolution
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptExportFormat
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptSegment
 import com.google.ai.edge.gallery.customtasks.audiotranscribe.models.TranscriptWordEditorHelper
@@ -33,10 +37,12 @@ import com.google.ai.edge.gallery.data.BackendSpec
 import com.google.ai.edge.gallery.data.Model
 import com.google.ai.edge.gallery.data.ModelType
 import com.google.ai.edge.gallery.data.RuntimeType
+import com.google.ai.edge.gallery.proto.Language
 import com.google.ai.edge.gallery.services.asr.AsrModelRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -242,5 +248,82 @@ class AudioTranscribeTranslationStateAndVideoTest {
     assertEquals(2_000L, rebuilt.wordTimings[0].startMs)
     assertEquals("morning", rebuilt.originalText.substring(rebuilt.wordTimings[1].startChar, rebuilt.wordTimings[1].endCharExclusive))
     assertEquals(2_450L, rebuilt.wordTimings[1].startMs)
+  }
+
+  @Test
+  fun promptHelper_includesReadOnlyNeighborContextAndSanitizesLeakedTags() {
+    val segments =
+      listOf(
+        TranscriptSegment(
+          id = "1",
+          index = 0,
+          startMs = 0L,
+          endMs = 1500L,
+          originalText = "Dr. Vance checked the turbine.",
+        ),
+        TranscriptSegment(
+          id = "2",
+          index = 1,
+          startMs = 1500L,
+          endMs = 3000L,
+          originalText = "Wait, what?",
+        ),
+        TranscriptSegment(
+          id = "3",
+          index = 2,
+          startMs = 3000L,
+          endMs = 4500L,
+          originalText = "She found it cracked inside.",
+        ),
+      )
+
+    val (prevCtx, nextCtx) = AudioTranslationPromptHelper.resolveNeighborContext(segments, index = 1)
+    assertEquals("Dr. Vance checked the turbine.", prevCtx)
+    assertEquals("She found it cracked inside.", nextCtx)
+
+    val contextualPrompt =
+      AudioTranslationPromptHelper.buildSegmentTranslationPrompt(
+        text = segments[1].originalText,
+        targetLanguage = Language.LANGUAGE_GERMAN,
+        prevContext = prevCtx,
+        nextContext = nextCtx,
+      )
+    assertTrue(contextualPrompt.contains("<prev_context>"))
+    assertTrue(contextualPrompt.contains("Dr. Vance checked the turbine."))
+    assertTrue(contextualPrompt.contains("<source_text>\nWait, what?\n</source_text>"))
+    assertTrue(contextualPrompt.contains("<next_context>"))
+    assertTrue(contextualPrompt.contains("She found it cracked inside."))
+    assertTrue(contextualPrompt.contains("Do NOT translate"))
+
+    val isolatedPrompt =
+      AudioTranslationPromptHelper.buildSegmentTranslationPrompt(
+        text = "Hello world",
+        targetLanguage = Language.LANGUAGE_GERMAN,
+      )
+    assertFalse(isolatedPrompt.contains("<prev_context>"))
+    assertFalse(isolatedPrompt.contains("<next_context>"))
+
+    val cleaned =
+      AudioTranslationPromptHelper.sanitizeOutput(
+        rawOutput = "<prev_context>ignored</prev_context>\nMoment, was?",
+        sourceText = "Wait, what?",
+      )
+    assertEquals("Moment, was?", cleaned)
+
+    val (firstPrev, firstNext) = AudioTranslationPromptHelper.resolveNeighborContext(segments, index = 0)
+    assertNull(firstPrev)
+    assertEquals("Wait, what?", firstNext)
+  }
+
+  @Test
+  fun subtitleSettingsAndUiState_defaultBackdropResolutionAndStreamingFields() {
+    val state = AudioTranscribeTranslationUiState()
+    assertTrue(state.streamingTranslationEnabled)
+
+    val settings = FullscreenSubtitleSettings()
+    assertEquals(FullscreenSubtitleBackdropStyle.DARK_PILL, settings.backdropStyle)
+    assertEquals(SubtitledVideoExportResolution.ORIGINAL, settings.exportResolution)
+    assertEquals(null, settings.exportResolution.maxShortEdgePx)
+    assertEquals(720, SubtitledVideoExportResolution.FAST_720P.maxShortEdgePx)
   }
 }

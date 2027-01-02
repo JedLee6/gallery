@@ -146,6 +146,7 @@ data class TranscriptSegment(
   val isTranslating: Boolean = false,
   val translationError: String? = null,
   val wordTimings: List<TranscriptWordTiming> = emptyList(),
+  val isTranslationStale: Boolean = false,
 ) {
   /** Null-safe accessor for Gson-deserialized legacy history records missing [wordTimings]. */
   val safeWordTimings: List<TranscriptWordTiming>
@@ -183,6 +184,7 @@ data class AudioTranscribeTranslationUiState(
   val availableAsrLanguages: List<Language> = emptyList(),
   val asrSupportsWordTimestamps: Boolean = false,
   val translationEnabled: Boolean = false,
+  val streamingTranslationEnabled: Boolean = true,
   val selectedAiModel: Model? = null,
   val availableAiModels: List<Model> = emptyList(),
   val isInitializingAiModel: Boolean = false,
@@ -1275,30 +1277,126 @@ object SrtFormatter {
 
 /** Prompt builder and response cleaner for segment-by-segment AI transcript translation. */
 object AudioTranslationPromptHelper {
-  const val SYSTEM_INSTRUCTION =
-    "You are an accurate subtitle translator. Translate each spoken transcript segment " +
-      "naturally and concisely into the requested target language. Return only the translated " +
-      "text with no explanations, prefixes, or surrounding quotes."
+  private const val MAX_NEIGHBOR_CONTEXT_CHARS = 180
+  private val LEAKED_CONTEXT_BLOCK_REGEX =
+    Regex("""(?is)<(?:prev_context|next_context)>.*?</(?:prev_context|next_context)>""")
+  private val LEAKED_CONTEXT_TAG_REGEX =
+    Regex("""(?is)</?(?:prev_context|next_context|source_text|translation|translated_text)(?:\s+[^>]*)?>""")
 
-  fun buildSegmentTranslationPrompt(text: String, targetLanguage: Language): String {
+  const val SYSTEM_INSTRUCTION =
+    "You are an accurate subtitle translator. Translate only the text inside <source_text> " +
+      "into natural, concise subtitles in the requested target language. When optional " +
+      "<prev_context> or <next_context> tags are provided, use them strictly as read-only " +
+      "surrounding context for pronoun gender, tense, and domain continuity—never translate " +
+      "or repeat context text. Return only the translated <source_text> with no explanations, " +
+      "prefixes, tags, or surrounding quotes."
+
+  fun buildSegmentTranslationPrompt(
+    text: String,
+    targetLanguage: Language,
+    prevContext: String? = null,
+    nextContext: String? = null,
+  ): String {
     val targetName = targetLanguage.toEnglishName()
+    val cleanPrev = clipPrevContext(prevContext)
+    val cleanNext = clipNextContext(nextContext)
+    val hasContext = cleanPrev.isNotEmpty() || cleanNext.isNotEmpty()
+
     return buildString {
-      append("Translate the following spoken transcript segment into natural ")
-      append(targetName)
-      append(". Preserve names and numbers accurately. Output ONLY the ")
-      append(targetName)
-      append(" translation:\n\n")
+      if (hasContext) {
+        append("Translate ONLY the <source_text> subtitle segment below into natural ")
+        append(targetName)
+        append(
+          ". Use <prev_context> and <next_context> strictly as read-only surrounding context to " +
+            "preserve pronoun gender, tense, and phrasing continuity. Do NOT translate, repeat, " +
+            "or include <prev_context> or <next_context>. Preserve names and numbers accurately. "
+        )
+        append("Output ONLY the ")
+        append(targetName)
+        append(" translation of <source_text>:\n\n")
+      } else {
+        append("Translate the following spoken transcript segment into natural ")
+        append(targetName)
+        append(". Preserve names and numbers accurately. Output ONLY the ")
+        append(targetName)
+        append(" translation:\n\n")
+      }
+      if (cleanPrev.isNotEmpty()) {
+        append("<prev_context>\n")
+        append(cleanPrev)
+        append("\n</prev_context>\n\n")
+      }
       append("<source_text>\n")
       append(text.trim())
       append("\n</source_text>")
+      if (cleanNext.isNotEmpty()) {
+        append("\n\n<next_context>\n")
+        append(cleanNext)
+        append("\n</next_context>")
+      }
     }
   }
 
-  fun sanitizeOutput(rawOutput: String, sourceText: String): String =
-    LiveTranslateLanguageHelper.sanitizeTranslationOutput(
-      rawOutput = rawOutput,
+  /** Resolves compact read-only `<prev_context>` and `<next_context>` lines around [index]. */
+  fun resolveNeighborContext(
+    segments: List<TranscriptSegment>,
+    index: Int,
+  ): Pair<String?, String?> {
+    if (index !in segments.indices) return null to null
+    var prev: String? = null
+    for (i in (index - 1) downTo 0) {
+      val candidate = normalizeWhitespace(segments[i].originalText)
+      if (candidate.isNotEmpty()) {
+        prev = candidate
+        break
+      }
+    }
+    var next: String? = null
+    for (i in (index + 1) until segments.size) {
+      val candidate = normalizeWhitespace(segments[i].originalText)
+      if (candidate.isNotEmpty()) {
+        next = candidate
+        break
+      }
+    }
+    return prev to next
+  }
+
+  fun sanitizeOutput(rawOutput: String, sourceText: String): String {
+    val withoutContextBlocks = LEAKED_CONTEXT_BLOCK_REGEX.replace(rawOutput, " ")
+    val withoutTags = LEAKED_CONTEXT_TAG_REGEX.replace(withoutContextBlocks, "").trim()
+    return LiveTranslateLanguageHelper.sanitizeTranslationOutput(
+      rawOutput = withoutTags,
       sourceText = sourceText,
     )
+  }
+
+  private fun normalizeWhitespace(raw: String?): String =
+    raw?.replace(Regex("""\s+"""), " ")?.trim().orEmpty()
+
+  private fun clipPrevContext(raw: String?): String {
+    val normalized = normalizeWhitespace(raw)
+    if (normalized.length <= MAX_NEIGHBOR_CONTEXT_CHARS) return normalized
+    val tail = normalized.takeLast(MAX_NEIGHBOR_CONTEXT_CHARS)
+    val firstSpace = tail.indexOfFirst { it.isWhitespace() }
+    return if (firstSpace in 1 until (tail.length - 12)) {
+      tail.substring(firstSpace + 1).trim()
+    } else {
+      tail.trim()
+    }
+  }
+
+  private fun clipNextContext(raw: String?): String {
+    val normalized = normalizeWhitespace(raw)
+    if (normalized.length <= MAX_NEIGHBOR_CONTEXT_CHARS) return normalized
+    val head = normalized.take(MAX_NEIGHBOR_CONTEXT_CHARS)
+    val lastSpace = head.indexOfLast { it.isWhitespace() }
+    return if (lastSpace > 12) {
+      head.substring(0, lastSpace).trim()
+    } else {
+      head.trim()
+    }
+  }
 }
 
 /** Which subtitle tracks are overlaid in fullscreen video playback. */
@@ -1325,6 +1423,19 @@ enum class FullscreenSubtitleColor(val argb: Long) {
   GREEN(0xFF81C784L),
 }
 
+/** Subtitle backdrop style rendered in fullscreen preview and burned-in video export. */
+enum class FullscreenSubtitleBackdropStyle {
+  DARK_PILL,
+  HIGH_CONTRAST_BOX,
+  NONE,
+}
+
+/** Target export resolution / speed profile for video export with burned-in subtitles. */
+enum class SubtitledVideoExportResolution(val maxShortEdgePx: Int?) {
+  ORIGINAL(maxShortEdgePx = null),
+  FAST_720P(maxShortEdgePx = 720),
+}
+
 const val DEFAULT_SUBTITLE_CENTER_X = 0.5f
 const val DEFAULT_SUBTITLE_CENTER_Y = 0.84f
 const val DEFAULT_SUBTITLE_WIDTH_FRACTION = 0.82f
@@ -1340,6 +1451,8 @@ data class FullscreenSubtitleSettings(
   val visibility: FullscreenSubtitleVisibility = FullscreenSubtitleVisibility.BOTH,
   val textSize: FullscreenSubtitleTextSize = FullscreenSubtitleTextSize.MEDIUM,
   val textColor: FullscreenSubtitleColor = FullscreenSubtitleColor.WHITE,
+  val backdropStyle: FullscreenSubtitleBackdropStyle = FullscreenSubtitleBackdropStyle.DARK_PILL,
+  val exportResolution: SubtitledVideoExportResolution = SubtitledVideoExportResolution.ORIGINAL,
   val normalizedCenterX: Float = DEFAULT_SUBTITLE_CENTER_X,
   val normalizedCenterY: Float = DEFAULT_SUBTITLE_CENTER_Y,
   val normalizedWidthFraction: Float = DEFAULT_SUBTITLE_WIDTH_FRACTION,
