@@ -269,4 +269,96 @@ class LiveTranslateLanguageHelperTest {
     assertEquals(AsrDefaults.AUTO_DETECT_LANGUAGE_CODE, jaFrConfig.languageCode)
     assertEquals(listOf("ja-JP", "fr-FR"), jaFrConfig.candidateLanguageCodes)
   }
+
+  @Test
+  fun typedInputMode_cyclesAndResolvesAutoPairAndThirdLanguages() {
+    assertEquals(LiveTranslateTypedInputMode.THEIR_TO_YOUR, LiveTranslateTypedInputMode.AUTO.next())
+    assertEquals(
+      LiveTranslateTypedInputMode.YOUR_TO_THEIR,
+      LiveTranslateTypedInputMode.THEIR_TO_YOUR.next(),
+    )
+    assertEquals(LiveTranslateTypedInputMode.AUTO, LiveTranslateTypedInputMode.YOUR_TO_THEIR.next())
+
+    // Default Auto mode detects typed German -> translates to English.
+    val autoDe =
+      LiveTranslateLanguageHelper.resolveTypedInputDirection(
+        utterance = "Guten Morgen, wie geht es dir?",
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        typedInputMode = LiveTranslateTypedInputMode.AUTO,
+        textLanguageConfidences = mapOf("de" to 0.94f, "en" to 0.03f),
+      )
+    assertEquals(Language.LANGUAGE_GERMAN, autoDe.sourceLanguage)
+    assertEquals(Language.LANGUAGE_ENGLISH, autoDe.targetLanguage)
+
+    // Default Auto mode detects typed English -> translates to German.
+    val autoEn =
+      LiveTranslateLanguageHelper.resolveTypedInputDirection(
+        utterance = "Where is the closest train station?",
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        typedInputMode = LiveTranslateTypedInputMode.AUTO,
+        textLanguageConfidences = mapOf("en" to 0.96f, "de" to 0.02f),
+      )
+    assertEquals(Language.LANGUAGE_ENGLISH, autoEn.sourceLanguage)
+    assertEquals(Language.LANGUAGE_GERMAN, autoEn.targetLanguage)
+
+    // Default Auto mode detects a 3rd language (French / Japanese) and translates into user's language.
+    val autoFr =
+      LiveTranslateLanguageHelper.resolveTypedInputDirection(
+        utterance = "Bonjour, je voudrais un café s'il vous plaît.",
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        typedInputMode = LiveTranslateTypedInputMode.AUTO,
+        textLanguageConfidences = mapOf("fr" to 0.97f, "en" to 0.01f),
+        resolveThirdLanguage = { iso -> if (iso == "fr") Language.LANGUAGE_FRENCH else null },
+      )
+    assertEquals(Language.LANGUAGE_FRENCH, autoFr.sourceLanguage)
+    assertEquals(Language.LANGUAGE_ENGLISH, autoFr.targetLanguage)
+
+    val autoJa =
+      LiveTranslateLanguageHelper.resolveTypedInputDirection(
+        utterance = "おはようございます",
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        typedInputMode = LiveTranslateTypedInputMode.AUTO,
+        resolveThirdLanguage = { iso -> if (iso == "ja") Language.LANGUAGE_JAPANESE else null },
+      )
+    assertEquals(Language.LANGUAGE_JAPANESE, autoJa.sourceLanguage)
+    assertEquals(Language.LANGUAGE_ENGLISH, autoJa.targetLanguage)
+
+    val autoZh =
+      LiveTranslateLanguageHelper.resolveTypedInputDirection(
+        utterance = "你好，世界",
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        typedInputMode = LiveTranslateTypedInputMode.AUTO,
+        resolveThirdLanguage = { iso -> if (iso == "zh") Language.LANGUAGE_CHINESE else null },
+      )
+    assertEquals(Language.LANGUAGE_CHINESE, autoZh.sourceLanguage)
+    assertEquals(Language.LANGUAGE_ENGLISH, autoZh.targetLanguage)
+
+    // Forced A->B and B->A override detected text language.
+    val forcedAB =
+      LiveTranslateLanguageHelper.resolveTypedInputDirection(
+        utterance = "Hello world",
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        typedInputMode = LiveTranslateTypedInputMode.THEIR_TO_YOUR,
+        textLanguageConfidences = mapOf("en" to 0.99f),
+      )
+    assertEquals(Language.LANGUAGE_GERMAN, forcedAB.sourceLanguage)
+    assertEquals(Language.LANGUAGE_ENGLISH, forcedAB.targetLanguage)
+
+    val forcedBA =
+      LiveTranslateLanguageHelper.resolveTypedInputDirection(
+        utterance = "Hallo Welt",
+        theirLanguage = Language.LANGUAGE_GERMAN,
+        yourLanguage = Language.LANGUAGE_ENGLISH,
+        typedInputMode = LiveTranslateTypedInputMode.YOUR_TO_THEIR,
+        textLanguageConfidences = mapOf("de" to 0.99f),
+      )
+    assertEquals(Language.LANGUAGE_ENGLISH, forcedBA.sourceLanguage)
+    assertEquals(Language.LANGUAGE_GERMAN, forcedBA.targetLanguage)
+  }
 }

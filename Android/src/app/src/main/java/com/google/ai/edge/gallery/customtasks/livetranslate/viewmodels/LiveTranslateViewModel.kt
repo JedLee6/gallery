@@ -40,6 +40,7 @@ import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslate
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSpeakerSide
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTtsGroupTracker
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTurn
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTypedInputMode
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateUiState
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatorWarmupHelper
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.ProgressiveClauseStep
@@ -379,11 +380,18 @@ constructor(
       } else {
         LiveTranslateSpeakerSide.THEIR_LANGUAGE
       }
+    val nextTypedMode =
+      when (current.typedInputMode) {
+        LiveTranslateTypedInputMode.AUTO -> LiveTranslateTypedInputMode.AUTO
+        LiveTranslateTypedInputMode.THEIR_TO_YOUR -> LiveTranslateTypedInputMode.YOUR_TO_THEIR
+        LiveTranslateTypedInputMode.YOUR_TO_THEIR -> LiveTranslateTypedInputMode.THEIR_TO_YOUR
+      }
     _uiState.update {
       it.copy(
         theirLanguage = nextTheir,
         yourLanguage = nextYour,
         activeListeningSide = nextSide,
+        typedInputMode = nextTypedMode,
       )
     }
     prepareAsrEngine()
@@ -497,7 +505,20 @@ constructor(
     )
   }
 
-  fun submitTypedTextForTranslation(rawText: String, speakerSide: LiveTranslateSpeakerSide) {
+  fun cycleTypedInputMode() {
+    _uiState.update { current ->
+      current.copy(typedInputMode = current.typedInputMode.next())
+    }
+  }
+
+  fun setTypedInputMode(mode: LiveTranslateTypedInputMode) {
+    _uiState.update { current -> current.copy(typedInputMode = mode) }
+  }
+
+  fun submitTypedTextForTranslation(
+    rawText: String,
+    typedInputMode: LiveTranslateTypedInputMode = _uiState.value.typedInputMode,
+  ) {
     val trimmed = rawText.trim()
     if (trimmed.isEmpty()) return
     if (_uiState.value.isSessionListening) {
@@ -509,41 +530,43 @@ constructor(
     val state = _uiState.value
     val nextGroupId = allocateNextUtteranceGroup()
     _uiState.update { it.copy(activeUtteranceGroupId = nextGroupId) }
-    val direction =
-      if (speakerSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) {
-        ResolvedTranslationDirection(
-          sourceLanguage = state.theirLanguage,
-          targetLanguage = state.yourLanguage,
-          speakerSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE,
-        )
-      } else {
-        ResolvedTranslationDirection(
-          sourceLanguage = state.yourLanguage,
-          targetLanguage = state.theirLanguage,
-          speakerSide = LiveTranslateSpeakerSide.YOUR_LANGUAGE,
-        )
-      }
-    lastSpeakerSide = speakerSide
-    val model = latestKnownModel
-    if (!state.isTranslationEnabled || model == null) {
-      val turn =
-        LiveTranslateTurn(
-          id = UUID.randomUUID().toString(),
-          sourceLanguage = direction.sourceLanguage,
-          targetLanguage = direction.targetLanguage,
-          speakerSide = direction.speakerSide,
-          sourceText = trimmed,
-          translatedText = "",
-          isTranslating = false,
-          isExpanded = true,
-          isTranscriptionOnly = true,
-          utteranceGroupId = nextGroupId,
-        )
-      _uiState.update { current -> current.copy(turns = current.turns + turn, errorMessage = null) }
-      applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
-      return
-    }
+
     viewModelScope.launch {
+      val mlKitScores =
+        if (typedInputMode == LiveTranslateTypedInputMode.AUTO) {
+          identifyPossibleLanguageScores(trimmed)
+        } else {
+          emptyMap()
+        }
+      val direction =
+        LiveTranslateLanguageHelper.resolveTypedInputDirection(
+          utterance = trimmed,
+          theirLanguage = state.theirLanguage,
+          yourLanguage = state.yourLanguage,
+          typedInputMode = typedInputMode,
+          lastSpeakerSide = lastSpeakerSide,
+          textLanguageConfidences = mlKitScores,
+        )
+      lastSpeakerSide = direction.speakerSide
+      val model = latestKnownModel
+      if (!state.isTranslationEnabled || model == null) {
+        val turn =
+          LiveTranslateTurn(
+            id = UUID.randomUUID().toString(),
+            sourceLanguage = direction.sourceLanguage,
+            targetLanguage = direction.targetLanguage,
+            speakerSide = direction.speakerSide,
+            sourceText = trimmed,
+            translatedText = "",
+            isTranslating = false,
+            isExpanded = true,
+            isTranscriptionOnly = true,
+            utteranceGroupId = nextGroupId,
+          )
+        _uiState.update { current -> current.copy(turns = current.turns + turn, errorMessage = null) }
+        applicationScope.launch(ioDispatcher) { autoSaveCurrentSession() }
+        return@launch
+      }
       enqueueUtteranceTurnForTranslation(
         model = model,
         spokenText = trimmed,

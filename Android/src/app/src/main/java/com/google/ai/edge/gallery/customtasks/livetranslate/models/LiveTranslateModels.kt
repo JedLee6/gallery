@@ -87,6 +87,20 @@ enum class LiveTranslateSpeakerSide {
   YOUR_LANGUAGE,
 }
 
+/** Translation direction mode for the typed text input card (Auto-detect by default). */
+enum class LiveTranslateTypedInputMode {
+  AUTO,
+  THEIR_TO_YOUR,
+  YOUR_TO_THEIR;
+
+  fun next(): LiveTranslateTypedInputMode =
+    when (this) {
+      AUTO -> THEIR_TO_YOUR
+      THEIR_TO_YOUR -> YOUR_TO_THEIR
+      YOUR_TO_THEIR -> AUTO
+    }
+}
+
 /** Lifecycle state of the Live Translate session. */
 enum class LiveTranslatePhase {
   WARMING,
@@ -157,6 +171,7 @@ data class LiveTranslateUiState(
   val isSpeakingTts: Boolean = false,
   val replayingTurnId: String? = null,
   val activeListeningSide: LiveTranslateSpeakerSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE,
+  val typedInputMode: LiveTranslateTypedInputMode = LiveTranslateTypedInputMode.AUTO,
   val isSingleLocaleAsr: Boolean = false,
   val isHardwareAecSupported: Boolean = false,
   val isEchoCancellationActive: Boolean = false,

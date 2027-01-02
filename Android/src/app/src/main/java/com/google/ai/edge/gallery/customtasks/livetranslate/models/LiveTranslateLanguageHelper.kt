@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.customtasks.livetranslate.models
 
+import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.localeTagToLanguage
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toEnglishName
 import com.google.ai.edge.gallery.customtasks.xrlanguageteacher.models.toIsoLanguageCode
 import com.google.ai.edge.gallery.proto.Language
@@ -51,6 +52,10 @@ object LiveTranslateLanguageHelper {
   /** Confidence above which ML Kit overrides borderline acoustic LID or carries over. */
   private const val MLKIT_STRONG_OVERRIDE_CONFIDENCE = 0.45f
   private const val MLKIT_STRONG_OVERRIDE_MARGIN = 0.20f
+
+  /** Minimum confidence to translate a typed 3rd language outside `{theirLanguage, yourLanguage}`. */
+  private const val TYPED_THIRD_LANGUAGE_MIN_CONFIDENCE = 0.55f
+  private const val TYPED_THIRD_LANGUAGE_PAIR_MAX_CONFIDENCE = 0.20f
 
   /** Threshold passed to ML Kit [LanguageIdentificationOptions] so pair filtering sees candidates. */
   const val MLKIT_CLIENT_THRESHOLD = 0.15f
@@ -283,6 +288,132 @@ object LiveTranslateLanguageHelper {
       detail =
         "asrSide=null mlKit=$mlKitPair heuristic(their=$theirHeuristic,your=$yourHeuristic,side=$heuristicSide) lastSpeaker=$lastSpeakerSide",
     )
+  }
+
+  /**
+   * Resolves `[sourceLanguage -> targetLanguage]` for manually typed text according to [typedInputMode].
+   *
+   * - [LiveTranslateTypedInputMode.THEIR_TO_YOUR]: forces `theirLanguage -> yourLanguage`.
+   * - [LiveTranslateTypedInputMode.YOUR_TO_THEIR]: forces `yourLanguage -> theirLanguage`.
+   * - [LiveTranslateTypedInputMode.AUTO]: detects the language of the typed text regardless of
+   *   microphone single-locale/1-way constraints, supporting both `{theirLanguage, yourLanguage}`
+   *   and any confidently detected 3rd language (translated into [yourLanguage]).
+   */
+  internal fun resolveTypedInputDirection(
+    utterance: String,
+    theirLanguage: Language,
+    yourLanguage: Language,
+    typedInputMode: LiveTranslateTypedInputMode,
+    lastSpeakerSide: LiveTranslateSpeakerSide? = null,
+    textLanguageConfidences: Map<String, Float> = emptyMap(),
+    resolveThirdLanguage: (String) -> Language? = ::localeTagToLanguage,
+  ): ResolvedTranslationDirection {
+    when (typedInputMode) {
+      LiveTranslateTypedInputMode.THEIR_TO_YOUR ->
+        return directionForSide(LiveTranslateSpeakerSide.THEIR_LANGUAGE, theirLanguage, yourLanguage)
+      LiveTranslateTypedInputMode.YOUR_TO_THEIR ->
+        return directionForSide(LiveTranslateSpeakerSide.YOUR_LANGUAGE, theirLanguage, yourLanguage)
+      LiveTranslateTypedInputMode.AUTO -> Unit
+    }
+
+    val trimmed = utterance.trim()
+    val theirIso = theirLanguage.toIsoLanguageCode()
+    val yourIso = yourLanguage.toIsoLanguageCode()
+    val exclusivePairScriptSide = detectExclusiveScriptSide(trimmed, theirLanguage, yourLanguage)
+
+    if (exclusivePairScriptSide != null) {
+      return directionForSide(exclusivePairScriptSide, theirLanguage, yourLanguage)
+    }
+
+    val detectedThird =
+      detectConfidentThirdLanguage(
+        utterance = trimmed,
+        theirIso = theirIso,
+        yourIso = yourIso,
+        textLanguageConfidences = textLanguageConfidences,
+        resolveLanguage = resolveThirdLanguage,
+      )
+    if (detectedThird != null) {
+      val target =
+        if (yourLanguage != detectedThird) yourLanguage else theirLanguage
+      return ResolvedTranslationDirection(
+        sourceLanguage = detectedThird,
+        targetLanguage = target,
+        speakerSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE,
+      )
+    }
+
+    return resolveDirectionWithTrace(
+        utterance = trimmed,
+        theirLanguage = theirLanguage,
+        yourLanguage = yourLanguage,
+        mode = LiveTranslateMode.CONVERSATION,
+        singleLocaleActiveSide = null,
+        lastSpeakerSide = lastSpeakerSide,
+        asrDetectedLanguageCode = null,
+        asrDetectedConfidence = 0f,
+        textLanguageConfidences = textLanguageConfidences,
+      )
+      .direction
+  }
+
+  private fun detectConfidentThirdLanguage(
+    utterance: String,
+    theirIso: String,
+    yourIso: String,
+    textLanguageConfidences: Map<String, Float>,
+    resolveLanguage: (String) -> Language?,
+  ): Language? {
+    if (utterance.isEmpty()) return null
+    var topIso = ""
+    var topConf = 0f
+    var pairMaxConf = 0f
+    for ((rawTag, conf) in textLanguageConfidences) {
+      if (!conf.isFinite() || conf <= 0f) continue
+      val iso = normalizeLanguageIsoCode(rawTag)
+      if (iso.isEmpty()) continue
+      if (iso == theirIso || iso == yourIso) {
+        if (conf > pairMaxConf) pairMaxConf = conf
+      } else if (conf > topConf) {
+        topConf = conf
+        topIso = iso
+      }
+    }
+    if (
+      topIso.isNotEmpty() &&
+        topConf >= TYPED_THIRD_LANGUAGE_MIN_CONFIDENCE &&
+        pairMaxConf < TYPED_THIRD_LANGUAGE_PAIR_MAX_CONFIDENCE &&
+        topConf - pairMaxConf >= 0.35f
+    ) {
+      resolveLanguage(topIso)?.let { return it }
+    }
+
+    val uniqueScriptIso = detectDistinctNonPairScriptIso(utterance, theirIso, yourIso)
+    return uniqueScriptIso?.let(resolveLanguage)
+  }
+
+  private fun detectDistinctNonPairScriptIso(
+    text: String,
+    theirIso: String,
+    yourIso: String,
+  ): String? {
+    val hasKana =
+      text.any { ch ->
+        val script = Character.UnicodeScript.of(ch.code)
+        script == Character.UnicodeScript.HIRAGANA || script == Character.UnicodeScript.KATAKANA
+      }
+    if (hasKana && theirIso != "ja" && yourIso != "ja") {
+      return "ja"
+    }
+    val candidateIsos = listOf("ko", "ru", "ar", "hi", "th", "zh")
+    for (iso in candidateIsos) {
+      if (iso == theirIso || iso == yourIso) continue
+      if (countScriptCharacters(text, iso) > 0) {
+        if (iso == "zh" && (theirIso == "ja" || yourIso == "ja")) continue
+        return iso
+      }
+    }
+    return null
   }
 
   /** Normalizes a BCP-47 tag (e.g. `"en-US"`, `"cmn-Hans-CN"`, `"ar-AR"`) to ISO 639-1 base. */

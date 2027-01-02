@@ -1998,4 +1998,13 @@
   <string name="livechat_edit_turn_dialog_title">Gesprochene Nachricht bearbeiten</string>
   <string name="livechat_edit_turn_dialog_hint">Verhörte Wörter korrigieren und ab hier neu antworten</string>
   <string name="livechat_edit_turn_resend">Neu senden</string>
+  <string name="livetranslate_type_input_cd">Text zum Übersetzen eingeben</string>
+  <string name="livetranslate_type_mode_cd">Übersetzungsmodus für Texteingabe wechseln</string>
+  <string name="livetranslate_type_mode_auto">Auto (%1$s \u21c4 %2$s)</string>
+  <string name="livetranslate_type_mode_auto_short">Auto-Erkennung</string>
+  <string name="livetranslate_type_input_auto_placeholder">Text zum Übersetzen eingeben…</string>
+  <string name="livetranslate_type_input_note_placeholder">Text eingeben…</string>
+  <string name="livetranslate_type_input_placeholder">Text auf %1$s eingeben…</string>
+  <string name="livetranslate_type_send_cd">Text senden</string>
+  <string name="livetranslate_type_close_cd">Texteingabe schließen</string>
 </resources>

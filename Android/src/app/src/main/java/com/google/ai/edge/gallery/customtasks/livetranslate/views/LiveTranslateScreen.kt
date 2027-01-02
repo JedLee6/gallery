@@ -66,6 +66,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Article
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -172,6 +173,7 @@ import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslate
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslatePhase
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateSpeakerSide
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTurn
+import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateTypedInputMode
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.LiveTranslateUiState
 import com.google.ai.edge.gallery.customtasks.livetranslate.models.liveTranslateInitSteps
 import com.google.ai.edge.gallery.customtasks.livetranslate.viewmodels.LiveTranslateViewModel
@@ -290,6 +292,7 @@ fun LiveTranslateScreen(
           }
         },
         onPauseForTyping = viewModel::pauseListening,
+        onCycleTypedInputMode = viewModel::cycleTypedInputMode,
         onSubmitTypedText = viewModel::submitTypedTextForTranslation,
         onReplayTurns = { turns -> viewModel.replayUtteranceTurns(turns) },
         onEditCard = viewModel::editUtteranceCard,
@@ -734,7 +737,8 @@ private fun LiveTranslateConversationContent(
   onOpenModeSheet: () -> Unit,
   onToggleListening: () -> Unit,
   onPauseForTyping: () -> Unit,
-  onSubmitTypedText: (String, LiveTranslateSpeakerSide) -> Unit,
+  onCycleTypedInputMode: () -> Unit,
+  onSubmitTypedText: (String, LiveTranslateTypedInputMode) -> Unit,
   onReplayTurns: (List<LiveTranslateTurn>) -> Unit,
   onEditCard: (List<String>, String, String) -> Unit,
   onRetranslateCard: (List<String>, String?) -> Unit,
@@ -1131,6 +1135,7 @@ private fun LiveTranslateConversationContent(
       onToggleTranslation = onToggleTranslation,
       onToggleListening = onToggleListening,
       onPauseForTyping = onPauseForTyping,
+      onCycleTypedInputMode = onCycleTypedInputMode,
       onSubmitTypedText = onSubmitTypedText,
     )
   }
@@ -2194,22 +2199,17 @@ private fun LiveTranslateBottomDock(
   onToggleTranslation: () -> Unit,
   onToggleListening: () -> Unit,
   onPauseForTyping: () -> Unit,
-  onSubmitTypedText: (String, LiveTranslateSpeakerSide) -> Unit,
+  onCycleTypedInputMode: () -> Unit,
+  onSubmitTypedText: (String, LiveTranslateTypedInputMode) -> Unit,
 ) {
   var isTypingInputOpen by rememberSaveable { mutableStateOf(false) }
   var typedDraft by rememberSaveable { mutableStateOf("") }
-  var typedSide by rememberSaveable { mutableStateOf(uiState.activeListeningSide) }
+  val typedMode = uiState.typedInputMode
   val focusRequester = remember { FocusRequester() }
 
   LaunchedEffect(uiState.isSessionListening) {
     if (uiState.isSessionListening) {
       isTypingInputOpen = false
-    }
-  }
-
-  LaunchedEffect(uiState.mode) {
-    if (!uiState.mode.isTwoWay) {
-      typedSide = LiveTranslateSpeakerSide.THEIR_LANGUAGE
     }
   }
 
@@ -2222,7 +2222,7 @@ private fun LiveTranslateBottomDock(
   val submitTyped = {
     val clean = typedDraft.trim()
     if (clean.isNotEmpty()) {
-      onSubmitTypedText(clean, typedSide)
+      onSubmitTypedText(clean, typedMode)
       typedDraft = ""
     }
   }
@@ -2268,12 +2268,36 @@ private fun LiveTranslateBottomDock(
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       if (isTypingInputOpen) {
-        val activeTypedLanguage =
-          if (typedSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) uiState.theirLanguage
-          else uiState.yourLanguage
-        val activeTypedTargetLanguage =
-          if (typedSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) uiState.yourLanguage
-          else uiState.theirLanguage
+        val theirName = getLanguageName(uiState.theirLanguage)
+        val yourName = getLanguageName(uiState.yourLanguage)
+        val modeChipLabel =
+          if (uiState.isTranslationEnabled) {
+            when (typedMode) {
+              LiveTranslateTypedInputMode.AUTO ->
+                stringResource(R.string.livetranslate_type_mode_auto, theirName, yourName)
+              LiveTranslateTypedInputMode.THEIR_TO_YOUR -> "$theirName \u2192 $yourName"
+              LiveTranslateTypedInputMode.YOUR_TO_THEIR -> "$yourName \u2192 $theirName"
+            }
+          } else {
+            when (typedMode) {
+              LiveTranslateTypedInputMode.AUTO ->
+                stringResource(R.string.livetranslate_type_mode_auto_short)
+              LiveTranslateTypedInputMode.THEIR_TO_YOUR -> theirName
+              LiveTranslateTypedInputMode.YOUR_TO_THEIR -> yourName
+            }
+          }
+        val inputPlaceholder =
+          when {
+            typedMode == LiveTranslateTypedInputMode.AUTO && uiState.isTranslationEnabled ->
+              stringResource(R.string.livetranslate_type_input_auto_placeholder)
+            typedMode == LiveTranslateTypedInputMode.AUTO ->
+              stringResource(R.string.livetranslate_type_input_note_placeholder)
+            typedMode == LiveTranslateTypedInputMode.THEIR_TO_YOUR ->
+              stringResource(R.string.livetranslate_type_input_placeholder, theirName)
+            else ->
+              stringResource(R.string.livetranslate_type_input_placeholder, yourName)
+          }
+        val modeCd = stringResource(R.string.livetranslate_type_mode_cd)
         Surface(
           color = LIVE_TRANSLATE_CARD_SURFACE,
           shape = RoundedCornerShape(18.dp),
@@ -2290,31 +2314,38 @@ private fun LiveTranslateBottomDock(
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Surface(
-                onClick = {
-                  if (uiState.mode.isTwoWay) {
-                    typedSide =
-                      if (typedSide == LiveTranslateSpeakerSide.THEIR_LANGUAGE) {
-                        LiveTranslateSpeakerSide.YOUR_LANGUAGE
-                      } else {
-                        LiveTranslateSpeakerSide.THEIR_LANGUAGE
-                      }
-                  }
-                },
+                onClick = onCycleTypedInputMode,
                 shape = RoundedCornerShape(12.dp),
                 color = LIVE_TRANSLATE_CHIP_BG,
+                modifier =
+                  Modifier.weight(1f, fill = false).semantics { contentDescription = modeCd },
               ) {
-                Text(
-                  text =
-                    if (uiState.isTranslationEnabled) {
-                      "${getLanguageName(activeTypedLanguage)} \u2192 ${getLanguageName(activeTypedTargetLanguage)}"
-                    } else {
-                      getLanguageName(activeTypedLanguage)
-                    },
-                  style = MaterialTheme.typography.labelMedium,
-                  color = LIVE_TRANSLATE_ACCENT,
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(5.dp),
                   modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                )
+                ) {
+                  Icon(
+                    imageVector =
+                      if (typedMode == LiveTranslateTypedInputMode.AUTO) {
+                        Icons.Rounded.AutoAwesome
+                      } else {
+                        Icons.Rounded.SwapHoriz
+                      },
+                    contentDescription = null,
+                    tint = LIVE_TRANSLATE_ACCENT,
+                    modifier = Modifier.size(14.dp),
+                  )
+                  Text(
+                    text = modeChipLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = LIVE_TRANSLATE_ACCENT,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
               }
+              Spacer(modifier = Modifier.width(8.dp))
               IconButton(
                 onClick = { isTypingInputOpen = false },
                 modifier = Modifier.size(28.dp),
@@ -2337,11 +2368,7 @@ private fun LiveTranslateBottomDock(
                 onValueChange = { typedDraft = it },
                 placeholder = {
                   Text(
-                    text =
-                      stringResource(
-                        R.string.livetranslate_type_input_placeholder,
-                        getLanguageName(activeTypedLanguage),
-                      ),
+                    text = inputPlaceholder,
                     style = MaterialTheme.typography.bodyMedium,
                     color = LIVE_TRANSLATE_GREY,
                   )
@@ -2513,9 +2540,6 @@ private fun LiveTranslateBottomDock(
             if (!isTypingInputOpen) {
               if (uiState.isSessionListening) {
                 onPauseForTyping()
-              }
-              if (uiState.mode.isTwoWay) {
-                typedSide = uiState.activeListeningSide
               }
               isTypingInputOpen = true
             } else {
