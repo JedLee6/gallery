@@ -70,11 +70,13 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PresentToAll
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
@@ -130,6 +132,7 @@ import com.google.ai.edge.gallery.customtasks.common.InlineEditTranslationDialog
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionDisplayMode
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionEntry
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionFontSize
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionOverlayStyle
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiState
 import com.google.ai.edge.gallery.customtasks.livecaption.services.LiveCaptionForegroundService
 import com.google.ai.edge.gallery.customtasks.livecaption.viewmodels.LiveCaptionViewModel
@@ -168,6 +171,7 @@ fun LiveCaptionScreen(
   var showTargetLanguageSheet by remember { mutableStateOf(false) }
   var showAutoDetectInfoDialog by remember { mutableStateOf(false) }
   var pendingStartAfterPermission by remember { mutableStateOf(false) }
+  var pendingIncludeMicAfterPermission by remember { mutableStateOf(false) }
   var editingCard by remember { mutableStateOf<LiveCaptionUtteranceCardData?>(null) }
 
   val projectionManager = remember {
@@ -202,6 +206,12 @@ fun LiveCaptionScreen(
   val recordAudioPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       viewModel.refreshPermissions()
+      if (granted && pendingIncludeMicAfterPermission) {
+        pendingIncludeMicAfterPermission = false
+        viewModel.onIncludeMicrophoneChanged(true)
+      } else if (!granted && pendingIncludeMicAfterPermission) {
+        pendingIncludeMicAfterPermission = false
+      }
       if (granted && pendingStartAfterPermission) {
         if (!Settings.canDrawOverlays(context)) {
           val overlayIntent =
@@ -316,6 +326,15 @@ fun LiveCaptionScreen(
       onOpacityChanged = { viewModel.setOverlayOpacity(it) },
       onFontSizeSelected = { viewModel.setFontSize(it) },
       onDisplayModeSelected = { viewModel.setDisplayMode(it) },
+      onOverlayStyleSelected = { viewModel.setOverlayStyle(it) },
+      onIncludeMicrophoneChanged = { enabled ->
+        if (enabled && !uiState.hasRecordAudioPermission) {
+          pendingIncludeMicAfterPermission = true
+          recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+          viewModel.onIncludeMicrophoneChanged(enabled)
+        }
+      },
       onToggleTouchLock = { viewModel.toggleOverlayTouchLock() },
       onToggleCompactMode = { viewModel.toggleOverlayCompactMode() },
       onAutoFadeChanged = { viewModel.setOverlayAutoFadeEnabled(it) },
@@ -344,6 +363,7 @@ fun LiveCaptionScreen(
         isPaused = uiState.isPaused,
         audioLevel = uiState.audioLevel,
         isTranslating = uiState.translationEnabled && uiState.selectedAiModel != null,
+        includeMicrophone = uiState.includeMicrophone && uiState.hasRecordAudioPermission,
         targetLanguage = uiState.targetLanguage,
       )
     }
@@ -527,6 +547,8 @@ private fun SetupAndControlsCard(
   onOpacityChanged: (Float) -> Unit,
   onFontSizeSelected: (LiveCaptionFontSize) -> Unit,
   onDisplayModeSelected: (LiveCaptionDisplayMode) -> Unit,
+  onOverlayStyleSelected: (LiveCaptionOverlayStyle) -> Unit,
+  onIncludeMicrophoneChanged: (Boolean) -> Unit,
   onToggleTouchLock: () -> Unit,
   onToggleCompactMode: () -> Unit,
   onAutoFadeChanged: (Boolean) -> Unit,
@@ -792,6 +814,42 @@ private fun SetupAndControlsCard(
             }
           }
 
+          // Calls & Meetings mode (optional microphone audio mix alongside playback capture)
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Mic,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = stringResource(R.string.livecaption_include_mic_toggle),
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = FontWeight.Medium,
+                )
+                Text(
+                  text = stringResource(R.string.livecaption_include_mic_hint),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            Switch(
+              checked = uiState.includeMicrophone,
+              onCheckedChange = onIncludeMicrophoneChanged,
+            )
+          }
+
           // Optional AI Translation toggle & controls
           Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -921,8 +979,47 @@ private fun SetupAndControlsCard(
             }
           }
 
-          // Floating window customization (opacity, text size, view mode)
+          // Floating window customization (overlay style preset, opacity, text size, view mode)
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              FilterChip(
+                selected = uiState.overlayStyle == LiveCaptionOverlayStyle.BOXED,
+                onClick = { onOverlayStyleSelected(LiveCaptionOverlayStyle.BOXED) },
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Rounded.Layers,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                },
+                label = {
+                  Text(
+                    text = stringResource(R.string.livecaption_overlay_style_boxed),
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                },
+              )
+              FilterChip(
+                selected = uiState.overlayStyle == LiveCaptionOverlayStyle.CINEMA,
+                onClick = { onOverlayStyleSelected(LiveCaptionOverlayStyle.CINEMA) },
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Rounded.Subtitles,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                },
+                label = {
+                  Text(
+                    text = stringResource(R.string.livecaption_overlay_style_cinema),
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                },
+              )
+            }
             Text(
               text =
                 stringResource(
@@ -1122,7 +1219,14 @@ private fun SetupAndControlsCard(
               Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
               Text(
-                text = stringResource(R.string.livecaption_overlay_settings_title),
+                text =
+                  stringResource(
+                    if (uiState.isOverlayMinimizedToBubble) {
+                      R.string.livecaption_restore_overlay_button
+                    } else {
+                      R.string.livecaption_overlay_settings_title
+                    }
+                  ),
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
@@ -1158,6 +1262,7 @@ private fun ActiveCaptureBanner(
   isPaused: Boolean,
   audioLevel: Float,
   isTranslating: Boolean,
+  includeMicrophone: Boolean,
   targetLanguage: Language,
 ) {
   Surface(
@@ -1180,12 +1285,17 @@ private fun ActiveCaptureBanner(
         )
         Text(
           text =
-            if (isPaused) {
-              stringResource(R.string.livecaption_status_paused)
-            } else if (isTranslating) {
-              "${stringResource(R.string.livecaption_status_capturing)} • ${getLanguageName(targetLanguage)}"
-            } else {
-              stringResource(R.string.livecaption_status_capturing)
+            when {
+              isPaused -> stringResource(R.string.livecaption_status_paused)
+              else -> {
+                val sourceLabel =
+                  if (includeMicrophone) {
+                    stringResource(R.string.livecaption_status_capturing_with_mic)
+                  } else {
+                    stringResource(R.string.livecaption_status_capturing)
+                  }
+                if (isTranslating) "$sourceLabel • ${getLanguageName(targetLanguage)}" else sourceLabel
+              }
             },
           style = MaterialTheme.typography.labelLarge,
           fontWeight = FontWeight.Medium,

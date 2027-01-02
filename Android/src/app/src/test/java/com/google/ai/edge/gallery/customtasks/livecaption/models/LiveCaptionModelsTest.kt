@@ -130,4 +130,94 @@ class LiveCaptionModelsTest {
     assertEquals(1L, entry2.utteranceGroupId)
     assertEquals(2L, entry3.utteranceGroupId)
   }
+
+  @Test
+  fun floatingWindowBoundsCalculator_snapsEdgePillToNearestSideAndClampsVertical() {
+    val leftSide =
+      FloatingWindowBoundsCalculator.snapToNearestHorizontalEdge(
+        bounds = FloatingWindowBounds(x = 300, y = 10, width = 120, height = 70),
+        screenWidth = 1080,
+        screenHeight = 2400,
+        edgeMarginPx = 16,
+        topMarginPx = 80,
+        bottomMarginPx = 80,
+      )
+    assertEquals(16, leftSide.x)
+    assertEquals(80, leftSide.y)
+
+    val rightSide =
+      FloatingWindowBoundsCalculator.snapToNearestHorizontalEdge(
+        bounds = FloatingWindowBounds(x = 620, y = 2380, width = 120, height = 70),
+        screenWidth = 1080,
+        screenHeight = 2400,
+        edgeMarginPx = 16,
+        topMarginPx = 80,
+        bottomMarginPx = 80,
+      )
+    assertEquals(944, rightSide.x) // 1080 - 120 - 16
+    assertEquals(2250, rightSide.y) // 2400 - 70 - 80
+  }
+
+  @Test
+  fun floatingWindowBoundsCalculator_cinemaBoundsCentersBottomInPortraitAndLandscape() {
+    val portrait =
+      FloatingWindowBoundsCalculator.cinemaSubtitleBounds(
+        screenWidth = 1080,
+        screenHeight = 2400,
+        isBilingual = true,
+        density = 3.0f,
+      )
+    assertEquals((1080 - portrait.width) / 2, portrait.x)
+    assertTrue(portrait.y + portrait.height < 2400)
+    assertTrue(portrait.y > 1700)
+
+    val landscape =
+      FloatingWindowBoundsCalculator.cinemaSubtitleBounds(
+        screenWidth = 2400,
+        screenHeight = 1080,
+        isBilingual = false,
+        density = 3.0f,
+      )
+    assertEquals((2400 - landscape.width) / 2, landscape.x)
+    assertTrue(landscape.y + landscape.height < 1080)
+    assertTrue(landscape.height <= (1080 * 0.36f).toInt())
+  }
+
+  @Test
+  fun pcm16AudioMixer_mixesPlaybackAndMicWithSaturationClamping() {
+    fun encodePcm16(samples: ShortArray): ByteArray {
+      val out = ByteArray(samples.size * 2)
+      samples.forEachIndexed { idx, s ->
+        out[idx * 2] = (s.toInt() and 0xFF).toByte()
+        out[idx * 2 + 1] = ((s.toInt() ushr 8) and 0xFF).toByte()
+      }
+      return out
+    }
+
+    fun decodePcm16(bytes: ByteArray, sampleCount: Int): ShortArray =
+      ShortArray(sampleCount) { i ->
+        ((bytes[i * 2].toInt() and 0xFF) or (bytes[i * 2 + 1].toInt() shl 8)).toShort()
+      }
+
+    // 4 playback samples: normal sum, positive overflow, negative underflow, untouched trailing sample.
+    val playback = encodePcm16(shortArrayOf(1000, 28000, -25000, 4200))
+    // 3 mic samples (shorter than playback to test partial mic reads).
+    val mic = encodePcm16(shortArrayOf(500, 12000, -15000))
+
+    val written =
+      Pcm16AudioMixer.mixLittleEndianInPlace(
+        playback = playback,
+        playbackBytes = playback.size,
+        mic = mic,
+        micBytes = mic.size,
+      )
+    assertEquals(8, written)
+
+    val mixed = decodePcm16(playback, 4)
+    assertEquals(1500, mixed[0].toInt())
+    assertEquals(32767, mixed[1].toInt())
+    assertEquals(-32768, mixed[2].toInt())
+    assertEquals(4200, mixed[3].toInt())
+    assertTrue(Pcm16AudioMixer.computeRmsNormalized(playback, written) > 0.5f)
+  }
 }

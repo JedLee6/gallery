@@ -22,6 +22,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,16 +45,21 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,6 +95,7 @@ import com.google.ai.edge.gallery.customtasks.common.LiveSessionExportHelper
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionEntry
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionHistoryFormatter
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionHistorySession
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionHistorySummaryState
 import com.google.ai.edge.gallery.customtasks.livechat.models.LiveChatVoiceClipRecorder
 import com.google.ai.edge.gallery.ui.common.SideSheetDialog
 import com.google.ai.edge.gallery.ui.common.chat.AudioPlaybackPanel
@@ -102,9 +109,11 @@ import kotlinx.coroutines.launch
 fun LiveCaptionHistorySheet(
   sessions: List<LiveCaptionHistorySession>,
   retranslatingEntryIds: Set<String> = emptySet(),
+  summariesBySessionId: Map<String, LiveCaptionHistorySummaryState> = emptyMap(),
   loadAudio: suspend (String?) -> ByteArray?,
   onEditEntry: ((sessionId: String, entryId: String, newSource: String, newTranslation: String) -> Unit)? = null,
   onRetranslateEntry: ((sessionId: String, entry: LiveCaptionEntry, editedSource: String?) -> Boolean)? = null,
+  onSummarizeSession: ((LiveCaptionHistorySession) -> Boolean)? = null,
   onDeleteSession: (String) -> Unit,
   onClearAll: () -> Unit,
   onDismiss: () -> Unit,
@@ -185,9 +194,11 @@ fun LiveCaptionHistorySheet(
     LiveCaptionHistoryDetailDialog(
       session = selectedSession,
       retranslatingEntryIds = retranslatingEntryIds,
+      summaryState = summariesBySessionId[selectedSession.sessionId],
       loadAudio = loadAudio,
       onEditEntry = onEditEntry,
       onRetranslateEntry = onRetranslateEntry,
+      onSummarizeSession = onSummarizeSession,
       onDeleteSession = {
         val idToDelete = selectedSession.sessionId
         selectedSessionId = null
@@ -369,9 +380,11 @@ private fun LiveCaptionHistorySessionRow(
 private fun LiveCaptionHistoryDetailDialog(
   session: LiveCaptionHistorySession,
   retranslatingEntryIds: Set<String>,
+  summaryState: LiveCaptionHistorySummaryState? = null,
   loadAudio: suspend (String?) -> ByteArray?,
   onEditEntry: ((sessionId: String, entryId: String, newSource: String, newTranslation: String) -> Unit)?,
   onRetranslateEntry: ((sessionId: String, entry: LiveCaptionEntry, editedSource: String?) -> Boolean)?,
+  onSummarizeSession: ((LiveCaptionHistorySession) -> Boolean)?,
   onDeleteSession: () -> Unit,
   onDismissRequest: () -> Unit,
 ) {
@@ -486,6 +499,34 @@ private fun LiveCaptionHistoryDetailDialog(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
+            if (onSummarizeSession != null) {
+              IconButton(
+                onClick = {
+                  if (!onSummarizeSession(session)) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.livecaption_summary_no_model_hint),
+                        Toast.LENGTH_SHORT,
+                      )
+                      .show()
+                  }
+                },
+                enabled = exportSegments.isNotEmpty() && summaryState?.isGenerating != true,
+              ) {
+                if (summaryState?.isGenerating == true) {
+                  CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                  )
+                } else {
+                  Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = stringResource(R.string.livecaption_summary_action),
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
+            }
             IconButton(
               onClick = { showExportSheet = true },
               enabled = exportSegments.isNotEmpty(),
@@ -533,6 +574,34 @@ private fun LiveCaptionHistoryDetailDialog(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
           ) {
+            if (exportSegments.isNotEmpty() && (onSummarizeSession != null || summaryState != null)) {
+              item(key = "ai_summary_card") {
+                LiveCaptionSessionSummaryCard(
+                  summaryState = summaryState,
+                  onSummarize = {
+                    val started = onSummarizeSession?.invoke(session) == true
+                    if (!started) {
+                      Toast.makeText(
+                          context,
+                          context.getString(R.string.livecaption_summary_no_model_hint),
+                          Toast.LENGTH_SHORT,
+                        )
+                        .show()
+                    }
+                  },
+                  onCopySummary = { summaryText ->
+                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("summary", summaryText))
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.livecaption_summary_copied),
+                        Toast.LENGTH_SHORT,
+                      )
+                      .show()
+                  },
+                )
+              }
+            }
             items(items = filteredEntries, key = { it.id }) { entry ->
               LiveCaptionHistoryEntryCard(
                 entry = entry,
@@ -665,6 +734,139 @@ private fun LiveCaptionHistoryDetailDialog(
         }
       },
     )
+  }
+}
+
+@Composable
+private fun LiveCaptionSessionSummaryCard(
+  summaryState: LiveCaptionHistorySummaryState?,
+  onSummarize: () -> Unit,
+  onCopySummary: (String) -> Unit,
+) {
+  var isExpanded by remember { mutableStateOf(true) }
+
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+    modifier = Modifier.fillMaxWidth(),
+  ) {
+    Column(
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.AutoAwesome,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(18.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = stringResource(R.string.livecaption_summary_title),
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          if (summaryState == null) {
+            Text(
+              text = stringResource(R.string.livecaption_summary_subtitle),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        when {
+          summaryState == null -> {
+            FilledTonalButton(
+              onClick = onSummarize,
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+              Text(
+                text = stringResource(R.string.livecaption_summary_action),
+                style = MaterialTheme.typography.labelMedium,
+              )
+            }
+          }
+          summaryState.isGenerating -> {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+              Text(
+                text = stringResource(R.string.livecaption_summary_generating),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+          }
+          else -> {
+            if (summaryState.summaryText.isNotBlank()) {
+              IconButton(
+                onClick = { onCopySummary(summaryState.summaryText) },
+                modifier = Modifier.size(30.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.ContentCopy,
+                  contentDescription = stringResource(R.string.livecaption_copy_button),
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(17.dp),
+                )
+              }
+            }
+            IconButton(onClick = onSummarize, modifier = Modifier.size(30.dp)) {
+              Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = stringResource(R.string.livecaption_summary_regenerate_cd),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(17.dp),
+              )
+            }
+            if (summaryState.summaryText.isNotBlank()) {
+              IconButton(
+                onClick = { isExpanded = !isExpanded },
+                modifier = Modifier.size(30.dp),
+              ) {
+                Icon(
+                  imageVector =
+                    if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+          }
+        }
+      }
+
+      if (summaryState != null) {
+        AnimatedVisibility(visible = isExpanded) {
+          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (summaryState.summaryText.isNotBlank()) {
+              SelectionContainer {
+                Text(
+                  text = summaryState.summaryText,
+                  style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+            } else if (!summaryState.errorMessage.isNullOrBlank()) {
+              Text(
+                text = summaryState.errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
+          }
+        }
+      }
+    }
   }
 }
 

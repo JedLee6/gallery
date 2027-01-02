@@ -182,9 +182,11 @@ constructor(
       LiveCaptionHistorySheet(
         sessions = uiState.historySessions,
         retranslatingEntryIds = uiState.retranslatingHistoryEntryIds,
+        summariesBySessionId = uiState.historySummariesBySessionId,
         loadAudio = { path -> viewModel.loadHistoryAudio(path) },
         onEditEntry = viewModel::editHistoryEntry,
         onRetranslateEntry = viewModel::retranslateHistoryEntry,
+        onSummarizeSession = viewModel::summarizeHistorySession,
         onDeleteSession = { sessionId -> viewModel.deleteHistorySession(sessionId) },
         onClearAll = { viewModel.clearAllHistory() },
         onDismiss = { showHistorySheet = false },

@@ -2634,6 +2634,24 @@
   <string name="livecaption_overlay_compact_label" translatable="true" description="Toggle chip label switching floating overlay to compact subtitle bar. [CHAR_LIMIT=25]">Compact bar</string>
   <string name="livecaption_overlay_auto_fade_label" translatable="true" description="Toggle label enabling automatic dimming of floating overlay after silence. [CHAR_LIMIT=40]">Auto-fade after silence</string>
   <string name="livecaption_notification_unlock" translatable="true" description="Foreground notification action button unlocking touch pass-through on floating overlay. [CHAR_LIMIT=25]">Unlock Overlay</string>
+  <string name="livecaption_overlay_minimize_cd" translatable="true" description="Accessibility label for button minimizing floating Live Caption window into an edge CC pill without stopping capture. [CHAR_LIMIT=40]">Minimize to edge pill</string>
+  <string name="livecaption_overlay_edge_pill_text" translatable="false">CC</string>
+  <string name="livecaption_overlay_restore_cd" translatable="true" description="Accessibility label for tapping the minimized floating CC pill to restore full overlay. [CHAR_LIMIT=45]">Tap to restore floating captions</string>
+  <string name="livecaption_overlay_style_boxed" translatable="true" description="Chip label for standard dark card floating overlay preset. [CHAR_LIMIT=20]">Boxed card</string>
+  <string name="livecaption_overlay_style_cinema" translatable="true" description="Chip label for transparent borderless bottom-center cinema subtitle preset. [CHAR_LIMIT=20]">Cinema</string>
+  <string name="livecaption_restore_overlay_button" translatable="true" description="In-app button label to restore floating captions from the collapsed CC pill. [CHAR_LIMIT=25]">Restore CC</string>
+  <string name="livecaption_notification_text_with_mic" translatable="true" description="Foreground notification body when both playback and microphone capture are active. [CHAR_LIMIT=90]">Capturing device playback &amp; microphone audio for live captions.</string>
+  <string name="livecaption_include_mic_toggle" translatable="true" description="Switch label enabling microphone mixing alongside device playback audio for calls and meetings. [CHAR_LIMIT=45]">Calls &amp; Meetings (Include Mic)</string>
+  <string name="livecaption_include_mic_hint" translatable="true" description="Subtitle explaining microphone and playback audio mixing for calls and meetings. [CHAR_LIMIT=90]">Mix playback audio with your microphone into one stream</string>
+  <string name="livecaption_status_capturing_with_mic" translatable="true" description="Active status chip text when both playback and microphone capture are active. [CHAR_LIMIT=40]">Capturing playback + mic</string>
+  <string name="livecaption_summary_no_model_hint" translatable="true" description="Toast or status shown when user requests AI summary without a downloaded/ready AI model. [CHAR_LIMIT=90]">Select or download an AI model in Audio Live Caption to summarize.</string>
+  <string name="livecaption_summary_failed" translatable="true" description="Error shown when AI session summarization fails. [CHAR_LIMIT=70]">Unable to generate AI summary for this session.</string>
+  <string name="livecaption_summary_title" translatable="true" description="Header title for AI-generated session summary card in Live Caption history detail. [CHAR_LIMIT=35]">AI Session Summary</string>
+  <string name="livecaption_summary_subtitle" translatable="true" description="Short subtitle describing AI session summary bullet points before generating. [CHAR_LIMIT=50]">Bullet points &amp; key takeaways</string>
+  <string name="livecaption_summary_action" translatable="true" description="Button label triggering one-tap AI session summarization in Live Caption history. [CHAR_LIMIT=20]">Summarize</string>
+  <string name="livecaption_summary_generating" translatable="true" description="Status label while on-device AI is summarizing a Live Caption history session. [CHAR_LIMIT=35]">Summarizing session…</string>
+  <string name="livecaption_summary_copied" translatable="true" description="Toast confirmation after copying generated session summary. [CHAR_LIMIT=30]">Summary copied</string>
+  <string name="livecaption_summary_regenerate_cd" translatable="true" description="Accessibility label for regenerating AI session summary. [CHAR_LIMIT=35]">Regenerate summary</string>
 
   <!-- Text to Speech -->
   <string name="tts_feature_task_title" translatable="true" description="Title of the Text to Speech task shown on the home screen. [CHAR_LIMIT=25]">Text to Speech</string>

@@ -16,6 +16,7 @@
 
 package com.google.ai.edge.gallery.customtasks.livecaption.services
 
+import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -24,6 +25,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -60,6 +62,7 @@ class LiveCaptionForegroundService : Service() {
   private var overlayController: LiveCaptionFloatingWindowController? = null
   private var stateObserverJob: Job? = null
   private var lastNotifiedTouchLocked: Boolean = false
+  private var lastNotifiedIncludeMic: Boolean = false
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -73,6 +76,7 @@ class LiveCaptionForegroundService : Service() {
         return START_NOT_STICKY
       }
       ACTION_SHOW_OVERLAY -> {
+        sessionManager.setOverlayMinimizedToBubble(false)
         ensureOverlayVisible()
         overlayController?.recenter()
         return START_NOT_STICKY
@@ -83,11 +87,22 @@ class LiveCaptionForegroundService : Service() {
       }
       ACTION_START -> {
         lastNotifiedTouchLocked = false
+        lastNotifiedIncludeMic = sessionManager.uiState.value.includeMicrophone
         ensureNotificationChannel()
+        val hasRecordAudio =
+          ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        val serviceType =
+          if (hasRecordAudio) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+              ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+          } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+          }
         startForeground(
           NOTIFICATION_ID,
-          buildNotification(isTouchLocked = false),
-          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+          buildNotification(isTouchLocked = false, includeMicrophone = lastNotifiedIncludeMic),
+          serviceType,
         )
 
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
@@ -131,10 +146,20 @@ class LiveCaptionForegroundService : Service() {
     stateObserverJob =
       serviceScope.launch {
         sessionManager.uiState.collect { state ->
-          if (lastNotifiedTouchLocked != state.isOverlayTouchLocked) {
+          if (
+            lastNotifiedTouchLocked != state.isOverlayTouchLocked ||
+              lastNotifiedIncludeMic != state.includeMicrophone
+          ) {
             lastNotifiedTouchLocked = state.isOverlayTouchLocked
+            lastNotifiedIncludeMic = state.includeMicrophone
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.notify(NOTIFICATION_ID, buildNotification(isTouchLocked = state.isOverlayTouchLocked))
+            nm.notify(
+              NOTIFICATION_ID,
+              buildNotification(
+                isTouchLocked = state.isOverlayTouchLocked,
+                includeMicrophone = state.includeMicrophone,
+              ),
+            )
           }
           if (state.isFloatingWindowVisible && Settings.canDrawOverlays(this@LiveCaptionForegroundService)) {
             if (overlayController?.isShowing != true) {
@@ -158,8 +183,10 @@ class LiveCaptionForegroundService : Service() {
           onCycleOpacity = { sessionManager.cycleOverlayOpacity() },
           onCycleFontSize = { sessionManager.cycleFontSize() },
           onDisplayModeSelected = { mode -> sessionManager.setDisplayMode(mode) },
+          onOverlayStyleSelected = { style -> sessionManager.setOverlayStyle(style) },
           onToggleTouchLock = { sessionManager.toggleOverlayTouchLock() },
           onToggleCompactMode = { sessionManager.toggleOverlayCompactMode() },
+          onToggleMinimizeToBubble = { sessionManager.toggleOverlayMinimizedToBubble() },
           onStopRequested = {
             serviceScope.launch {
               sessionManager.stopSession()
@@ -201,7 +228,10 @@ class LiveCaptionForegroundService : Service() {
     manager.createNotificationChannel(channel)
   }
 
-  private fun buildNotification(isTouchLocked: Boolean = false): Notification {
+  private fun buildNotification(
+    isTouchLocked: Boolean = false,
+    includeMicrophone: Boolean = false,
+  ): Notification {
     val openAppIntent =
       Intent(this, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -221,11 +251,14 @@ class LiveCaptionForegroundService : Service() {
         stopIntent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
+    val bodyRes =
+      if (includeMicrophone) R.string.livecaption_notification_text_with_mic
+      else R.string.livecaption_notification_text
     val builder =
       NotificationCompat.Builder(this, CHANNEL_ID)
         .setSmallIcon(R.mipmap.ic_launcher)
         .setContentTitle(getString(R.string.livecaption_notification_title))
-        .setContentText(getString(R.string.livecaption_notification_text))
+        .setContentText(getString(bodyRes))
         .setContentIntent(openAppPendingIntent)
         .setOngoing(true)
         .addAction(

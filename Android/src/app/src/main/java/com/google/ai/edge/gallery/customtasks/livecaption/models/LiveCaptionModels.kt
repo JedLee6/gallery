@@ -56,6 +56,19 @@ enum class LiveCaptionDisplayMode {
   TRANSLATED_ONLY,
 }
 
+/** Visual presentation style for the Live Caption floating overlay window. */
+enum class LiveCaptionOverlayStyle {
+  BOXED,
+  CINEMA,
+}
+
+/** Reactive AI summary status for a single archived or active Live Caption session. */
+data class LiveCaptionHistorySummaryState(
+  val summaryText: String = "",
+  val isGenerating: Boolean = false,
+  val errorMessage: String? = null,
+)
+
 /** One committed live caption block with optional AI translation and recorded playback audio. */
 data class LiveCaptionEntry(
   val id: String,
@@ -111,11 +124,15 @@ data class LiveCaptionUiState(
   val historySessions: List<LiveCaptionHistorySession> = emptyList(),
   val retranslatingHistoryEntryIds: Set<String> = emptySet(),
   val displayMode: LiveCaptionDisplayMode = LiveCaptionDisplayMode.BILINGUAL,
+  val overlayStyle: LiveCaptionOverlayStyle = LiveCaptionOverlayStyle.BOXED,
   val overlayOpacity: Float = DEFAULT_OVERLAY_OPACITY,
   val fontSize: LiveCaptionFontSize = LiveCaptionFontSize.MEDIUM,
   val isOverlayTouchLocked: Boolean = false,
   val isOverlayCompactMode: Boolean = false,
+  val isOverlayMinimizedToBubble: Boolean = false,
   val isOverlayAutoFadeEnabled: Boolean = true,
+  val includeMicrophone: Boolean = false,
+  val historySummariesBySessionId: Map<String, LiveCaptionHistorySummaryState> = emptyMap(),
   val errorMessage: String? = null,
   val speechEngineError: SpeechEngineError? = null,
 ) {
@@ -309,6 +326,42 @@ object FloatingWindowBoundsCalculator {
     val clampedH = (current.height + deltaHeight).coerceIn(minHeightPx, maxHeight)
     return current.copy(width = clampedW, height = clampedH)
   }
+
+  /**
+   * Computes a docked position on whichever horizontal screen edge (left or right) is closest to
+   * [bounds] while keeping the pill vertically within safe screen margins.
+   */
+  fun snapToNearestHorizontalEdge(
+    bounds: FloatingWindowBounds,
+    screenWidth: Int,
+    screenHeight: Int,
+    edgeMarginPx: Int = 8,
+    topMarginPx: Int = 48,
+    bottomMarginPx: Int = 48,
+  ): FloatingWindowBounds {
+    val maxX = (screenWidth - bounds.width - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    val centerX = bounds.x + bounds.width / 2
+    val targetX = if (centerX < screenWidth / 2) edgeMarginPx else maxX
+    val maxY = (screenHeight - bounds.height - bottomMarginPx).coerceAtLeast(topMarginPx)
+    val targetY = bounds.y.coerceIn(topMarginPx, maxY)
+    return bounds.copy(x = targetX, y = targetY)
+  }
+
+  /** Computes bottom-center subtitle bounds for Cinema preset in both portrait and landscape. */
+  fun cinemaSubtitleBounds(
+    screenWidth: Int,
+    screenHeight: Int,
+    isBilingual: Boolean,
+    density: Float,
+  ): FloatingWindowBounds {
+    val width = (screenWidth * 0.94f).toInt().coerceAtLeast((240f * density).toInt())
+    val maxH = (screenHeight * 0.36f).toInt().coerceAtLeast((88f * density).toInt())
+    val desiredH = ((if (isBilingual) 150f else 98f) * density).toInt().coerceAtMost(maxH)
+    val x = ((screenWidth - width) / 2).coerceAtLeast((8f * density).toInt())
+    val bottomPad = (28f * density).toInt()
+    val y = (screenHeight - desiredH - bottomPad).coerceAtLeast((24f * density).toInt())
+    return FloatingWindowBounds(x = x, y = y, width = width, height = desiredH)
+  }
 }
 
 /** Prompt builder and cleaner reusing subtitle translation instructions. */
@@ -323,4 +376,59 @@ object LiveCaptionTranslationPromptHelper {
 
   fun sanitizeOutput(rawOutput: String, sourceText: String): String =
     AudioTranslationPromptHelper.sanitizeOutput(rawOutput = rawOutput, sourceText = sourceText)
+}
+
+/** Pure-Kotlin PCM16 little-endian audio mixing & amplitude helpers for playback + mic capture. */
+object Pcm16AudioMixer {
+  /**
+   * Mixes [playbackBytes] bytes from [playback] with up to [micBytes] bytes from [mic] into
+   * [out], clamping each signed 16-bit sample to `[-32768, 32767]` to prevent wraparound clipping.
+   * Any trailing playback bytes beyond [micBytes] are copied unmodified. Returns total bytes written.
+   */
+  fun mixLittleEndianInPlace(
+    playback: ByteArray,
+    playbackBytes: Int,
+    mic: ByteArray,
+    micBytes: Int,
+    out: ByteArray = playback,
+  ): Int {
+    val safePlaybackBytes = playbackBytes.coerceIn(0, minOf(playback.size, out.size)) and 1.inv()
+    val safeMicBytes = micBytes.coerceIn(0, minOf(mic.size, safePlaybackBytes)) and 1.inv()
+    var i = 0
+    while (i < safeMicBytes) {
+      val pSample = ((playback[i].toInt() and 0xFF) or (playback[i + 1].toInt() shl 8)).toShort().toInt()
+      val mSample = ((mic[i].toInt() and 0xFF) or (mic[i + 1].toInt() shl 8)).toShort().toInt()
+      val summed = (pSample + mSample).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+      out[i] = (summed and 0xFF).toByte()
+      out[i + 1] = ((summed ushr 8) and 0xFF).toByte()
+      i += 2
+    }
+    if (out !== playback) {
+      while (i < safePlaybackBytes) {
+        out[i] = playback[i]
+        out[i + 1] = playback[i + 1]
+        i += 2
+      }
+    }
+    return safePlaybackBytes
+  }
+
+  /** Normalized RMS amplitude in `[0f, 1f]` for signed little-endian 16-bit mono PCM data. */
+  fun computeRmsNormalized(pcm: ByteArray, lengthBytes: Int): Float {
+    val safeBytes = lengthBytes.coerceIn(0, pcm.size) and 1.inv()
+    if (safeBytes < 2) return 0f
+    var sumSquares = 0.0
+    var i = 0
+    var samples = 0
+    while (i < safeBytes) {
+      val sample = ((pcm[i].toInt() and 0xFF) or (pcm[i + 1].toInt() shl 8)).toShort().toDouble()
+      val norm = sample / 32768.0
+      sumSquares += norm * norm
+      i += 2
+      samples++
+    }
+    if (samples == 0) return 0f
+    val rms = kotlin.math.sqrt(sumSquares / samples).toFloat()
+    return (rms * 3.2f).coerceIn(0f, 1f)
+  }
 }

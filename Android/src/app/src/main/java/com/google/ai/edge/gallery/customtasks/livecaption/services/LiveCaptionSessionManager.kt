@@ -30,7 +30,11 @@ import com.google.ai.edge.gallery.R
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionDisplayMode
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionEntry
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionFontSize
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionHistorySession
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionHistorySummaryState
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionOverlayStyle
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionPhase
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionSummaryPromptHelper
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionTranscriptTracker
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionTranslationPromptHelper
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiState
@@ -107,6 +111,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "AGLiveCaptionMgr"
 private const val SILENCE_TICK_INTERVAL_MS = 50L
@@ -160,6 +165,7 @@ constructor(
 
   private val warmupHelper = LiveTranslatorWarmupHelper()
   private val translationStateById = ConcurrentHashMap<String, CaptionTranslationState>()
+  private val activeSummaryJobs = ConcurrentHashMap<String, Job>()
   private val translationJobLock = Any()
   @Volatile private var activeTranslatingEntryId: String? = null
   @Volatile private var activeTranslatingRevision: Long = 0L
@@ -228,6 +234,7 @@ constructor(
         hasOverlayPermission = hasOverlay,
       )
     }
+    captureController?.setIncludeMicrophone(_uiState.value.includeMicrophone && hasRecordAudio)
   }
 
   fun registerHostContext(
@@ -380,7 +387,41 @@ constructor(
   }
 
   fun setFloatingWindowVisible(visible: Boolean) {
-    _uiState.update { it.copy(isFloatingWindowVisible = visible) }
+    _uiState.update {
+      it.copy(
+        isFloatingWindowVisible = visible,
+        isOverlayMinimizedToBubble = if (visible) false else it.isOverlayMinimizedToBubble,
+      )
+    }
+  }
+
+  fun setOverlayStyle(style: LiveCaptionOverlayStyle) {
+    _uiState.update {
+      it.copy(
+        overlayStyle = style,
+        isOverlayMinimizedToBubble = false,
+      )
+    }
+  }
+
+  fun setOverlayMinimizedToBubble(minimized: Boolean) {
+    _uiState.update {
+      it.copy(
+        isOverlayMinimizedToBubble = minimized,
+        isOverlayTouchLocked = if (minimized) false else it.isOverlayTouchLocked,
+      )
+    }
+  }
+
+  fun toggleOverlayMinimizedToBubble() {
+    setOverlayMinimizedToBubble(!_uiState.value.isOverlayMinimizedToBubble)
+  }
+
+  fun onIncludeMicrophoneChanged(enabled: Boolean) {
+    refreshPermissions()
+    val hasRecordAudio = _uiState.value.hasRecordAudioPermission
+    _uiState.update { it.copy(includeMicrophone = enabled) }
+    captureController?.setIncludeMicrophone(enabled && hasRecordAudio)
   }
 
   fun setOverlayTouchLocked(locked: Boolean) {
@@ -641,6 +682,226 @@ constructor(
     return true
   }
 
+  /**
+   * Runs one-tap on-device AI summarization over [session] entries, streaming progress into
+   * [LiveCaptionUiState.historySummariesBySessionId]. Returns `false` if no transcript text or no
+   * AI model is available to summarize with.
+   */
+  fun summarizeHistorySession(session: LiveCaptionHistorySession): Boolean {
+    val sessionId = session.sessionId
+    if (activeSummaryJobs[sessionId]?.isActive == true) {
+      return true
+    }
+    val chunks =
+      LiveCaptionSummaryPromptHelper.splitTranscriptIntoChunks(
+        entries = session.entries,
+        sessionStartMs = session.startTimestampMs,
+      )
+    if (chunks.isEmpty()) return false
+
+    val state = _uiState.value
+    val readyModel =
+      state.selectedAiModel?.takeIf { it.initStatusFlow.value is Model.InitializationStatus.Initialized }
+        ?: state.availableAiModels.firstOrNull {
+          it.initStatusFlow.value is Model.InitializationStatus.Initialized
+        }
+    val model = readyModel ?: state.selectedAiModel ?: state.availableAiModels.firstOrNull()
+    if (model == null) {
+      _uiState.update {
+        it.copy(errorMessage = context.getString(R.string.livecaption_summary_no_model_hint))
+      }
+      return false
+    }
+
+    updateSessionSummaryState(
+      sessionId = sessionId,
+      state = LiveCaptionHistorySummaryState(summaryText = "", isGenerating = true, errorMessage = null),
+    )
+
+    val job =
+      sessionScope.launch {
+        try {
+          if (model.initStatusFlow.value !is Model.InitializationStatus.Initialized) {
+            if (
+              model.initStatusFlow.value is Model.InitializationStatus.Idle ||
+                model.initStatusFlow.value is Model.InitializationStatus.Failed
+            ) {
+              onInitializeAiModelCallback(model)
+            }
+            val settledStatus =
+              withTimeoutOrNull(45_000L) {
+                model.initStatusFlow.first {
+                  it is Model.InitializationStatus.Initialized ||
+                    it is Model.InitializationStatus.Failed
+                }
+              }
+            if (settledStatus !is Model.InitializationStatus.Initialized) {
+              updateSessionSummaryState(
+                sessionId = sessionId,
+                state =
+                  LiveCaptionHistorySummaryState(
+                    summaryText = "",
+                    isGenerating = false,
+                    errorMessage = context.getString(R.string.livecaption_summary_no_model_hint),
+                  ),
+              )
+              return@launch
+            }
+          }
+
+          warmupHelper.preemptActiveWarmupIfRunning()
+          val finalSummary =
+            if (chunks.size == 1) {
+              runSummaryPromptWithLlm(
+                model = model,
+                prompt = LiveCaptionSummaryPromptHelper.buildSinglePassPrompt(chunks[0]),
+                onPartialSummary = { partial ->
+                  updateSessionSummaryState(
+                    sessionId = sessionId,
+                    state =
+                      LiveCaptionHistorySummaryState(
+                        summaryText = partial,
+                        isGenerating = true,
+                        errorMessage = null,
+                      ),
+                  )
+                },
+              )
+            } else {
+              val sectionSummaries = mutableListOf<String>()
+              for (chunk in chunks) {
+                val part =
+                  runSummaryPromptWithLlm(
+                    model = model,
+                    prompt = LiveCaptionSummaryPromptHelper.buildSinglePassPrompt(chunk),
+                  )
+                if (part.isNotBlank()) {
+                  sectionSummaries.add(part)
+                }
+              }
+              if (sectionSummaries.isEmpty()) {
+                ""
+              } else {
+                runSummaryPromptWithLlm(
+                  model = model,
+                  prompt = LiveCaptionSummaryPromptHelper.buildMergeSummariesPrompt(sectionSummaries),
+                  onPartialSummary = { partial ->
+                    updateSessionSummaryState(
+                      sessionId = sessionId,
+                      state =
+                        LiveCaptionHistorySummaryState(
+                          summaryText = partial,
+                          isGenerating = true,
+                          errorMessage = null,
+                        ),
+                    )
+                  },
+                )
+              }
+            }
+
+          updateSessionSummaryState(
+            sessionId = sessionId,
+            state =
+              if (finalSummary.isBlank()) {
+                LiveCaptionHistorySummaryState(
+                  summaryText = "",
+                  isGenerating = false,
+                  errorMessage = context.getString(R.string.livecaption_summary_failed),
+                )
+              } else {
+                LiveCaptionHistorySummaryState(
+                  summaryText = finalSummary,
+                  isGenerating = false,
+                  errorMessage = null,
+                )
+              },
+          )
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          Log.w(TAG, "Failed generating AI summary for session $sessionId", e)
+          updateSessionSummaryState(
+            sessionId = sessionId,
+            state =
+              LiveCaptionHistorySummaryState(
+                summaryText = "",
+                isGenerating = false,
+                errorMessage = e.message ?: context.getString(R.string.livecaption_summary_failed),
+              ),
+          )
+        } finally {
+          warmupHelper.invalidateConversation()
+          activeSummaryJobs.remove(sessionId)
+        }
+      }
+    activeSummaryJobs[sessionId] = job
+    return true
+  }
+
+  private fun updateSessionSummaryState(sessionId: String, state: LiveCaptionHistorySummaryState) {
+    _uiState.update { cur ->
+      cur.copy(historySummariesBySessionId = cur.historySummariesBySessionId + (sessionId to state))
+    }
+  }
+
+  private suspend fun runSummaryPromptWithLlm(
+    model: Model,
+    prompt: String,
+    onPartialSummary: (String) -> Unit = {},
+  ): String =
+    withContext(inferenceDispatcher) {
+      currentCoroutineContext().ensureActive()
+      warmupHelper.ensurePreparedBeforeTurn(
+        model = model,
+        systemInstruction = LiveCaptionSummaryPromptHelper.SYSTEM_INSTRUCTION,
+        forceReset = true,
+      )
+      currentCoroutineContext().ensureActive()
+
+      val completion = CompletableDeferred<String>()
+      val rawBuilder = StringBuilder()
+
+      model.runtimeHelper.runInference(
+        model = model,
+        input = prompt,
+        resultListener = { partialResult, done, _ ->
+          if (partialResult.isNotEmpty()) {
+            rawBuilder.append(partialResult)
+            val cleaned = LiveCaptionSummaryPromptHelper.sanitizeSummaryOutput(rawBuilder.toString())
+            if (cleaned.isNotBlank()) {
+              onPartialSummary(cleaned)
+            }
+          }
+          if (done && !completion.isCompleted) {
+            completion.complete(
+              LiveCaptionSummaryPromptHelper.sanitizeSummaryOutput(rawBuilder.toString())
+            )
+          }
+        },
+        cleanUpListener = {
+          if (!completion.isCompleted) {
+            completion.complete(
+              LiveCaptionSummaryPromptHelper.sanitizeSummaryOutput(rawBuilder.toString())
+            )
+          }
+        },
+        onError = { errorMsg ->
+          if (!completion.isCompleted) {
+            completion.completeExceptionally(IllegalStateException(errorMsg))
+          }
+        },
+        coroutineScope = sessionScope,
+      )
+
+      try {
+        completion.await()
+      } catch (e: CancellationException) {
+        runCatching { model.runtimeHelper.stopResponse(model) }
+        throw e
+      }
+    }
+
   suspend fun loadHistoryAudio(path: String?): ByteArray? =
     withContext(ioDispatcher) { historyMediaStore.loadPcmAudio(path) }
 
@@ -757,6 +1018,7 @@ constructor(
         isPaused = false,
         isFloatingWindowVisible = true,
         isOverlayTouchLocked = false,
+        isOverlayMinimizedToBubble = false,
         audioLevel = 0f,
         entries = emptyList(),
         activeUtteranceGroupId = nextGroup,
@@ -826,7 +1088,8 @@ constructor(
         },
       )
 
-    if (!controller.start(projection)) {
+    val includeMicNow = currentState.includeMicrophone && currentState.hasRecordAudioPermission
+    if (!controller.start(projection, includeMicrophone = includeMicNow)) {
       _uiState.update {
         it.copy(
           phase = LiveCaptionPhase.ERROR,
@@ -908,6 +1171,7 @@ constructor(
         isPaused = false,
         isFloatingWindowVisible = false,
         isOverlayTouchLocked = false,
+        isOverlayMinimizedToBubble = false,
         audioLevel = 0f,
         liveOriginalText = "",
         liveConfirmedText = "",

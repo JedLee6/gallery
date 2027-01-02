@@ -21,6 +21,8 @@ import androidx.lifecycle.viewModelScope
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionDisplayMode
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionEntry
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionFontSize
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionHistorySession
+import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionOverlayStyle
 import com.google.ai.edge.gallery.customtasks.livecaption.models.LiveCaptionUiState
 import com.google.ai.edge.gallery.customtasks.livecaption.services.LiveCaptionSessionManager
 import com.google.ai.edge.gallery.data.Model
@@ -79,6 +81,18 @@ constructor(
 
   fun setOverlayAutoFadeEnabled(enabled: Boolean) =
     sessionManager.setOverlayAutoFadeEnabled(enabled)
+
+  fun setOverlayStyle(style: LiveCaptionOverlayStyle) = sessionManager.setOverlayStyle(style)
+
+  fun toggleOverlayMinimizedToBubble() = sessionManager.toggleOverlayMinimizedToBubble()
+
+  fun setOverlayMinimizedToBubble(minimized: Boolean) =
+    sessionManager.setOverlayMinimizedToBubble(minimized)
+
+  fun onIncludeMicrophoneChanged(enabled: Boolean) = sessionManager.onIncludeMicrophoneChanged(enabled)
+
+  fun summarizeHistorySession(session: LiveCaptionHistorySession): Boolean =
+    sessionManager.summarizeHistorySession(session)
 
   fun editCaptionEntries(entryIds: List<String>, newSourceText: String, newTranslatedText: String) =
     sessionManager.editCaptionEntries(entryIds, newSourceText, newTranslatedText)

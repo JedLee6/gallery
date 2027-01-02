@@ -147,7 +147,7 @@
 
         <service
             android:name="com.google.ai.edge.gallery.customtasks.livecaption.services.LiveCaptionForegroundService"
-            android:foregroundServiceType="mediaProjection"
+            android:foregroundServiceType="mediaProjection|microphone"
             android:exported="false" />
 
         <service

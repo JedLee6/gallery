@@ -21,12 +21,15 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
+import com.google.ai.edge.gallery.customtasks.livecaption.models.Pcm16AudioMixer
 import com.google.ai.edge.gallery.services.asr.AsrAmplitudeNormalizer
 import java.io.IOException
 import java.io.OutputStream
@@ -68,10 +71,14 @@ class PlaybackAudioCaptureController(
 
   private val isRunning = AtomicBoolean(false)
   @Volatile private var isPaused: Boolean = false
+  @Volatile private var includeMicrophone: Boolean = false
+  @Volatile private var nextMicRetryElapsedMs: Long = 0L
 
   @SuppressLint("MissingPermission")
-  fun start(projection: MediaProjection): Boolean {
+  fun start(projection: MediaProjection, includeMicrophone: Boolean = false): Boolean {
     stop()
+    this.includeMicrophone = includeMicrophone
+    this.nextMicRetryElapsedMs = 0L
     val captureConfig =
       try {
         AudioPlaybackCaptureConfiguration.Builder(projection)
@@ -155,6 +162,13 @@ class PlaybackAudioCaptureController(
     return true
   }
 
+  fun setIncludeMicrophone(enabled: Boolean) {
+    includeMicrophone = enabled
+    if (enabled) {
+      nextMicRetryElapsedMs = 0L
+    }
+  }
+
   fun setPaused(paused: Boolean) {
     isPaused = paused
     if (paused) {
@@ -222,7 +236,9 @@ class PlaybackAudioCaptureController(
 
   private suspend fun pumpPlaybackAudioLoop(record: AudioRecord) {
     val pcmBuffer = ByteArray(CHUNK_BYTES)
+    val micBuffer = ByteArray(CHUNK_BYTES)
     val floatScratch = FloatArray(CHUNK_SAMPLES)
+    var micRecord: AudioRecord? = null
     try {
       while (isRunning.get() && currentCoroutineContext().isActive) {
         val readBytes = record.read(pcmBuffer, 0, pcmBuffer.size, AudioRecord.READ_BLOCKING)
@@ -235,7 +251,60 @@ class PlaybackAudioCaptureController(
         if (readBytes == 0) continue
 
         if (isPaused) {
+          val activeMic = micRecord
+          if (activeMic != null && activeMic.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+            runCatching { activeMic.stop() }
+          }
           continue
+        }
+
+        if (includeMicrophone) {
+          var activeMic = micRecord
+          if (activeMic == null) {
+            val nowMs = SystemClock.elapsedRealtime()
+            if (nowMs >= nextMicRetryElapsedMs) {
+              activeMic = tryOpenMicAudioRecord()
+              if (activeMic != null) {
+                micRecord = activeMic
+                nextMicRetryElapsedMs = 0L
+              } else {
+                nextMicRetryElapsedMs = nowMs + 2_000L
+              }
+            }
+          }
+          if (activeMic != null) {
+            if (activeMic.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+              val started = runCatching { activeMic.startRecording() }.isSuccess
+              if (!started) {
+                releaseMicRecord(activeMic)
+                micRecord = null
+                activeMic = null
+                nextMicRetryElapsedMs = SystemClock.elapsedRealtime() + 2_000L
+              }
+            }
+            if (activeMic != null) {
+              val micRead =
+                runCatching {
+                  activeMic.read(micBuffer, 0, readBytes, AudioRecord.READ_NON_BLOCKING)
+                }.getOrDefault(0)
+              if (micRead > 0) {
+                Pcm16AudioMixer.mixLittleEndianInPlace(
+                  playback = pcmBuffer,
+                  playbackBytes = readBytes,
+                  mic = micBuffer,
+                  micBytes = micRead,
+                )
+              } else if (micRead < 0) {
+                Log.w(TAG, "Mic AudioRecord.read returned $micRead; resetting mic capture")
+                releaseMicRecord(activeMic)
+                micRecord = null
+                nextMicRetryElapsedMs = SystemClock.elapsedRealtime() + 2_000L
+              }
+            }
+          }
+        } else if (micRecord != null) {
+          releaseMicRecord(micRecord)
+          micRecord = null
         }
 
         val sampleCount = readBytes / Short.SIZE_BYTES
@@ -271,8 +340,63 @@ class PlaybackAudioCaptureController(
         Log.e(TAG, "Playback capture loop crashed", e)
       }
     } finally {
+      releaseMicRecord(micRecord)
       onAmplitude(0f)
     }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun tryOpenMicAudioRecord(): AudioRecord? {
+    val minBufferBytes =
+      AudioRecord.getMinBufferSize(
+        SAMPLE_RATE_HZ,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT,
+      )
+    if (minBufferBytes <= 0) return null
+    val bufferSize = maxOf(minBufferBytes * 2, CHUNK_BYTES * BUFFER_CHUNKS)
+    val sources =
+      intArrayOf(
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        MediaRecorder.AudioSource.MIC,
+      )
+    for (source in sources) {
+      val candidate =
+        try {
+          AudioRecord(
+            source,
+            SAMPLE_RATE_HZ,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            bufferSize,
+          )
+        } catch (e: SecurityException) {
+          Log.w(TAG, "Missing RECORD_AUDIO permission for mic mix", e)
+          return null
+        } catch (e: Exception) {
+          Log.w(TAG, "Unable to open mic AudioRecord for source=$source", e)
+          null
+        } ?: continue
+
+      if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+        val started = runCatching { candidate.startRecording() }.isSuccess
+        if (started) {
+          return candidate
+        }
+      }
+      runCatching { candidate.release() }
+    }
+    return null
+  }
+
+  private fun releaseMicRecord(record: AudioRecord?) {
+    if (record == null) return
+    runCatching {
+      if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+        record.stop()
+      }
+    }
+    runCatching { record.release() }
   }
 
   private fun closeActivePipeLocked() {
