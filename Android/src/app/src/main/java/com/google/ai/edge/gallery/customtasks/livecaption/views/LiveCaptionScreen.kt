@@ -969,7 +969,7 @@ private fun SetupAndControlsCard(
         }
       }
 
-      // Primary action row
+      // Primary action rows
       if (!uiState.isBusy) {
         Button(
           onClick = onStartCapture,
@@ -978,29 +978,54 @@ private fun SetupAndControlsCard(
         ) {
           Icon(Icons.Rounded.PresentToAll, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(8.dp))
-          Text(stringResource(R.string.livecaption_start_button))
+          Text(
+            text = stringResource(R.string.livecaption_start_button),
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       } else {
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column(
+          verticalArrangement = Arrangement.spacedBy(8.dp),
           modifier = Modifier.fillMaxWidth(),
         ) {
-          FilledTonalButton(onClick = onTogglePause, modifier = Modifier.weight(1f)) {
-            Icon(
-              imageVector = if (uiState.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-              stringResource(
-                if (uiState.isPaused) R.string.livecaption_resume_button
-                else R.string.livecaption_pause_button
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            FilledTonalButton(onClick = onTogglePause, modifier = Modifier.weight(1f)) {
+              Icon(
+                imageVector = if (uiState.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
               )
-            )
-          }
-          OutlinedButton(onClick = onShowOverlay) {
-            Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text =
+                  stringResource(
+                    if (uiState.isPaused) R.string.livecaption_resume_button
+                    else R.string.livecaption_pause_button
+                  ),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            OutlinedButton(
+              onClick = onShowOverlay,
+              contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = stringResource(R.string.livecaption_overlay_settings_title),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
           }
           Button(
             onClick = onStopCapture,
@@ -1009,10 +1034,16 @@ private fun SetupAndControlsCard(
                 containerColor = MaterialTheme.colorScheme.error,
                 contentColor = MaterialTheme.colorScheme.onError,
               ),
+            modifier = Modifier.fillMaxWidth(),
           ) {
             Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(stringResource(R.string.livecaption_stop_button))
+            Spacer(Modifier.width(6.dp))
+            Text(
+              text = stringResource(R.string.livecaption_stop_button),
+              maxLines = 1,
+              softWrap = false,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
         }
       }

@@ -1955,4 +1955,9 @@
   <string name="tts_feature_generate_button">Sprache erzeugen</string>
   <string name="tts_feature_regenerate_button">Sprache neu erzeugen</string>
   <string name="tts_feature_cancel_button">Abbrechen</string>
+  <string name="livecaption_overlay_settings_title">Schwebefenster</string>
+  <string name="livecaption_start_button">Bildschirm teilen &amp; Live-Untertitel starten</string>
+  <string name="livecaption_stop_button">Live-Untertitel stoppen</string>
+  <string name="livecaption_pause_button">Pausieren</string>
+  <string name="livecaption_resume_button">Fortsetzen</string>
 </resources>
